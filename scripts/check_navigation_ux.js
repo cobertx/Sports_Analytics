@@ -133,13 +133,15 @@ function checkQuickFiltering() {
   const slots = Object.fromEntries(providers.map(provider => [provider, [{children: []}, {children: []}]]));
   const kalshiStartSlot={children:[]};
   const message = {};
+  const cards = [], progressViews = [];
+  const monitor = {querySelectorAll: () => cards};
   const starter={id:'kalshi-starting-quick-progress',dataset:{},hidden:true,
     querySelector: () => message, toggleAttribute(name,show){this.visible=show;}};
   kalshiStartSlot.children=[starter];
   slots.kalshi.push(kalshiStartSlot);
   const document = {
-    getElementById: id => id===starter.id?starter:feedback[id.split('-')[0]],
-    querySelectorAll: selector => slots[selector.split('"')[1]],
+    getElementById: id => id===starter.id?starter:id==='quick-monitor-body'?monitor:feedback[id.split('-')[0]],
+    querySelectorAll: selector => selector.startsWith('.quick-filter-progress')?progressViews:slots[selector.split('"')[1]],
     addEventListener: (name, handler) => { clickHandlers[name] = handler; },
   };
   class MutationObserver {
@@ -148,6 +150,27 @@ function checkQuickFiltering() {
     disconnect() {}
   }
   new Function('window','document','MutationObserver',assets('quick_filter_visibility.js'))(window,document,MutationObserver);
+
+  function progressNode(run,value) {
+    const style = new Map([['--quick-progress',`${value}%`]]);
+    const meter = {value, style:{getPropertyValue: key => style.get(key), setProperty: (key,width) => style.set(key,width)}};
+    const label = {textContent:`${value}%`}, status = {textContent:`Reporting ${value}%`};
+    return {dataset:{quickJob:run}, meter, label, status,
+      querySelector: selector => selector==='progress'?meter:selector==='.backtest-job-percent'?label:status};
+  }
+  const oldRun = progressNode('scan:1',25);
+  progressViews.push(oldRun, ...providers.map(() => progressNode('scan:2',25)));
+  for (const value of [25,47,72,100]) {
+    cards[0] = progressNode('scan:2',value);
+    observers.get(monitor)([{type:'childList',target:monitor}]);
+    for (const page of progressViews.slice(1)) {
+      check(page.meter.value===value && page.label.textContent===cards[0].label.textContent &&
+        page.meter.style.getPropertyValue('--quick-progress')===`${value}%` && page.status.textContent===cards[0].status.textContent,
+        `All page meters mirror ${value}% and its message from the sidebar`);
+    }
+  }
+  check(oldRun.meter.value===25,'A retry does not repaint an earlier run with the same job key');
+
   const move = (hash, event='hashchange') => {
     window.location.hash = hash;
     events[event].forEach(handler => handler());

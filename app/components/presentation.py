@@ -10,6 +10,9 @@ PALETTE = dict(bg='#0b1422', panel='#111d2e', raised='#17253a', line='#33465f',
                text='#e7edf6', muted='#a8b8cc', accent='#57dbc4', probability='#75baff',
                positive='#7ddeac', negative='#ffa3af', warning='#f6c667', comparison='#b7b6ff')
 FONT = 'Segoe UI, Arial, sans-serif'
+SPORTSBOOK_PROBABILITY_COLOR = '#8197ff'
+PROBABILITY_FILLS = dict(forecast='rgba(87, 219, 196, 0.16)',
+                         sportsbook='rgba(129, 151, 255, 0.16)', edge='rgba(246, 198, 103, 0.20)')
 
 # Build once. Retain the native template's trace defaults; only style is changed.
 TEMPLATE = go.layout.Template(pio.templates['plotly_dark'])
@@ -26,6 +29,15 @@ pio.templates['sports_terminal'] = TEMPLATE
 def chart_style(**overrides):
     return dict(template='sports_terminal', paper_bgcolor=PALETTE['panel'], plot_bgcolor=PALETTE['panel'],
                 font=dict(family=FONT, size=12, color=PALETTE['muted']), autosize=True) | overrides
+
+
+def probability_comparison_layout(axis_title, **overrides):
+    return chart_style(**(dict(
+        hovermode='x unified', margin=dict(l=55, r=12, t=65, b=60),
+        legend=dict(orientation='h', y=1.04, yanchor='bottom', font=dict(size=11)),
+        xaxis=dict(title=dict(text=axis_title), gridcolor='#223047', automargin=True),
+        yaxis=dict(title=dict(text='Win probability'), tickformat='.0%', range=[0, 1], gridcolor='#223047', automargin=True),
+    ) | overrides))
 
 
 def table_cell(**overrides):

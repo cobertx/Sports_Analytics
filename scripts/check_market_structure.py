@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.check_market_summary import bundle, binary, exchange, game
 from scripts.callback_fixtures import callback_functions
 from sports_analytics.data import DataSourceError
+from sports_analytics.kalshi import KalshiService
 from app.dashboard import create_app
 from sports_analytics.market_structure import MarketStructure, trade_summary, flow_summary, validate, BASE, DATA, CLOB, MAX_PAGES, TRADE_PAGE_SIZE, TRADE_CHART_POINTS
 from app.sections.market_structure.market_structure_link import button, context
@@ -457,6 +458,109 @@ class StructureChecks(TestCase):
         self.service.kalshi.games.return_value['games'].append(deepcopy(exchange()))
         self.assertEqual(self.service.load(validate(target()),'Kalshi')['markets'],[])
 
+    def test_fanduel_durant_uses_current_kalshi_discovery_and_quotes(self):
+        from scripts.check_dashboard_efficiency import post
+
+        game_id='KXNBAGAME-26NOV28PHIHOU';event='KXNBAPTS-26NOV28PHIHOU'
+        start='2026-11-29T01:30:00Z'
+        clock=datetime(2026,11,28,18,tzinfo=timezone.utc)
+        provider=KalshiService(Path(self.temp.name)/'kalshi',client=Mock(),now=lambda:clock,background=True)
+        self.addCleanup(provider._refresh.shutdown)
+        self.service.kalshi=provider
+        self.service.now=lambda:clock
+        near=dict(ticker=event+'-HOUKDURANT7-20',event_ticker=event,title='Kevin Durant: 20+ points',
+                  market_type='binary',floor_strike=19.5,strike_type='greater')
+        exact=dict(near,ticker=event+'-HOUKDURANT7-15',title='Kevin Durant to score at least 15 points',
+                   floor_strike=15,strike_type='greater_or_equal',yes_sub_title='15+')
+        game_row=dict(event_ticker=game_id,title='PHI 76ers at HOU Rockets')
+        milestone=dict(id='game',start_date=start,title=game_row['title'],primary_event_tickers=[game_id],
+                       related_event_tickers=[event])
+        stale=clock
+        def feed(url,params):
+            if 'series_ticker' in params:
+                return dict(events=[] if clock==stale else [game_row],milestones=[] if clock==stale else [milestone])
+            markets=[near] if clock==stale else [near,exact]
+            return dict(events=[dict(event_ticker=event,title='Philadelphia at Houston',markets=markets)])
+        provider.client.json.side_effect=feed
+        provider.games('NBA',14)
+        provider.quotes(dict(sport='NBA',id=game_id,events=[event]),'Player Props')
+        clock+=timedelta(minutes=2)
+
+        snapshot=dict(sport='NBA',game_id='401910050',commence_time='2026-11-29T01:40:00Z',
+                      away_team='Philadelphia 76ers',home_team='Houston Rockets')
+        row=dict(market_key='player_points_alternate',group='Points',market='Alternate points',
+                 subject='Kevin Durant',selection='Over',line=14.5,odds=-500)
+        request=validate(context(snapshot,row))
+        app=create_app(structure_service=self.service)
+        inputs={'structure-request':request,'structure-window':'all','structure-live':['live'],
+                'structure-refresh':0,'structure-poll':0,'structure-data':None}
+        with patch.object(self.service,'pages',return_value={}),patch.object(self.service,'orderbook',return_value={}):
+            post(app,'structure_load',inputs,'structure-request.data')
+            self.service.queue.tasks.join()
+            inputs['structure-poll']=1
+            response=post(app,'structure_load',inputs,'structure-poll.n_intervals')['response']
+        result=response['structure-data']['data']['providers']['Kalshi']['data']
+        market,=result['markets']
+        self.assertEqual((market['ticker'],market['match']),(exact['ticker'],'equivalent'))
+        self.assertEqual(market['labels']['yes'],'Over 14.5')
+        self.assertEqual(result['notice'],'')
+        self.assertEqual(provider.client.json.call_count,4)
+        cards=response['structure-content']['children']['props']['children']
+        self.assertIn('structure-source--primary',cards[0]['props']['className'])
+        self.assertIn(exact['title'],str(cards[0]))
+        self.assertIn(market['url'],str(cards[0]))
+        self.assertNotIn('Number of sportsbook tickets',str(cards))
+
+    def test_protected_match_precedes_the_closest_line_without_trades(self):
+        game_id='KXNBAGAME-26OCT25BOSHOU';event='KXNBAPTS-26OCT25BOSHOU';protected='KXNBAPTSPROT-26OCT25BOSHOU'
+        game=dict(sport='NBA',id=game_id,title='Boston at Houston',start=NOW.isoformat(),events=[event,protected])
+        self.service.kalshi.games.return_value=dict(games=[game])
+        twenty=dict(binary(player=True),event_ticker=event,ticker=event+'-KD-20',title='Kevin Durant: 20+ points',
+                    event_title='Boston at Houston',line=19.5,volume=500)
+        sixteen=dict(twenty,ticker=event+'-KD-16',title='Kevin Durant: 16+ points',line=15.5,volume=0)
+        wrong_stat=dict(sixteen,event_ticker='KXNBAREB-26OCT25BOSHOU',ticker='KXNBAREB-26OCT25BOSHOU-KD-15',
+                        title='Kevin Durant: 15+ rebounds',line=14.5)
+        wrong_player=dict(sixteen,ticker=event+'-AS-15',title='Alperen Sengun: 15+ points',line=14.5)
+        closest=dict(sixteen,event_ticker=protected,ticker=protected+'-KD-15',title='Kevin Durant: 15+ points (Protected)',
+                     line=14.5,rules_secondary='Protected. If the player only enters the game in the first half, the market settles at fair price.')
+        base=dict(game_id=game_id,sport='NBA',fetched_at=NOW.isoformat())
+        protected_rows=[closest]
+        def quotes(game,category,**options):
+            if category=='Other Markets':
+                self.assertEqual(game['events'],[protected])
+                return dict(base,rows=protected_rows)
+            return dict(base,rows=[twenty,sixteen,wrong_stat,wrong_player])
+        self.service.kalshi.quotes.side_effect=quotes
+        snapshot=dict(sport='NBA',game_id='1',home_team='Houston Rockets',away_team='Boston Celtics',commence_time=NOW.isoformat())
+        row=dict(market_key='player_points_alternate',group='Points',market='Alternate points',
+                 subject='Kevin Durant',selection='Over',line=14.5,odds=-500)
+        request=validate(context(snapshot,row))
+        with patch.object(self.service,'pages',return_value={}),patch.object(self.service,'orderbook',return_value={}):
+            related,=self.service.load(request,'Kalshi')['markets']
+            self.assertEqual((related['ticker'],related['match']),(closest['ticker'],'related'))
+            self.assertEqual(related['labels']['yes'],'Kevin Durant Over 14.5 Points')
+            protected_rows.clear()
+            result=self.service.load(request,'Kalshi')
+            nearby,=result['markets']
+            self.assertEqual((nearby['ticker'],nearby['match']),(sixteen['ticker'],'closest'))
+            self.assertIn('closest listed Kalshi threshold',result['notice'])
+
+    def test_touchdown_prompts_match_scorer_contracts_without_crossing_scoring_order(self):
+        sportsbook=self.source['providers']['FanDuel']['snapshot']
+        anytime=dict(binary(player=True),ticker='KXNFLTD-TEST-RUNNER',event_ticker='KXNFLTD-TEST',
+                     title='Test Runner: 1+ touchdowns',line=.5)
+        first=dict(anytime,ticker='KXNFLFIRSTTD-TEST-RUNNER',event_ticker='KXNFLFIRSTTD-TEST',
+                   title='Test Runner: 1st Touchdown',line=None,strike_type='structured')
+        self.service.kalshi.quotes.return_value={**self.source['providers']['Kalshi']['snapshot'],'rows':[first,anytime]}
+        row=dict(group='Touchdowns',market='Scorer',subject='Test Runner Jr.',selection='Yes',line=None,odds=100)
+        with patch.object(self.service,'pages',return_value={}),patch.object(self.service,'orderbook',return_value={}):
+            for key, expected in [('player_anytime_td',anytime),('player_1st_td',first)]:
+                request=validate(context(sportsbook,dict(row,market_key=key)))
+                match,=self.service.load(request,'Kalshi')['markets']
+                self.assertEqual(match['ticker'],expected['ticker'])
+            request=validate(context(sportsbook,dict(row,market_key='player_last_td')))
+            self.assertEqual(self.service.load(request,'Kalshi')['markets'],[])
+
     def test_book_refresh_reuses_recent_trades_and_manual_refresh_reads_the_week(self):
         request=validate({**target(self.source),'window':'7d'})
         market=self.source['providers']['Kalshi']['snapshot']['rows'][0]
@@ -572,7 +676,9 @@ class StructureChecks(TestCase):
                 first = self.service.read(request)
                 entered.wait(5)
                 self.assertTrue(all(first['providers'][p]['pending'] for p in ('Kalshi','Polymarket')))
-                self.assertEqual(len(render(first).children),3)
+                cards=render(first).children
+                self.assertEqual(len(cards),2)
+                self.assertIn('structure-source--primary',cards[0].className)
             finally:
                 release.set();self.service.queue.tasks.join()
         with patch.object(self.service,'load',side_effect=DataSourceError('Source unreachable')):

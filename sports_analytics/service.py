@@ -18,7 +18,7 @@ import pandas as pd
 from .data import DataSourceError, Query, SOURCES, fetch
 from .cache_refresh import RefreshQueue
 from .frame_cache import FrameCache
-from .history_freshness import ACTIVE_REFRESH_SECONDS, active_season
+from .history_freshness import ACTIVE_REFRESH_SECONDS, active_season, using_saved_nba_history
 
 ROOT = Path(__file__).resolve().parent.parent
 CACHE_VERSION = 1
@@ -94,6 +94,14 @@ class DataService:
         A loading-cache result has an empty frame; navigation polls for the
         completed dataset. Normal model loads and explicit refreshes still wait.
         """
+        if query.sport == 'NBA' and not refresh and using_saved_nba_history():
+            saved = self.read(self.key(query))
+            if not self.compatible(query, saved):
+                raise DataSourceError('The saved NBA history needs a background refresh before it can be used.')
+            if self.fresh(query, saved):
+                return saved
+            return replace(saved, status='saved for quick filtering',
+                           notice=f'Using validated NBA history saved at {saved.fetched_at}. Source updates run separately.')
         if local_first and not refresh:
             key = self.key(query)
             cached = self._local_cached(key)

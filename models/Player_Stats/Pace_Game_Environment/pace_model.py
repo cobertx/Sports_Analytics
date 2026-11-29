@@ -1,9 +1,11 @@
 """Chronological, partially pooled ridge pace; held-forward residual scenarios."""
+from itertools import islice
+
 import numpy as np
 import pandas as pd
 from models.replay import replay_memoized
-from models.Player_Stats.Usage_Opportunity.opportunity_model import history_weights
-from models.season_weights import season_ids
+from models.Player_Stats.Usage_Opportunity.opportunity_model import weights
+from models.season_weights import season_factors_from_ids, season_ids
 
 
 class PaceModel:
@@ -14,23 +16,32 @@ class PaceModel:
         self.residuals = []
         self._fit_config = None
 
+    def _weights(self, seasons, half_life):
+        baseline = self.config.baseline
+        result = weights(len(seasons), half_life) * season_factors_from_ids(
+            seasons, baseline.sport, discount=baseline.prior_season_weight)
+        return result / result.sum()
+
     def _feature_lookup(self, history):
         """Share the same eligible league and team summaries within a date batch."""
         config = self.config
-        league_rows = history.tail(2*config.league_window)
-        league = float(np.average(league_rows.volume, weights=history_weights(
-            league_rows, 2*config.scenario_half_life, config.baseline)))
+        last = slice(-2*config.league_window, None)
+        seasons = season_ids(history, config.baseline.sport).to_numpy(dtype=float)
+        teams = history.team.to_numpy(dtype=str)
+        values = {column: history[column].to_numpy(float) for column in ('volume', 'allowed_volume', 'margin')}
+        league = float(np.average(values['volume'][last],
+                                  weights=self._weights(seasons[last], 2*config.scenario_half_life)))
         summaries = {}
         def average(club, column):
             if club not in summaries:
-                rows = history[history.team.eq(club)].tail(config.baseline.team_window)
-                w = history_weights(rows, config.baseline.role_half_life, config.baseline) if len(rows) else None
-                summaries[club] = rows, w, 1/float(w@w) if len(rows) else 0.
-            rows,w,effective = summaries[club]
-            if rows.empty:
+                rows = np.flatnonzero(teams == club)[-config.baseline.team_window:]
+                w = self._weights(seasons[rows], config.baseline.role_half_life) if len(rows) else None
+                summaries[club] = rows, w, 1/float(w@w) if w is not None else 0.
+            rows, w, effective = summaries[club]
+            if w is None:
                 return league if column != 'margin' else 0.
             prior = league if column != 'margin' else 0.
-            return (effective*float(w@rows[column].to_numpy(float))+config.pace_prior*prior)/(effective+config.pace_prior)
+            return (effective*float(w@values[column][rows])+config.pace_prior*prior)/(effective+config.pace_prior)
         def features(team, opponent):
             x = np.array([average(team,'volume')-league,average(opponent,'allowed_volume')-league])
             margin = (average(team,'margin')-average(opponent,'margin'))/2
@@ -46,7 +57,8 @@ class PaceModel:
         rows = training[-2*self.config.league_window:]
         x = np.array([r['x'] for r in rows])
         y = np.array([r['y'] for r in rows])
-        w = history_weights(pd.DataFrame(rows),2*self.config.scenario_half_life,self.config.baseline)*len(rows)
+        seasons = np.asarray([r['season'] for r in rows], dtype=float)
+        w = self._weights(seasons, 2*self.config.scenario_half_life)*len(rows)
         return np.linalg.solve(x.T@(w[:,None]*x)+self.config.ridge*np.eye(2),x.T@(w*y))
 
     @replay_memoized
@@ -90,7 +102,9 @@ class PaceModel:
                 continue
             # _fit only uses this suffix. Exclude older, unused records before
             # fingerprinting the memoized fold; retain the full audit history.
-            training = [r for r in self.training if r['available_at'] < when][-2*self.config.league_window:]
+            newest = (record for record in reversed(self.training) if record['available_at'] < when)
+            training = list(islice(newest, 2*self.config.league_window))
+            training.reverse()
             additions, residuals = self._validation_batch(prefix, batch, training)
             self.residuals.extend(residuals)
             self.training.extend(additions)

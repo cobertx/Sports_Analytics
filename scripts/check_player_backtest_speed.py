@@ -254,7 +254,7 @@ class PlayerBacktestSpeedChecks(TestCase):
         rows = history()
         model = pace.PaceModel(PaceConfig())
         features = model._feature_lookup(rows)
-        with patch.object(pace,'history_weights',wraps=history_weights) as weights:
+        with patch.object(model,'_weights',wraps=model._weights) as weights:
             features('A','B')
             features('B','A')
         self.assertEqual(weights.call_count,2)

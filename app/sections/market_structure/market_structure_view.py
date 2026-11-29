@@ -232,10 +232,18 @@ def flow_pies(labels, sides, *, kalshi, complete):
 def activity(market, provider):
     labels = market['labels'];trades = flow_summary(market.get('trades'),provider);book = market.get('book');holders = market.get('holders')
     match = market.get('match')
-    badge = {'nearby':'Nearby traded line','related':'Related contract','equivalent':'Equivalent contract'}.get(match,'Selected contract')
+    badge = {'nearby':'Nearby traded line','closest':'Closest available line',
+             'related':'Related contract','equivalent':'Equivalent contract'}.get(match,'Selected contract')
+    identity = market['ticker']
+    if market.get('url'):
+        identity = html.A(identity+' ↗', href=market['url'], target='_blank', rel='noopener noreferrer',
+                          title='Open this event on Kalshi')
     content = [html.Div([html.H4(market['title']),html.Span(badge,className='structure-badge')],className='structure-contract-heading'),
-        html.Small(market['ticker'], className='structure-contract')]
-    if match == 'nearby':
+        html.Small(identity, className='structure-contract')]
+    if match == 'closest':
+        content.append(html.P('This Kalshi contract has a different threshold. The activity shown is for the line above.',
+                              className='structure-note'))
+    elif match == 'nearby':
         content.append(html.P('These executions are for the line shown here. Each line has its own prices and settlement threshold.',
                               className='structure-note'))
     elif match == 'related':
@@ -368,10 +376,15 @@ def activity(market, provider):
 def render(data):
     cards = []
     selected = data.get('request',{}).get('provider','Kalshi')
-    for provider in sorted(data['providers'],key=lambda p:p != selected):
+    primary = 'Kalshi' if selected=='FanDuel' else selected
+    for provider in sorted(data['providers'],key=lambda p:p != primary):
+        if selected == provider == 'FanDuel':
+            continue
         sportsbook = provider in {'FanDuel','DraftKings'}
         state = data['providers'][provider];record = state.get('data') or {}
-        content = [html.Div([html.H3(provider),html.Span('Selected source' if provider == selected else 'Other source',className='structure-source-label')],className='structure-source-heading'), html.P(('Updating · saved snapshot shown' if record.get('fetched_at') else 'Loading activity…') if state.get('pending') else
+        source_label = 'Activity for the FanDuel selection' if provider=='Kalshi' and selected=='FanDuel' else (
+            'Selected source' if provider == selected else 'Other source')
+        content = [html.Div([html.H3(provider),html.Span(source_label,className='structure-source-label')],className='structure-source-heading'), html.P(('Updating · saved snapshot shown' if record.get('fetched_at') else 'Loading activity…') if state.get('pending') else
             'Fetched '+stamp(record['fetched_at']) if record.get('fetched_at') else
             'Not supplied by the connected odds feed' if sportsbook else 'Data unavailable', className='structure-time')]
         if record.get('notice'):
@@ -379,6 +392,8 @@ def render(data):
         if state.get('error'):
             content.append(html.P(('Saved snapshot shown. ' if record else '')+state['error'], className='structure-error'))
         content.extend(activity(market, provider) for market in record.get('markets', []))
+        if not record.get('markets') and record.get('game_url'):
+            content.append(html.A('Open this matchup on Kalshi ↗', href=record['game_url'], target='_blank', rel='noopener noreferrer'))
         content.extend(html.P(notice, className='structure-note') for notice in record.get('notices', []))
         if sportsbook:
             content.extend([table(dict(yes='Selected outcome',no='Opposite outcome'),[
@@ -396,7 +411,7 @@ def render(data):
             content.append(html.A('Official data documentation', href='https://docs.kalshi.com/api-reference/market/get-trades'
                 if provider == 'Kalshi' else 'https://docs.polymarket.com/api-reference/feeds/list-trades',
                 target='_blank', rel='noopener noreferrer'))
-        cards.append(html.Article(content, className='structure-source'+(' structure-source--primary' if provider == selected else '')))
+        cards.append(html.Article(content, className='structure-source'+(' structure-source--primary' if provider == primary else '')))
     return html.Div(cards, className='structure-sources')
 
 

@@ -57,13 +57,15 @@ def _team(name,sport,teams):
     return resolved if resolved in teams else None
 
 
-def exchange_target(snapshot,row,provider,side='yes'):
+def exchange_target(snapshot,row,provider,side='yes',*,include_protected=False):
     sport=snapshot.get('sport');teams=_teams(snapshot)
     if not sport or not teams:return None
     target=dict(sport=sport,kind='team',name=teams[0],market='alternate_totals',push=False)
     if provider=='Kalshi':
         from sports_analytics.kalshi_analysis import NBA_STATS,FOOTBALL_STATS,threshold,player_subject,team_total_subject
         family=row['event_ticker'].split('-',1)[0].removeprefix('KX'+sport)
+        if include_protected:
+            family=family.removesuffix('PROT')
         label=row.get('yes_label','');title=row.get('title','')
         kind=row.get('strike_type');line=row.get('line')
         compare={'greater':'gt','greater_or_equal':'ge','less':'lt','less_or_equal':'le'}.get(kind)

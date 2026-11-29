@@ -15,7 +15,7 @@ from sports_analytics import market_summary as summary_analysis
 from app.sections.market_summary import summary_probability
 from app.sections.markets import quick_methods
 from app.sections.markets.market_view import probability_text
-from app.sections.markets.mispricing import criteria_values, selected_methods, method_details, quick_finish_progress, quick_progress
+from app.sections.markets.mispricing import criteria_values, selected_methods, method_details, quick_progress
 from app.sections.exchanges.kalshi_view import href,route,odds_text,comparison_rows,prop_lines,prop_outcome,table as quote_table
 from sports_analytics.kalshi_labels import selection,selection_rows
 from app.sections.market_structure.market_structure_link import line_actions
@@ -407,10 +407,10 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
             if error:raise DataSourceError(error)
             scan = dict(context=context,scope=quick_scope(game,selected,methods,player_methods),
                         criteria=criteria,prompt_methods=overrides,job=key,sequence=clicks)
-            jobs.tasks.track(owner,key,scope,scan,
+            scan = jobs.tasks.track(owner,key,scope,scan,
                              provider='Kalshi',sport=sport,matchup=game.get('title') or game_id,
                              methods=[*methods,*player_methods])
-            return scan, submission(quick_progress(jobs.tasks.progress(key),'kalshi-submitted'))
+            return scan, submission(quick_progress(jobs.tasks.progress(key),'kalshi-submitted',job=key,run=scan.get('run')))
 
         except (DataSourceError,OSError,ValueError,TypeError) as exc:
             return dict(request,error=str(exc)),submission(str(exc))
@@ -433,9 +433,12 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
             restored = jobs.tasks.latest(quick_filter_monitor.owner(),('kalshi',location,selected))
             if restored:
                 scan = restored
-        if _completed is not None and set(ctx.triggered_prop_ids)=={'quick-monitor-completions.data'} and (
-                not restored or not any(key==restored['job'] for key,_ in (_completed or []))):
-            raise PreventUpdate
+        if _completed is not None and set(ctx.triggered_prop_ids)=={'quick-monitor-completions.data'}:
+            if not quick_filter_monitor.completed_run(scan,_completed):
+                raise PreventUpdate
+            if (previous and previous.get('job')==scan['job'] and previous.get('run')==scan.get('run')
+                    and previous.get('sequence')==scan.get('sequence') and previous['status']!='pending'):
+                raise PreventUpdate
         sequence=(scan or {}).get('sequence')
         def in_scope(content):return quick_visibility.scoped(content,location,selected,sequence)
         prompt=in_scope(html.P(quick_visibility.PROMPTS['kalshi'],className='saved-market-empty'))
@@ -448,7 +451,7 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
             raise PreventUpdate
         def state(status,message,progress=None):
             if not scan or not scan.get('job'):return
-            record=dict(job=scan['job'],sequence=scan.get('sequence'),status=status)
+            record=dict(job=scan['job'],run=scan.get('run'),sequence=scan.get('sequence'),status=status)
             if progress is not None:record['progress']=progress
             set_props('kalshi-quick-state',{'data':record})
             scan_location=href(scope[0],scope[1]) if scope else None
@@ -469,7 +472,7 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
                     or scan['criteria']!=criteria or scan.get('prompt_methods',{})!=overrides):return changed_selection()
         def pending_view(progress):
             state('pending','',progress['percent'])
-            return in_scope(quick_progress(progress,'kalshi'))
+            return in_scope(quick_progress(progress,'kalshi',job=scan['job'],run=scan.get('run')))
 
         job_state=jobs.tasks.queue.state(scan['job']) if scan.get('job') else dict(pending=False,error=None)
         if job_state['pending']:
@@ -482,10 +485,6 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
                      'This result expired. Click Quick Filtering to load it again.')
             state('error',message)
             return in_scope(html.P(message,className='mispricing-error',role='status'))
-        if (not restored and not record.get('reused_quotes') and previous and previous.get('status')=='pending'
-                and previous.get('job')==scan.get('job') and previous.get('sequence')==scan.get('sequence')):
-            checkpoint=quick_finish_progress(jobs.tasks,scan['job'],previous.get('progress'))
-            if checkpoint:return pending_view(checkpoint)
         ranked=record['ranked']
         try:
             content=results({**record['snapshot'],'game':record.get('game') or game},ranked,criteria,dict(errors=record['errors']))
@@ -502,13 +501,13 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
         const visible=page==='kalshi'&&category==='Mispricing Filter';
         const current=request?.location===hash&&request?.selection===(selected??'live')?request:null;
         const sending=visible&&!!current&&starting===false;
-        const finished=state?.job===scan?.job&&
+        const finished=state?.job===scan?.job&&state?.run===scan?.run&&
         state?.sequence===scan?.sequence&&['complete','error','changed'].includes(state?.status);
         const scanHash=scan?.context?.[0]&&'#'+scan.context[0].toLowerCase()+'-kalshi-game-'+scan.context[1];
         const matches=hash===undefined?scan?.context?.[0]===game?.sport&&String(scan?.context?.[1])===String(game?.id):hash===scanHash;
         const active=visible&&!finished&&scan?.job&&(!current||scan.sequence===current.sequence)&&
           matches&&(selected===undefined||(scan.scope?.[2]??scan.context?.[8])===(selected??'live'));
-        return [!active,sending||!!active];} """,
+        return [!active||scan.run!=null,sending||!!active];} """,
         Output('kalshi-quick-poll','disabled'),Output('kalshi-quick-filter','disabled'),
         Input('workspace-page','value'),Input('kalshi-category','value'),Input('kalshi-quick-scan','data'),Input('kalshi-context','data'),
         Input('kalshi-quick-state','data'),Input('kalshi-quick-request','data'),

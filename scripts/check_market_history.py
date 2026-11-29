@@ -76,7 +76,7 @@ class MarketHistoryChecks(TestCase):
                     self.assertEqual((target['sport'],target['market'],target['kind'],target['name']),
                                      (sport,key,'player',subject))
                 if player:
-                    header=rendered[0].children[0]
+                    header=next(x for x in components(rendered) if x.__class__.__name__=='Summary')
                     self.assertIn(subject,header.children[0].children)
                     self.assertEqual(links[0].children,'Player history')
                     self.assertIn(links[0],list(components(header)))
@@ -114,7 +114,8 @@ class MarketHistoryChecks(TestCase):
                 for side,line in [('Under',35.5),('Over',40.5),('Over',30.5)]])
         sections=market_sections(snapshot,'Combos')
         link=next(node for node in components(sections) if getattr(node,'className',None)=='market-history-link')
-        action=json.loads(getattr(sections[0].children[0],'data-prop-chart'))
+        header=sections[0].children[1].children[0]
+        action=json.loads(getattr(header,'data-prop-chart'))
         self.assertEqual(action['key'],['Player Props','player_points_rebounds_assists','player one',30.5,'gt',False])
         target=history_target(link.href)
         self.assertEqual((target['line'],target['compare'],target['push']),(30.5,'gt',True))

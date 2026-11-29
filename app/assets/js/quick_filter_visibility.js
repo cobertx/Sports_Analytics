@@ -6,6 +6,27 @@
   const controls = {market:'market-snapshot', kalshi:'kalshi-snapshot', summary:'summary-game'};
   const startingMessage = 'Starting Quick Filtering…';
   const waitForSubmission = 30000;
+  let monitor;
+
+  function syncProgress() {
+    if (!monitor) return;
+    const cards = new Map([...monitor.querySelectorAll('[data-quick-job]')].map(card => [card.dataset.quickJob, card]));
+    for (const bar of document.querySelectorAll('.quick-filter-progress[data-quick-job]')) {
+      const card = cards.get(bar.dataset.quickJob);
+      if (!card) continue;
+      const value = card.querySelector('progress').value;
+      const meter = bar.querySelector('progress');
+      const label = bar.querySelector('.backtest-job-percent');
+      const message = bar.querySelector('[role="status"]');
+      const number = card.querySelector('.backtest-job-percent').textContent;
+      const detail = card.querySelector('.backtest-job-message').textContent;
+      if (meter.value !== value) meter.value = value;
+      const width = `${value}%`;
+      if (meter.style.getPropertyValue('--quick-progress') !== width) meter.style.setProperty('--quick-progress', width);
+      if (label.textContent !== number) label.textContent = number;
+      if (message.textContent !== detail) message.textContent = detail;
+    }
+  }
 
   function selectedValue(provider, section) {
     const props = window.dash_component_api?.getLayout?.(controls[provider])?.props;
@@ -30,6 +51,13 @@
   }
 
   function connect() {
+    if (!monitor) {
+      monitor = document.getElementById('quick-monitor-body');
+      if (monitor) {
+        new MutationObserver(syncProgress).observe(monitor, {childList: true, subtree: true, characterData: true,
+          attributes: true, attributeFilter: ['value', 'data-quick-job']});
+      }
+    }
     for (const provider of providers) {
       if (connected.has(provider)) continue;
       const section = document.getElementById(`${provider}-quick-feedback`);
@@ -63,6 +91,7 @@
             if (submission && matches && sequence === submission.sequence) finishStarting();
           }
         }
+        syncProgress();
       };
 
       submissions.set(buttonId, event => {
@@ -96,7 +125,8 @@
         for (const slot of slots) {
           observer.observe(slot, {childList: true});
           for (const child of slot.children) {
-            observer.observe(child, {attributes: true, attributeFilter: ['data-quick-scope', 'data-quick-sequence']});
+            observer.observe(child, {attributes: true, subtree: true, childList: true, characterData: true,
+              attributeFilter: ['data-quick-scope', 'data-quick-sequence', 'data-quick-job', 'value']});
           }
         }
       }
@@ -107,7 +137,7 @@
       update();
       connected.add(provider);
     }
-    return connected.size === providers.length;
+    return connected.size === providers.length && Boolean(monitor);
   }
 
   document.addEventListener('click', event => {

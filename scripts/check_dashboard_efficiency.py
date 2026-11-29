@@ -18,6 +18,8 @@ from app.sections.historical import game_data_monitor
 from models.replay import input_digest
 from scripts.callback_fixtures import wire_value
 from sports_analytics.frame_cache import FrameCache
+from sports_analytics.data import DataSourceError, Query
+from sports_analytics.service import DataService, Dataset
 from sports_analytics.game_data_status import SavedGame
 from app.sections.markets.lazy_markets import LazyMarkets,markets
 from app.sections.markets.market_view import market_sections
@@ -44,6 +46,22 @@ def post(app,name,values,trigger,*,client=None):
 
 
 class GameDataMonitorChecks(TestCase):
+    def test_nba_quick_scan_reads_validated_history_without_waiting_for_refresh(self):
+        data = DataService()
+        query = Query('NBA', 2026, 'team', 'regular')
+        dataset = Dataset(data.key(query), pd.DataFrame({'matchup':['CHI @ IND']}),
+                          'Saved box scores', '2026-11-27T00:00:00+00:00', 'cached')
+        with patch.object(data,'read',return_value=dataset) as read, patch.object(data,'fresh',return_value=False), \
+             patch.object(data,'_load',side_effect=DataSourceError('The public source is unavailable.')) as fetch:
+            result = run_forecasts({'team':lambda:data.load(query)}, 'NBA', use_saved_history=True)['team']
+            read.assert_called_once_with(dataset.key)
+            fetch.assert_not_called()
+            self.assertEqual(result.status,'saved for quick filtering')
+            self.assertIn(dataset.fetched_at,result.notice)
+            pd.testing.assert_frame_equal(result.frame,dataset.frame)
+            with self.assertRaisesRegex(DataSourceError,'public source'):
+                data.load(query)
+
     def test_sidebar_reads_once_off_request_path_and_delivers_to_both_tabs(self):
         app = Dash(__name__)
         app.layout = html.Div([dcc.Interval(id='history-update-poll'), game_data_monitor.layout(app.get_asset_url)])
@@ -289,13 +307,20 @@ class AsyncScanChecks(TestCase):
         pending = post(f.app, 'quick_filter_markets', values, 'mispricing-request.data', client=client)['response']
         values['mispricing-forecast-history'] = pending['mispricing-forecast-history']['data']
         self.assertTrue(values['mispricing-forecast-history']['pending'])
+        running = post(f.app, 'poll_quick_monitor', {'mispricing-request':request}, 'mispricing-request.data',
+                       client=client)['response']
+        self.assertEqual(running['quick-monitor-timer']['interval'],500)
+        inline = pending['mispricing-results']['children']['props']
+        card = running['quick-monitor-body']['children']['props']['children'][0]['props']
+        self.assertEqual(inline['data-quick-job'],card['data-quick-job'])
         release.set()
         f.app._filter_jobs.tasks.queue.tasks.join()
 
         monitor = post(f.app, 'poll_quick_monitor', {'quick-monitor-timer':1}, 'quick-monitor-timer.n_intervals',
                        client=client)['response']
         completion = monitor['quick-monitor-completions']['data']
-        self.assertIn([request['job'], 'complete'], completion)
+        self.assertIn([request['job'], 'complete', request['run']], completion)
+        self.assertEqual(monitor['quick-monitor-timer']['interval'],1000)
         values['quick-monitor-completions'] = [['another-job', 'complete']]
         trigger = 'quick-monitor-completions.data'
         self.assertFalse(post(f.app, 'quick_filter_markets', values, trigger, client=client).get('response'))
@@ -311,7 +336,32 @@ class AsyncScanChecks(TestCase):
         self.assertFalse(final['mispricing-forecast-history']['data'].get('pending', False))
         values['mispricing-forecast-history'] = final['mispricing-forecast-history']['data']
         self.assertFalse(post(f.app, 'quick_filter_markets', values, trigger, client=client).get('response'))
+
+        values['market-quick-filter'] = 2
+        retry = post(f.app, 'request_quick_filter', values, 'market-quick-filter.n_clicks', client=client)
+        retry = retry['response']['mispricing-request']['data']
+        self.assertEqual((retry['job'],retry['run']), (request['job'],request['run']+1))
+        values['mispricing-request'] = retry
+        self.assertFalse(post(f.app, 'quick_filter_markets', values, trigger, client=client).get('response'))
+        f.app._filter_jobs.tasks.queue.tasks.join()
+        updated = post(f.app, 'poll_quick_monitor', {'quick-monitor-state':monitor['quick-monitor-state']['data']},
+                       'quick-monitor-timer.n_intervals', client=client)['response']
+        values['quick-monitor-completions'] = updated['quick-monitor-completions']['data']
+        self.assertIn([retry['job'],'complete',retry['run']],values['quick-monitor-completions'])
+        resolved = post(f.app, 'quick_filter_markets', values, trigger, client=client)['response']
+        self.assertEqual(resolved['mispricing-forecast-history']['data']['filter_key'],retry)
         f.game_services['PPP'].forecast.assert_called_once()
+
+        values.update({'market-quick-filter':3,'market-quick-probability':75})
+        with patch('app.sections.markets.callbacks.time',return_value=10**12):
+            response=post(f.app,'request_quick_filter',values,'market-quick-filter.n_clicks',client=client)['response']
+            rerank=response['mispricing-request']['data']
+            f.app._filter_jobs.tasks.queue.tasks.join()
+        self.assertNotEqual(rerank['job'],retry['job'])
+        self.assertEqual(rerank['criteria']['probability'],.75)
+        self.assertIsNotNone(f.app._filter_jobs.tasks.peek(rerank['job']))
+        f.game_services['PPP'].forecast.assert_called_once()
+        f.player_services['WHP'].forecast.assert_called_once()
 
     def test_two_game_submissions_publish_sidebar_progress_without_open_results(self):
         f=self.fixture(fanduel_fixtures.MispricingChecks)

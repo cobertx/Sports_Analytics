@@ -17,5 +17,5 @@
 }
 .prop-chart-button:focus-visible { outline: 2px solid var(--probability); outline-offset: 3px; }
 .prop-probability-chart { margin-top: 20px; min-width: 0; scroll-margin-top: 18px; }
-.prop-chart-values { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 0; list-style: none; }
+.prop-chart-values { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 0 22px; margin: 0; list-style: none; }
 .prop-chart-values li { color: var(--text); font-variant-numeric: tabular-nums; }

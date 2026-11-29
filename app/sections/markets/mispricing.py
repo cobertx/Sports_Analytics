@@ -14,7 +14,8 @@ from app.sections.markets import prop_probability, quick_visibility
 from app.sections.market_structure.market_structure_link import line_actions
 from app.sections.markets.quick_methods import GAME_METHODS,PLAYER_METHODS,game_methods as supported_game_methods,game_options,player_methods as supported_player_methods
 from app.sections.markets.lazy_markets import markets as lazy_markets
-from sports_analytics.filter_jobs import FORECASTS_FINISHED, forecast_progress
+from sports_analytics.filter_jobs import forecast_progress
+from sports_analytics.history_freshness import saved_nba_history
 
 
 FILTER_CATEGORY = 'Mispricing'
@@ -72,17 +73,15 @@ def selected_methods(game_methods, player_methods, sport=None):
     return validate(game_methods, supported_game_methods(sport)), validate(player_methods, supported_player_methods(sport))
 
 
-def quick_progress(progress, prefix, **props):
+def quick_progress(progress, prefix, *, job=None, run=None, **props):
     percent=progress['percent']
-    message=[html.Span(progress['message'],role='status')]
-    if percent is not None and percent < FORECASTS_FINISHED and progress.get('elapsed',0) >= 2:
-        message.append(html.Span(f" · {progress['elapsed']}s elapsed",**{'aria-hidden':'true'}))
     return html.Div([
         html.Div([html.Strong('Quick Filtering'),html.Span(f'{percent}%',className='backtest-job-percent') if percent is not None else None],
                  className='backtest-job-heading'),
-        html.Progress(value=percent,max=100,**{'aria-label':'Quick Filtering calculation'}),
-        html.Small(message,className='backtest-job-message'),
-    ],id=prefix+'-quick-progress',className='quick-filter-progress',**props)
+        quick_visibility.progress_meter(percent,'Quick Filtering calculation'),
+        html.Small(html.Span(progress['message'],role='status'),className='backtest-job-message'),
+    ],id=prefix+'-quick-progress',className='quick-filter-progress',
+        **{'data-quick-job':quick_visibility.progress_key(job,run)}, **props)
 
 
 def quick_start_progress(prefix):
@@ -90,19 +89,13 @@ def quick_start_progress(prefix):
                           hidden=True,**{'data-quick-scope':None,'data-quick-starter':''})
 
 
-def quick_finish_progress(tasks, key, displayed):
-    """Surface a missed forecast checkpoint before displaying a verified result."""
-    if displayed is None or displayed >= FORECASTS_FINISHED:
-        return None
-    progress=tasks.progress(key)
-    if progress.get('forecast_checkpoint'):
-        return dict(percent=FORECASTS_FINISHED,message=progress['forecast_checkpoint']+'. Loading filtered results.')
-    if progress['percent'] > displayed:
-        return dict(percent=progress['percent'],message='Filtering finished. Loading results.')
-    return None
+def run_forecasts(tasks, sport, report=None, *, use_saved_history=False):
+    def evaluate(task):
+        if use_saved_history and sport == 'NBA':
+            with saved_nba_history():
+                return task()
+        return task()
 
-
-def run_forecasts(tasks, sport, report=None):
     forecast_progress(report,0,len(tasks))
     values={}
     # College preparation writes shared historical files. Keep those fits serial.
@@ -114,8 +107,11 @@ def run_forecasts(tasks, sport, report=None):
     else:
         # Keep later methods from one scan out of the shared queue until a slot
         # opens so another game's scan can use a worker without waiting for them.
-        remaining = iter(tasks.items())
-        pending = {_method_workers.submit(task):key for key,task in islice(remaining,METHOD_WORKERS)}
+        # PGE calibrates league-wide pace across many dates. Start it early
+        # so this work overlaps the shorter fits.
+        ordered = sorted(tasks.items(), key=lambda pair: pair[0] != 'PGE') if use_saved_history and sport == 'NBA' else tasks.items()
+        remaining = iter(ordered)
+        pending = {_method_workers.submit(evaluate,task):key for key,task in islice(remaining,METHOD_WORKERS)}
         while pending:
             completed, _ = wait(pending, return_when=FIRST_COMPLETED)
             for future in completed:
@@ -124,7 +120,7 @@ def run_forecasts(tasks, sport, report=None):
                 next_method=next(remaining,None)
                 if next_method:
                     key,task=next_method
-                    pending[_method_workers.submit(task)]=key
+                    pending[_method_workers.submit(evaluate,task)]=key
     return {key:values[key] for key in tasks}
 
 
@@ -235,6 +231,8 @@ def results(snapshot, ranked, criteria, errors=(), *, player_forecasts=None):
                       f"{ranked['evaluated']} quotes evaluated; {ranked['unavailable']} unavailable quotes excluded."
                       +(f" {ranked['excluded']} quotes skipped by prompt selection." if ranked.get('excluded') else '')),
         ],className='criteria-evaluation'+(' criteria-evaluation-no-match' if not matches else ''),role='status'),
+        html.P('Quick Filtering uses saved NBA history. Source refreshes run in the background.',
+               className='ppp-comparison-note') if snapshot.get('sport')=='NBA' else None,
         *[html.P(error,className='ppp-comparison-note' if error.startswith('Game injuries:') else 'mispricing-error',role='status') for error in errors if error],
         html.Section([html.H3('Top 3 by edge'),table(matches[:3],1)],className='mispricing-top'),
         html.Section([html.H3('Remaining qualifying markets'),

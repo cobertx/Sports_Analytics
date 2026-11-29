@@ -10,7 +10,7 @@ from app.sections.markets.market_view import criteria_match, probability_text
 from app.sections.markets.prop_probability import SOURCE_STYLES
 from app.sections.markets.game_distribution import curve
 from app.sections.market_summary.market_summary_view import odds_text, shared_estimate
-from app.components.presentation import chart_style
+from app.components.presentation import probability_comparison_layout
 
 
 def game_line_point(row):
@@ -91,11 +91,7 @@ def comparison_figure(points, method, axis_title, matches=None, match_label='Mee
                         if row else None for (label,_,_),row in zip(points.values(),qualified)],
             hovertemplate='%{customdata[0]}<br>%{customdata[1]} · %{customdata[2]} %{y:.2%}'
                           '<br>Market %{customdata[3]}<br>Edge %{customdata[4]}<extra>%{fullData.name}</extra>'))
-    figure.update_layout(**chart_style(), hovermode='x unified',
-                         margin=dict(l=55, r=12, t=65, b=60),
-                         legend=dict(orientation='h', y=1.04, yanchor='bottom', font=dict(size=11)))
-    figure.update_xaxes(title=axis_title, gridcolor='#223047', automargin=True)
-    figure.update_yaxes(title='Win probability', tickformat='.0%', range=[0, 1], gridcolor='#223047', automargin=True)
+    figure.update_layout(**probability_comparison_layout(axis_title))
     return figure
 
 

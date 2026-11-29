@@ -113,7 +113,7 @@ def player_subject(row):
             return match[1].strip()
     # Other provider variants explicitly name the player before a count/verb.
     for text in (row.get('title',''),row.get('yes_label','')):
-        match=re.match(r'^(?:Will\s+)?(.+?)\s+(?:(?:over|under|records?|scores?|have|at least)\b|\d+(?:\.\d+)?\s*\+)',str(text or ''),re.I)
+        match=re.match(r'^(?:Will\s+)?(.+?)\s+(?:(?:to\s+)?(?:over|under|records?|scores?|have|get|at least)\b|\d+(?:\.\d+)?\s*\+)',str(text or ''),re.I)
         if match and len(match[1].split())>=2 and not re.search(r'\b(vs|at|versus)\b|@',match[1],re.I):
             return match[1].strip()
     return None
@@ -324,7 +324,7 @@ def quick_calculate(game, snapshot, selected, methods, player_methods, criteria,
             and (not record[3] or stored_fit(record[3]) is not None))
     tasks={method:lambda method=method:evaluate(method,False) for method in quick_methods.game_methods(game['sport']) if method in needed}
     tasks.update({method:lambda method=method:evaluate(method,True) for method in quick_methods.player_methods(game['sport']) if method in needed})
-    forecasts=run_forecasts(tasks,game['sport'],report)
+    forecasts=run_forecasts(tasks,game['sport'],report,use_saved_history=True)
     if report:report(85,'Applying thresholds and ranking selections')
     ranked=quick_methods.consensus({method:record[0] for method,record in forecasts.items()},assignments,
         snapshot['rows'],criteria,lambda item:(item['row']['ticker'],item['side']),consensus_rankings,

@@ -12,6 +12,7 @@ from threading import RLock
 
 from .cache_refresh import RefreshQueue
 from .data import DataSourceError, HttpClient
+from .historical_links import normalized_name
 from .kalshi import BASE, CATEGORIES, KalshiService, numeric, parse_time, ticker
 from .nfl_model_data import atomic_text
 from .polymarket import CLOB, PolymarketService
@@ -56,9 +57,10 @@ def validate(value):
 
 
 def market_category(request):
-    if not request['focus']:
+    outcome = request['focus'] or request.get('reference')
+    if not outcome:
         return request['category']
-    key = request['focus'][1]
+    key = outcome[1]
     if not key.startswith('player_'):
         return 'Game Lines'
     if request['sport'] == 'NBA':
@@ -70,6 +72,51 @@ def market_category(request):
     if 'rush' in key:
         return 'Rushing Props'
     return 'Touchdowns & Scoring'
+
+
+def outcome_key(key):
+    if key is None:
+        return None
+    subject = normalized_name(key[2]) if key[0]=='Player Props' else key[2]
+    return (*key[:2], subject, *key[3:])
+
+
+def structure_candidates(snapshot, request, provider, game):
+    from .market_summary import entries
+    from app.sections.market_structure.market_structure_link import reference
+
+    if snapshot.get('sport') != request['sport'] or str(snapshot.get('game_id')) != str(game['id']):
+        raise DataSourceError('The exchange returned quotes for a different game.')
+    focus = outcome_key(request['focus'])
+    related = outcome_key(request.get('reference'))
+    direct = request['ticker'] if not focus and provider == request['provider'] else ''
+    source = {**snapshot, 'game':game}
+    bundle = dict(sport=request['sport'], game=request['game'], providers={provider:dict(snapshot=snapshot, game=game)})
+    candidates = [dict(market=row, quote_time=snapshot.get('fetched_at'), labels={}, keys=set(), match=None)
+                  for row in snapshot['rows']]
+    for item in entries(bundle):
+        comparison = item['comparison']
+        if comparison:
+            candidate = candidates[item['index']]
+            candidate['labels'][item['side']] = comparison['label']
+            candidate['keys'].add(outcome_key(comparison['key']))
+    for candidate in candidates:
+        row = candidate['market']
+        if direct:
+            if str(row.get('ticker')) == direct:
+                candidate['match'] = 'selected'
+            continue
+        if focus in candidate['keys']:
+            candidate['match'] = 'equivalent'
+            continue
+        if focus or related:
+            for side in ('yes','no'):
+                key = outcome_key(reference(source, row, provider, side))
+                if key:
+                    candidate['keys'].add(key)
+                    if key == related:
+                        candidate['match'] = 'related'
+    return candidates
 
 
 def decimal(value):
@@ -437,59 +484,74 @@ class MarketStructure:
         return dict(dollars=numeric(row.get('value')) if row else None, fetched_at=self.now().isoformat())
 
     def load(self, request, provider, *, previous=None, refresh_trades=False):
-        from .market_summary import entries, matching_game
-        from app.sections.market_structure.market_structure_link import reference
+        from .market_summary import matching_game
         service = self.kalshi if provider == 'Kalshi' else self.polymarket
-        catalog = service.games(request['sport'], 14, refresh=refresh_trades)
+        options = dict(refresh=refresh_trades)
+        # This method already runs in the structure worker. Resolve stale Kalshi
+        # inputs here before publishing a result, while honoring fresh cache hits.
+        if provider=='Kalshi' and getattr(service,'background',False) is True:
+            options['current'] = True
+        catalog = service.games(request['sport'], 14, **options)
         game = matching_game(request['game'], request['sport'], catalog)
         if not game:
             return dict(markets=[], notice='No unambiguous matching game is currently available on '+provider+'.',
                         notices=catalog.get('notices', []), fetched_at=self.now().isoformat())
-        snapshot = service.quotes(game, market_category(request), refresh=refresh_trades)
-        if snapshot.get('sport') != request['sport'] or str(snapshot.get('game_id')) != str(game['id']):
-            raise DataSourceError('The exchange returned quotes for a different game.')
-        bundle = dict(sport=request['sport'], game=request['game'],
-            providers={provider:dict(snapshot=snapshot, game=game)})
-        candidates = entries(bundle)
-        indexed = {}
-        for item in candidates:
-            if item['comparison']:
-                indexed.setdefault(item['index'], {})[item['side']] = item['comparison']
-        focus = request['focus']
-        indices = {index for index, sides in indexed.items() if any(value['key']==focus for value in sides.values())}
-        exact = set(indices)
-        if request.get('reference'):
-            source = {**snapshot,'game':game}
-            indices.update(i for i,row in enumerate(snapshot['rows']) if any(
-                reference(source,row,provider,side) == request['reference'] for side in ('yes','no')))
-        if request['focus'] is None and provider == request['provider']:
-            indices = {i for i,row in enumerate(snapshot['rows']) if str(row.get('ticker')) == request['ticker']}
-        result = dict(markets=[], fetched_at=self.now().isoformat(), notice='',
-                      notices=[*catalog.get('notices', []), *snapshot.get('notices', [])])
-        if catalog.get('updating') or snapshot.get('updating'):
+        focus = outcome_key(request['focus'])
+        related = outcome_key(request.get('reference'))
+        wanted = related or focus
+        selected_ticker = request['ticker'] if not focus and provider == request['provider'] else ''
+        category = request['category'] if selected_ticker else market_category(request)
+        result = dict(markets=[], fetched_at=self.now().isoformat(), notice='', notices=list(catalog.get('notices', [])))
+        if provider == 'Kalshi' and ticker(game['id']):
+            result['game_url'] = KalshiService.url(game['id'])
+        snapshot = service.quotes(game, category, **options)
+        snapshots = [snapshot]
+        candidates = structure_candidates(snapshot, request, provider, game)
+        if (provider=='Kalshi' and request['sport']=='NBA' and wanted and not selected_ticker
+                and not any(candidate['match'] for candidate in candidates)):
+            from .kalshi_analysis import NBA_STATS
+            series = {f'KXNBA{family}PROT' for family,stat in NBA_STATS.items() if wanted[1]=='player_'+stat}
+            events = [event for event in game.get('events', []) if event.partition('-')[0] in series]
+            if events:
+                try:
+                    protected = service.quotes({**game,'events':events}, 'Other Markets', **options)
+                except DataSourceError as exc:
+                    result['notices'].append('Protected Kalshi quotes could not be loaded. '+str(exc))
+                else:
+                    snapshots.append(protected)
+                    candidates.extend(structure_candidates(protected, request, provider, game))
+        for quotes in snapshots:
+            result['notices'].extend(quotes.get('notices', []))
+        if catalog.get('updating') or any(quotes.get('updating') for quotes in snapshots):
             result['notices'].append('Provider discovery or quotes are being refreshed; the quote timestamps identify the saved data used for matching.')
-        if not indices:
+        matches = [candidate for candidate in candidates if candidate['match']]
+        if not matches:
             result['notice'] = 'No equivalent contract with the same outcome and settlement boundary was found in the available quotes.'
-        if len(indices) > 4:
-            result['notice'] = f'Showing 4 of {len(indices)} matching contracts.'
+        if len(matches) > 4:
+            result['notice'] = f'Showing 4 of {len(matches)} matching contracts.'
         upper = self.now()
         interval = TRADE_WINDOWS[request['window']]
         lower = upper-interval if interval else ALL_HISTORY_START
-        rows = snapshot['rows']
         previous = previous or {}
 
-        def build_record(index, match, trades=None):
-            market = rows[index]
+        def build_record(candidate, match, trades=None):
+            market = candidate['market']
             identity = market.get('ticker')
             if provider == 'Kalshi' and not ticker(identity):
                 raise DataSourceError('Kalshi returned an invalid contract identifier.')
             if provider == 'Polymarket' and not re.fullmatch(r'0x[0-9a-fA-F]{64}', market.get('condition_id') or ''):
                 raise DataSourceError('Polymarket returned an invalid condition identifier.')
-            labels = {side:comparison['label'] for side,comparison in indexed.get(index, {}).items()}
+            labels = dict(candidate['labels'])
+            if provider == 'Kalshi':
+                from .kalshi_labels import selection
+                source = dict(sport=request['sport'], game=game)
+                labels.update({side:selection(market,side,source)[0] for side in ('yes','no') if side not in labels})
             record = dict(ticker=identity, title=market['title'], labels={side:labels.get(side) or market.get(side+'_label', side.title()) for side in ('yes','no')},
                 volume=market.get('volume'), volume_24h=market.get('volume_24h'), open_interest=market.get('open_interest'),
-                quote_time=snapshot.get('fetched_at'), errors=[], match=match, window=request['window'],
+                quote_time=candidate['quote_time'], errors=[], match=match, window=request['window'],
                 rules=' '.join(market.get(key) or '' for key in ('rules_primary','rules_secondary')))
+            if provider == 'Kalshi' and ticker(market.get('event_ticker')):
+                record['url'] = KalshiService.url(market['event_ticker'])
             tasks = dict(book=lambda:self.orderbook(provider, market))
             prior = previous.get(identity, {})
             if trades is not None:
@@ -516,29 +578,33 @@ class MarketStructure:
                     record['errors'].append('Full trade history: '+str(exc))
             return record
 
-        selected = sorted(indices, key=lambda i:(i not in exact, i))[:4]
-        other_match = 'selected' if focus is None else 'related'
-        for index in selected:
-            result['markets'].append(build_record(index, 'equivalent' if index in exact else other_match))
-        if focus and not any(has_executions(market.get('trades')) or has_executions(market.get('history_trades'))
+        for candidate in sorted(matches, key=lambda candidate:candidate['match']!='equivalent')[:4]:
+            result['markets'].append(build_record(candidate, candidate['match']))
+        if wanted and not selected_ticker and not any(has_executions(market.get('trades')) or has_executions(market.get('history_trades'))
                              for market in result['markets']):
             nearby = []
-            for index, sides in indexed.items():
-                if index in indices:
+            for index, candidate in enumerate(candidates):
+                if candidate['match']:
                     continue
-                volume = numeric(rows[index].get('volume_24h' if request['window']=='24h' else 'volume'))
-                distances = [abs(key[3]-focus[3]) for key in (value['key'] for value in sides.values())
-                             if key[:3]==focus[:3] and key[4]==focus[4] and key[3]!=focus[3]]
+                volume = numeric(candidate['market'].get('volume_24h' if request['window']=='24h' else 'volume'))
+                distances = [abs(key[3]-wanted[3]) for key in candidate['keys']
+                             if key[:3]==wanted[:3] and key[4]==wanted[4] and key[3]!=wanted[3]]
                 if distances:
                     nearby.append((not volume, min(distances), -(volume or 0), index))
+            if nearby and not matches and provider=='Kalshi' and (related or not wanted[5]):
+                _, _, _, index = min(nearby,key=lambda item:(item[1],item[0],item[2],item[3]))
+                result['markets'].append(build_record(candidates[index], 'closest'))
+                result['notice'] = 'Showing the closest listed Kalshi threshold for this outcome.'
+                nearby = []
             for _, _, _, index in sorted(nearby)[:NEARBY_TRADE_CHECKS]:
-                market = rows[index]
+                candidate = candidates[index]
+                market = candidate['market']
                 try:
                     trades = self.contract_trades(provider, market, lower, upper,
                         previous.get(market['ticker'], {}).get('trades'), refresh_trades)
                     if has_executions(trades):
-                        result['markets'].append(build_record(index, 'nearby', trades))
-                        if selected and not result['notice']:
+                        result['markets'].append(build_record(candidate, 'nearby', trades))
+                        if matches and not result['notice']:
                             result['notice'] = 'The matching lines returned no usable executions. See the nearby traded line below.'
                         break
                 except (DataSourceError, OSError, ValueError, TypeError, KeyError):

@@ -20,18 +20,14 @@ BOX_COUNTS = ("fgm", "fga", "fg3m", "ftm", "fta", "oreb", "dreb", "tov")
 FACTOR_INPUTS = frozenset((*BOX_COUNTS, "opponent_dreb"))
 
 
-def elapsed_minutes(values):
-    """Accept elapsed or five-player team minutes from complete paired boxes."""
-    if values is None:
-        return None
+def box_minutes(values):
+    """Normalize elapsed and five-player team minutes before pairing boxes."""
     minutes = pd.to_numeric(values, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
     minutes = np.where(minutes >= 240 - .15, minutes / 5, minutes)
     overtime = np.rint((minutes - 48) / 5)
-    if (not np.isfinite(minutes).all() or (overtime < 0).any()
-            or not np.allclose(minutes, 48 + 5 * overtime, rtol=0, atol=.15)
-            or overtime[0] != overtime[1]):
-        return None
-    return int(48 + 5 * overtime[0])
+    duration = 48 + 5 * overtime
+    valid = np.isfinite(minutes) & (overtime >= 0) & np.isclose(minutes, duration, rtol=0, atol=.15)
+    return np.where(valid, duration, np.nan)
 
 
 def aggregate_team_games(frame, *, include_box_counts=False):
@@ -47,40 +43,52 @@ def aggregate_team_games(frame, *, include_box_counts=False):
     for name in ("pts", "fga", "fta", "oreb", "tov"):
         frame[name] = pd.to_numeric(frame[name], errors="coerce")
     frame["estimated_possessions"] = frame.fga + .44 * frame.fta - frame.oreb + frame.tov
-    rows = []
-    for game_id, pair in frame.groupby("game_id"):
+    box = frame[["pts", "fga", "fta", "oreb", "tov", "estimated_possessions"]].to_numpy(dtype=float, na_value=np.nan)
+    valid = (np.isfinite(box).all(axis=1) & (box >= 0).all(axis=1) & (box[:, 0] > 0) & (box[:, -1] > 0)
+             & frame.event_date.notna().to_numpy() & frame.matchup.notna().to_numpy())
+    minutes = box_minutes(frame["min"]) if "min" in frame else np.full(len(frame), np.nan)
+    boxes = list(frame.itertuples(index=False))
+    pairs = []
+    for game_id, positions in frame.groupby("game_id").indices.items():
         # Skip incomplete/unplayed fixtures; never manufacture the other team.
-        if len(pair) != 2:
+        if len(positions) != 2:
             continue
-        a, b = pair.iloc[0], pair.iloc[1]
-        if (a.team != b.opponent or b.team != a.opponent or pair.event_date.isna().any() or
-                a.event_date != b.event_date or pair.matchup.isna().any() or a.matchup != b.matchup or
-                not np.isfinite(pair[["pts", "fga", "fta", "oreb", "tov", "estimated_possessions"]].to_numpy()).all() or
-                (pair[["pts", "fga", "fta", "oreb", "tov"]] < 0).any().any()):
+        first, second = positions
+        a, b = boxes[first], boxes[second]
+        if (not valid[first] or not valid[second] or a.team != b.opponent or b.team != a.opponent
+                or a.event_date != b.event_date or a.matchup != b.matchup or a.pts == b.pts):
             continue
         # Matchup is stored by both adapters as AWAY @ HOME.
         parts = a.matchup.split(" @ ")
         if len(parts) != 2:
             continue
         away, home = [part.replace("BRK", "BKN").replace("CHO", "CHA").replace("PHO", "PHX") for part in parts]
-        possessions = float(pair.estimated_possessions.mean())
-        if ({away, home} != {a.team, b.team} or away == home or (pair.estimated_possessions <= 0).any()
-                or (pair.pts <= 0).any() or a.pts == b.pts):
+        if {away, home} != {a.team, b.team} or away == home:
             continue
-        duration = elapsed_minutes(pair.get("min"))
-        available=(pd.to_datetime(pair['available_at'],utc=True,format='mixed').max() if 'available_at' in pair else
-                   a.event_date.normalize()+pd.Timedelta(days=2))
+        pairs.append((game_id, first, second, home))
+    if not pairs:
+        raise DataSourceError("No complete paired NBA box scores are available for PPP modeling.")
+
+    if "available_at" in frame:
+        positions = [i for _, first, second, _ in pairs for i in (first, second)]
+        stamps = pd.to_datetime(frame["available_at"].iloc[positions], utc=True, format='mixed')
+        available = stamps.groupby(np.arange(len(stamps)) // 2).max()
+    else:
+        available = [boxes[first].event_date.normalize() + pd.Timedelta(days=2) for _, first, _, _ in pairs]
+    rows = []
+    for (game_id, first, second, home), stamp in zip(pairs, available):
+        a, b = boxes[first], boxes[second]
+        possessions = float((a.estimated_possessions + b.estimated_possessions) / 2)
+        duration = int(minutes[first]) if minutes[first] == minutes[second] else None
+        event_date, available_at = a.event_date.isoformat(), stamp.isoformat()
         for own, opponent in ((a, b), (b, a)):
             row = {"game_id": str(game_id), "team": own.team, "opponent": opponent.team,
-                         "event_date": own.event_date.isoformat(),
-                         "available_at": available.isoformat(),
+                         "event_date": event_date, "available_at": available_at,
                          "points": float(own.pts), "points_allowed": float(opponent.pts),
                          "possessions": possessions, "elapsed_minutes": duration, "is_home": int(own.team == home)}
             if include_box_counts:
-                row.update({field: own.get(field) for field in BOX_COUNTS}, opponent_dreb=opponent.get("dreb"))
+                row.update({field: getattr(own, field, None) for field in BOX_COUNTS}, opponent_dreb=getattr(opponent, "dreb", None))
             rows.append(row)
-    if not rows:
-        raise DataSourceError("No complete paired NBA box scores are available for PPP modeling.")
     return pd.DataFrame(rows)
 
 
@@ -122,10 +130,10 @@ class NbaModelData:
             return prepared
 
     def prepare(self, seasons, refresh=False):
-        from .history_freshness import active_season, active_phases
+        from .history_freshness import active_season, active_phases, nba_model_phases
         frames, notices = [], []
         for season in seasons:
-            for phase in ("regular", "postseason"):
+            for phase in nba_model_phases(season):
                 query = Query("NBA", season, "team", phase)
                 try:
                     dataset = self.service.load(query, refresh=refresh)

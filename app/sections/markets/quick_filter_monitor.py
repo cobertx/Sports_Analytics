@@ -3,10 +3,19 @@ from secrets import token_bytes, token_hex
 
 from dash import Input, Output, State, dcc, html, no_update
 from flask import has_request_context, request, session
+from app.sections.markets.quick_visibility import progress_key, progress_meter
 
 
 def owner():
     return session.get('quick_filter_owner') if has_request_context() else None
+
+
+def completed_run(request, completions):
+    run = (request or {}).get('run')
+    # Identical retries reuse the job key. A previous run's completion cannot
+    # wake a newer scan, but a later run can finish the same selection in another tab.
+    return isinstance(run, int) and any(len(event)==3 and event[0]==request.get('job') and event[2]>=run
+                                       for event in (completions or []))
 
 
 def empty():
@@ -42,6 +51,7 @@ def contents(jobs):
         matchup = job['matchup']
         if job['provider'] in {'FanDuel','Kalshi'}:
             matchup = html.A(matchup, href=job['href'])
+        identity = progress_key(job['id'], job['run'])
         cards.append(html.Li([
             html.Div([html.Strong(f"{job['sport']} · {job['provider']}"),
                       html.Span(label, className='backtest-job-percent')], className='backtest-job-heading'),
@@ -49,10 +59,11 @@ def contents(jobs):
             html.Small(f"Probability > {100*criteria['probability']:g}% · Edge > {100*criteria['edge']:g} pp",
                        className='backtest-job-detail'),
             html.Small(', '.join(job['methods']), className='backtest-job-detail'),
-            html.Progress(value=percent, max=100, **{'aria-label':f"{job['matchup']} Quick Filtering progress"}),
+            progress_meter(percent, f"{job['matchup']} Quick Filtering progress"),
             html.Small(job['message'], className='backtest-job-message'),
-        ], className='backtest-job', **{'data-job-id':job['id']}))
-    return html.Ul(cards, className='backtest-job-list')
+        ], id=f'quick-monitor-job-{identity}', key=identity, className='backtest-job',
+            **{'data-job-id':job['id'], 'data-quick-job':identity}))
+    return html.Ul(cards, id='quick-monitor-jobs', className='backtest-job-list')
 
 
 def register(app, tasks):
@@ -66,12 +77,14 @@ def register(app, tasks):
 
     @app.callback(Output('quick-monitor-body','children'), Output('quick-monitor-count','children'),
                   Output('quick-monitor-state','data'), Output('quick-monitor-completions','data'),
+                  Output('quick-monitor-timer','interval'),
                   Input('quick-monitor-timer','n_intervals'),
+                  Input('mispricing-request','data'), Input('kalshi-quick-scan','data'), Input('summary-quick-request','data'),
                   State('quick-monitor-state','data'))
-    def poll_quick_monitor(_tick, previous):
+    def poll_quick_monitor(_tick, _market, _kalshi, _summary, previous):
         jobs, active, completed = tasks.monitored(owner())
         state = dict(jobs=jobs, completed=completed)
         if state == previous:
-            return no_update, no_update, no_update, no_update
+            return no_update, no_update, no_update, no_update, no_update
         return contents(jobs), str(active), state, (
-            no_update if previous and previous.get('completed') == completed else completed)
+            no_update if previous and previous.get('completed') == completed else completed), 500 if active else 1000

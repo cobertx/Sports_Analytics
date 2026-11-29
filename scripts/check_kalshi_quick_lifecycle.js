@@ -37,6 +37,8 @@ check([...args,request,true,hash,'live'],[true,false],'An earlier scan cannot po
 const accepted={...scan,sequence:2,scope:['NFL',game.id,'live']};
 check(['kalshi','Mispricing Filter',accepted,null,null,request,true,hash,null],[false,true],
   'The visible route can poll even while its matchup store catches up');
+check(['kalshi','Mispricing Filter',{...accepted,run:1},null,null,request,true,hash,null],[true,true],
+  'A tracked run uses the sidebar tick instead of the view poll');
 check(['kalshi','Mispricing Filter',{request,error:'missing inputs'},game,null,request,true,hash,'live'],[true,false],
   'Rejected submissions stop polling and unlock retries');
 console.log(`Passed ${checks} Quick Filtering lifecycle checks.`);

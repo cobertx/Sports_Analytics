@@ -6,7 +6,7 @@ from dash import Input,Output,State,ctx,html,no_update
 from dash.exceptions import PreventUpdate
 
 from app.shell.navigation import scoped_callback
-from app.sections.markets.mispricing import criteria_values,quick_finish_progress,quick_progress,selected_methods
+from app.sections.markets.mispricing import criteria_values,quick_progress,selected_methods
 from app.sections.markets import quick_filter_monitor, quick_visibility
 from sports_analytics.filter_jobs import QuickScanTasks,request_key
 from sports_analytics.summary_filtering import calculate_filter
@@ -47,7 +47,7 @@ def register(app,quotes,game_forecast,player_forecast,source_revision,jobs=None,
         const ready=page==='market-summary'&&(category==='Quick Filtering'||category==='Game Lines')&&
             bundle&&String(bundle.game?.id)===selected;
         const pending=ready&&request?.job&&request.bundle_id===bundle.id&&done?.job!==request.job;
-        return [!pending,!!pending||!ready||category!=='Quick Filtering'];
+        return [!pending||request.run!=null,!!pending||!ready||category!=='Quick Filtering'];
     }''',Output('summary-quick-poll','disabled'),Output('summary-quick-run','disabled'),
         Input('workspace-page','value'),Input('summary-category','value'),Input('summary-quick-request','data'),
         Input('summary-quick-completed','data'),Input('summary-quotes','data'),Input('summary-game','value'))
@@ -96,10 +96,9 @@ def register(app,quotes,game_forecast,player_forecast,source_revision,jobs=None,
                 partial=bool(bundle.get('updating')),sequence=clicks,location=location)
             game = bundle['game']
             matchup = game['away']['name']+' at '+game['home']['name']
-            jobs.track(quick_filter_monitor.owner(),key,('summary',location,selected),packet,
+            return jobs.track(quick_filter_monitor.owner(),key,('summary',location,selected),packet,
                        provider='DraftKings' if bundle.get('mode')=='draftkings' else 'Market Summary',
                        sport=sport,matchup=matchup,methods=[*methods,*players])
-            return packet
         except (ValueError,TypeError) as exc:return dict(error=str(exc),token=token,location=location,game_id=selected,sequence=clicks)
 
     @scoped_callback(app,'market-summary',Output('summary-quick-results','children'),Output('summary-quick-status','children'),
@@ -119,7 +118,7 @@ def register(app,quotes,game_forecast,player_forecast,source_revision,jobs=None,
                 if restored:
                     request = restored
         if _completed is not None and set(ctx.triggered_prop_ids)=={'quick-monitor-completions.data'} and (
-                not restored or not any(key==restored['job'] for key,_ in _completed)):
+                not quick_filter_monitor.completed_run(request,_completed) or (completed or {}).get('job')==request.get('job')):
             raise PreventUpdate
         if category=='Game Lines' and (not request or not request.get('job') or not bundle or
                                       request['bundle_id']!=bundle['id']):raise PreventUpdate
@@ -139,7 +138,8 @@ def register(app,quotes,game_forecast,player_forecast,source_revision,jobs=None,
             return publish(prompt,'Quotes or historical inputs changed. Run Quick Filtering again to use the current data.',changed)
         def pending_view(progress):
             display=dict(job=request['job'],percent=progress['percent'])
-            return publish(quick_progress(progress,'summary'),'',no_update,no_update if display==previous else display)
+            return publish(quick_progress(progress,'summary',job=request['job'],run=request.get('run')),'',no_update,
+                           no_update if display==previous else display)
 
         state=jobs.queue.state(request['job'])
         if state['pending']:
@@ -157,9 +157,6 @@ def register(app,quotes,game_forecast,player_forecast,source_revision,jobs=None,
             raise PreventUpdate
         if event['status']=='error':
             return publish(prompt,'Quick Filtering failed. '+(state['error'] or 'This result expired.')+' Click Run Quick Filtering to retry.',event)
-        if not restored and category==view.QUICK and previous and previous.get('job')==request['job']:
-            checkpoint=quick_finish_progress(jobs,request['job'],previous.get('percent'))
-            if checkpoint:return pending_view(checkpoint)
         submitted_bundle = ranked['quick_bundle'] if restored else quotes.resolve(bundle)
         if submitted_bundle is None:return publish(prompt,'This quote view expired. Select the game again.',dict(job=request['job'],status='expired'))
         return publish(view.quick_results(submitted_bundle,ranked,request['criteria'],request['job']),

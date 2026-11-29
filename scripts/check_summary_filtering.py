@@ -147,6 +147,10 @@ class SummaryFilteringChecks(TestCase):
                      'quick-monitor-timer.n_intervals',client=client)['response']
         self.assertEqual([(job['provider'],job['status']) for job in monitor['quick-monitor-state']['data']['jobs']],
                          [('DraftKings','complete'),('Market Summary','complete')])
+        values.update({'summary-quick-request':draft_request,
+                       'quick-monitor-completions':monitor['quick-monitor-completions']['data']})
+        completed=post(f.app,'summary_quick_results',values,'quick-monitor-completions.data',client=client)['response']
+        self.assertEqual(completed['summary-quick-completed']['data'],dict(job=draft_request['job'],status='complete'))
         values.update({'summary-quotes':{**f.data,'id':'new-quote-bundle'},'summary-quick-request':draft_request})
         result=post(f.app,'summary_quick_results',values,'summary-quotes.data',client=client)['response']
         self.assertEqual(result['summary-quick-completed']['data']['job'],summary['job'])
@@ -253,11 +257,7 @@ class SummaryFilteringChecks(TestCase):
             self.assertEqual(next_stage[0].children[1].value,47)
             with self.assertRaises(PreventUpdate):f.cb['summary_quick_results'](request,f.data,'Game Lines','123','market-summary','NFL',4,None)
             self.assertEqual(fit.call_count,1);release.set();f.app._summary_quick_jobs.queue.tasks.join()
-            finishing=f.cb['summary_quick_results'](request,f.data,QUICK,'123','market-summary','NFL',5,None,None,next_stage[3])
-            self.assertIs(finishing[2],no_update)
-            self.assertEqual(finishing[0].children[1].value,80)
-            self.assertIn('2 of 2 forecast methods finished',str(finishing[0]))
-            done=f.cb['summary_quick_results'](request,f.data,QUICK,'123','market-summary','NFL',6,None,None,finishing[3])
+            done=f.cb['summary_quick_results'](request,f.data,QUICK,'123','market-summary','NFL',5,None,None,next_stage[3])
             self.assertEqual(done[2]['status'],'complete')
             self.assertIn('0 evaluated · 0 unavailable',str(done[0]))
             self.assertEqual(fit.call_count,1)

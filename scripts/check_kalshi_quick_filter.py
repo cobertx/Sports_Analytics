@@ -35,13 +35,13 @@ class QuickLifecycleChecks(TestCase):
 
     def ready(self):self.f.app._filter_jobs.tasks.queue.tasks.join()
 
-    def display(self,scan,**changes):
+    def display(self,scan,trigger='kalshi-quick-poll.n_intervals',**changes):
         values={'kalshi-quick-scan':scan,'kalshi-context':self.f.game,'kalshi-quick-game-methods':['PPP'],
             'kalshi-quick-player-methods':['WHP'],'kalshi-quick-probability':0,'kalshi-quick-edge':-100,
             'kalshi-snapshot':'live','kalshi-category':FILTER,'workspace-page':'kalshi',
             'market-url':fixtures.view.href('NFL',self.f.game['id'])}
         values.update(changes)
-        return post(self.f.app,'kalshi_quick_results',values,'kalshi-quick-poll.n_intervals')
+        return post(self.f.app,'kalshi_quick_results',values,trigger)
 
     def assert_terminal(self,response,status):
         updates=response['sideUpdate']
@@ -76,8 +76,15 @@ class QuickLifecycleChecks(TestCase):
                                         'kalshi-quick-request':fixtures.quick_request()})
             self.assertIn('Loading market quotes',str(pending['response']))
             self.assertEqual(pending['sideUpdate']['kalshi-quick-state']['data']['status'],'pending')
+            meter=pending['response']['kalshi-quick-results']['children']['props']
+            self.assertEqual(meter['data-quick-job'],f"{tracked['id']}:{tracked['run']}")
         release.set();self.ready()
-        self.assert_terminal(self.display(scan,**{'kalshi-context':stale}),'complete')
+        completion=post(self.f.app,'poll_quick_monitor',{'quick-monitor-timer':2},'quick-monitor-timer.n_intervals',
+                        client=client)['response']['quick-monitor-completions']['data']
+        finished=self.display(scan,'quick-monitor-completions.data',**{'kalshi-context':stale,
+                              'quick-monitor-completions':completion,
+                              'kalshi-quick-state':pending['sideUpdate']['kalshi-quick-state']['data']})
+        self.assert_terminal(finished,'complete')
         self.f.exchange.all_quotes.assert_called_once()
 
     def test_missing_game_returns_a_scoped_error_instead_of_dropping_the_click(self):
@@ -109,12 +116,7 @@ class QuickLifecycleChecks(TestCase):
         self.assertEqual(response['sideUpdate']['kalshi-quick-state']['data']['status'],'pending')
         release.set();self.ready()
         pending=response['sideUpdate']['kalshi-quick-state']['data']
-        finishing=self.display(scan,**{'kalshi-context':changed,'kalshi-quick-state':pending})
-        checkpoint=finishing['sideUpdate']['kalshi-quick-state']['data']
-        self.assertEqual((checkpoint['status'],checkpoint['progress']),('pending',80))
-        self.assertIn('Loading filtered results',str(finishing))
-        self.assertNotIn('Top 3 by edge',str(finishing))
-        response=self.display(scan,**{'kalshi-context':changed,'kalshi-quick-state':checkpoint})
+        response=self.display(scan,**{'kalshi-context':changed,'kalshi-quick-state':pending})
         self.assert_terminal(response,'complete')
         self.assertIn('Top 3 by edge',str(response['response']))
         self.assertNotIn('Click Quick Filtering to compare',str(response['response']))

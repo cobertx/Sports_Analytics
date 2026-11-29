@@ -5,7 +5,6 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 from threading import Lock
-from time import monotonic
 
 from .page_cache import PageTasks
 
@@ -27,6 +26,13 @@ class QuickScanTasks(PageTasks):
         self.tracked = OrderedDict()
         self.method_results = OrderedDict()
 
+    def cached_method(self, key):
+        with self.lock:
+            if key in self.method_results:
+                self.method_results.move_to_end(key)
+                return self.method_results[key]
+        return None
+
     def evaluate_method(self, key, calculate, reusable):
         """Keep successful, threshold-independent estimates for an unchanged input."""
         with self.lock:
@@ -46,8 +52,9 @@ class QuickScanTasks(PageTasks):
     def track(self, owner, key, scope, request, *, provider, sport, matchup, methods):
         """Keep each browser's submitted scans discoverable outside the active market."""
         if not owner:
-            return
+            return request
         with self.lock:
+            request = {**request, 'run':self.generations[key]}
             identity = (owner, key)
             self.tracked[identity] = dict(scope=scope, request=deepcopy(request), provider=provider,
                                          sport=sport, matchup=matchup, methods=tuple(methods))
@@ -57,6 +64,7 @@ class QuickScanTasks(PageTasks):
                 if old is None:
                     break
                 self.tracked.pop(old)
+        return request
 
     def latest(self, owner, scope):
         if not owner:
@@ -64,46 +72,47 @@ class QuickScanTasks(PageTasks):
         with self.lock:
             for (browser, key), record in reversed(self.tracked.items()):
                 if browser == owner and record['scope'] == scope:
-                    if self.queue.pending(key) or self.queue.state(key)['error'] or key in self.values:
+                    if (record['request']['run'] == self.generations.get(key) and
+                            (self.queue.pending(key) or self.queue.state(key)['error'] or key in self.values)):
                         return deepcopy(record['request'])
                     return None
         return None
 
     def monitored(self, owner):
-        cards = []
+        cards, completed = [], []
         with self.lock:
             for (browser, key), record in reversed(self.tracked.items()):
-                if browser != owner:
+                request = record['request']
+                run = request['run']
+                if browser != owner or run != self.generations.get(key):
                     continue
                 state = self.queue.state(key)
                 if not state['pending'] and not state['error'] and key not in self.values:
+                    completed.append([key, 'expired', run])
                     continue
                 progress = self.progress(key)
                 status = 'waiting' if not progress['percent'] else 'running'
                 if not state['pending']:
                     status = 'failed' if state['error'] else 'complete'
-                request = record['request']
-                cards.append(dict(id=key, provider=record['provider'], sport=record['sport'], matchup=record['matchup'],
+                    completed.append([key, status, run])
+                cards.append(dict(id=key, run=run, provider=record['provider'], sport=record['sport'], matchup=record['matchup'],
                     href=record['scope'][1], status=status, criteria=request['criteria'], methods=list(record['methods']),
                     percent=100 if status=='complete' else progress['percent'],
                     message=state['error'] or ('Filtering complete' if status=='complete' else progress['message'])))
         active = [card for card in cards if card['status'] in {'waiting','running'}]
         recent = [card for card in cards if card['status'] in {'complete','failed'}]
-        return active + recent[:4], len(active), [[card['id'], card['status']] for card in recent]
+        return active + recent[:4], len(active), completed
 
     def scan(self, key, work, *, refresh=False, force=False):
         with self.lock:
             if self.queue.pending(key):
                 return self.peek(key), True, None
-            started = monotonic()
-            progress = dict(WAITING, started=started)
+            progress = dict(WAITING)
 
             def report(percent, message):
                 with self.lock:
                     if percent >= progress['percent']:
                         progress.update(percent=percent,message=message)
-                    if percent == FORECASTS_FINISHED:
-                        progress['forecast_checkpoint'] = message
 
             result, pending, error = self.read(key, lambda:work(report), refresh=refresh, force=force)
             if pending:
@@ -116,11 +125,7 @@ class QuickScanTasks(PageTasks):
 
     def progress(self, key):
         with self.lock:
-            progress = dict(self.progress_records.get(key, WAITING))
-        started = progress.pop('started', None)
-        if started is not None:
-            progress['elapsed'] = int(monotonic() - started)
-        return progress
+            return dict(self.progress_records.get(key, WAITING))
 
 
 def forecast_progress(report, completed, total):

@@ -5,8 +5,11 @@ opposing defense PPP minus league PPP, shared pace, joint score residuals.
 Box-score possessions are estimates, not event-level EPV or exact PBP counts.
 """
 
+from collections import OrderedDict
+from concurrent.futures import Future
 from dataclasses import dataclass
 import math
+from threading import Lock
 
 import numpy as np
 import pandas as pd
@@ -16,7 +19,7 @@ if __name__ == "__main__":
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from models.replay import CalibrationRows, replay_memoized, calibration_tail
+from models.replay import CalibrationRows, replay_memoized, calibration_tail, input_digest
 from models.season_weights import calendar_weights
 from models.Game_Outcome.PPP.PPP import MarketProbability, PPPError, PPPForecast
 
@@ -66,6 +69,9 @@ def matchup_ppp(offense, opposing_defense, league):
 class NBAPPPModel:
     def __init__(self, config=None):
         self.config = config or NBAPPPConfig()
+        self._calibrations = OrderedDict()
+        self._calibration_pending = {}
+        self._calibration_lock = Lock()
 
     def _history(self, frame, as_of):
         required = {"game_id", "team", "opponent", "event_date", "available_at", "points", "points_allowed", "possessions", "is_home"}
@@ -106,15 +112,16 @@ class NBAPPPModel:
         prior = self.config.shrinkage_games
         # Scale weights to equivalent recent games to keep shrinkage stable
         # during the offseason, when every observation is older.
-        weights = weights / weights.max()
-        for team, group in history.groupby("team"):
-            w = weights.loc[group.index].to_numpy()
-            exposure = float(np.dot(w, group.possessions))
+        weights = weights.to_numpy() / weights.max()
+        points, allowed, possessions = (history[column].to_numpy() for column in ("points", "points_allowed", "possessions"))
+        for team, positions in history.groupby("team").indices.items():
+            w = weights[positions]
+            exposure = float(np.dot(w, possessions[positions]))
             result["teams"][team] = {
-                "offense": (float(np.dot(w, group.points)) + prior * pace * league) / (exposure + prior * pace),
-                "defense": (float(np.dot(w, group.points_allowed)) + prior * pace * league) / (exposure + prior * pace),
+                "offense": (float(np.dot(w, points[positions])) + prior * pace * league) / (exposure + prior * pace),
+                "defense": (float(np.dot(w, allowed[positions])) + prior * pace * league) / (exposure + prior * pace),
                 "pace": (exposure + prior * pace) / (w.sum() + prior),
-                "games": len(group),
+                "games": len(positions),
             }
         return result
 
@@ -142,8 +149,7 @@ class NBAPPPModel:
                            "home_error": float(h.points - means[0]), "away_error": float(a.points - means[1])})
         return errors
 
-    def predict(self, frame, home_team, away_team, as_of, neutral=False):
-        history = self._history(frame, as_of)
+    def _calculate_calibration(self, history):
         folds = CalibrationRows(history)
         # Refit by held-out date. Actual target pace/scores never enter a mean.
         def evaluate(held):
@@ -155,6 +161,41 @@ class NBAPPPModel:
         errors = calibration_tail(history, 'event_date', self.config.maximum_calibration_games, evaluate)
         if len(errors) < self.config.minimum_calibration_games:
             raise PPPError(f"NBA PPP needs {self.config.minimum_calibration_games} chronological validation games; found {len(errors)}.")
+        return errors
+
+    def _calibration(self, history):
+        # Only the eligible training rows and configuration determine these
+        # residuals. The current matchup and its exact quote time affect the
+        # final rating, but only affect calibration if eligible history changes.
+        key = (self.config, input_digest(history))
+        with self._calibration_lock:
+            if key in self._calibrations:
+                self._calibrations.move_to_end(key)
+                return self._calibrations[key]
+            pending = self._calibration_pending.get(key)
+            owner = pending is None
+            if owner:
+                pending = self._calibration_pending[key] = Future()
+        if not owner:
+            return pending.result()
+        try:
+            errors = self._calculate_calibration(history)
+            with self._calibration_lock:
+                self._calibrations[key] = errors
+                if len(self._calibrations) > 4:
+                    self._calibrations.popitem(last=False)
+            pending.set_result(errors)
+            return errors
+        except BaseException as exc:
+            pending.set_exception(exc)
+            raise
+        finally:
+            with self._calibration_lock:
+                self._calibration_pending.pop(key)
+
+    def predict(self, frame, home_team, away_team, as_of, neutral=False):
+        history = self._history(frame, as_of)
+        errors = self._calibration(history)
         residuals = np.asarray([[row["home_error"], row["away_error"]] for row in errors])
         covariance = np.cov(residuals, rowvar=False, ddof=1)
         margin_var = float(covariance[0, 0] + covariance[1, 1] - 2 * covariance[0, 1])
@@ -171,7 +212,7 @@ class NBAPPPModel:
         diagnostics = {"method": "NBA additive adjusted PPP / shared possessions / normal residual baseline",
                        "as_of": pd.Timestamp(as_of).isoformat(), "last_game_date": history.event_date.max().date().isoformat(),
                        "training_games": history.game_id.nunique(), "validation_games": len(errors),
-                       "score_covariance": covariance.tolist(), "validation_residuals": errors, "teams": details,
+                       "score_covariance": covariance.tolist(), "validation_residuals": [dict(row) for row in errors], "teams": details,
                        "limitations": "Estimated box-score possessions; full-game overtime included. No EPV, injury, lineup or explicit overtime simulator."}
         return NBAPPPForecast(home_team, away_team, float(means[0]), float(means[1]), math.sqrt(margin_var), math.sqrt(total_var), diagnostics)
 

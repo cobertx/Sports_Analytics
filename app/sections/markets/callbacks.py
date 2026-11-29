@@ -10,6 +10,7 @@ from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 from flask import has_request_context
 from sports_analytics.data import DataSourceError
+from sports_analytics.history_freshness import using_saved_nba_history
 from sports_analytics.page_cache import forecast_revision
 from sports_analytics.player_history_refresh import refresh_live_history
 from sports_analytics.filter_jobs import request_key
@@ -238,11 +239,12 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
             if overrides:request['prompt_methods']=overrides
             if has_request_context():
                 snapshot = filtering_snapshot(location_hash, selection)
-                job, _, _, error = start_filter(snapshot, request, previous_history, refresh=True)
+                owner = quick_filter_monitor.owner()
+                job, _, _, error = start_filter(snapshot, request, previous_history, refresh=True, owner=owner)
                 if error:
                     raise DataSourceError(error)
                 request = {**request, 'job':job}
-                filter_jobs.tasks.track(quick_filter_monitor.owner(),job,('market',location_hash,selection),request,
+                request = filter_jobs.tasks.track(owner,job,('market',location_hash,selection),request,
                     provider='FanDuel',sport=snapshot['sport'],matchup=snapshot['away_team']+' at '+snapshot['home_team'],
                     methods=[*methods,*player_methods])
             return request, ''
@@ -325,7 +327,8 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
                               NBAPPPMarketService,NBAEPAMarketService,NBAELOMarketService,NBAPaceMarketService,
                               NBAAdjustedEfficiencyMarketService,NBAFourFactorsMarketService,NCAAFMarketForecastService)
         scope=forecast_snapshot_key(snapshot,game) if snapshot_keys is None else snapshot_keys[game]
-        return request_key([forecast_method_revision(sport,method,environment),category,scope])
+        return request_key([forecast_method_revision(sport,method,environment),category,scope,
+                            using_saved_nba_history()])
 
     def forecast_player_markets(snapshot,player_method,category=None):
         if player_method not in quick_methods.player_methods(snapshot['sport']):
@@ -379,7 +382,7 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
             raise ValueError('That saved snapshot is unavailable. Choose a snapshot and run Quick Filtering again.')
         return {**snapshot, 'sport':market_game_sport(location_hash)}
 
-    def calculate_filter(snapshot, request, previous_history, report=None):
+    def calculate_filter(snapshot, request, previous_history, report=None, *, previous_scan=None):
         location_hash, selection = request['location'], request['snapshot']
         methods, player_methods = request['game_method'], request['player_method']
         criteria, overrides = request['criteria'], request.get('prompt_methods', {})
@@ -391,7 +394,17 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
         sport=snapshot['sport']
         environment=forecast_environment(sport)
         quote_key=forecast_snapshot_key(snapshot)
+        if not previous_scan or previous_scan['quote_key'] != quote_key:
+            previous_scan = {}
+
         def evaluate(method,player):
+            old_key = previous_scan.get('method_keys', {}).get(method)
+            cached = previous_scan.get('unavailable', {}).get(method)
+            if cached is None and old_key:
+                cached = filter_jobs.tasks.cached_method(old_key)
+            if cached is not None:
+                ranking, record = cached
+                return ranking, record, old_key
             key=request_key(['fanduel-method',quote_key,forecast_method_revision(sport,method,environment)])
             def calculate():
                 quotes={**snapshot,'rows':[row for row in snapshot['rows'] if row['market_key'].startswith('player_')==player]}
@@ -402,11 +415,12 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
                     record=forecast_game_markets(snapshot,method)
                     ranking=rank_markets(quotes,record[0],None,ALL_PROBABILITIES,method)
                 return ranking,record
-            return filter_jobs.tasks.evaluate_method(key,calculate,lambda result:not result[1][1])
+            ranking, record = filter_jobs.tasks.evaluate_method(key,calculate,lambda result:not result[1][1])
+            return ranking, record, key
 
         tasks={method:lambda method=method:evaluate(method,False) for method in game_methods}
         tasks.update({method:lambda method=method:evaluate(method,True) for method in chosen_players})
-        evaluated=run_forecasts(tasks,sport,report)
+        evaluated=run_forecasts(tasks,sport,report,use_saved_history=True)
         if report:report(85,'Applying thresholds and ranking selections')
         rankings={method:result[0] for method,result in evaluated.items()}
         forecasts={method:result[1] for method,result in evaluated.items()}
@@ -429,16 +443,31 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
             errors.append('Quick Filtering completed, but its report was not saved: '+str(exc))
         result=mispricing_results(snapshot,ranked,criteria,errors,
             player_forecasts={method:forecasts[method][0] for method in chosen_players})
-        return quick_visibility.scoped(result,location_hash,selection,request.get('sequence')),history
+        evaluation = dict(
+            quote_key=quote_key,
+            method_keys={name:key for name,(_,_,key) in evaluated.items()},
+            unavailable={name:(ranking,record) for name,(ranking,record,_) in evaluated.items() if record[1]},
+        )
+        return quick_visibility.scoped(result,location_hash,selection,request.get('sequence')),history,evaluation
 
-    def start_filter(snapshot, request, previous_history, *, refresh):
+    def start_filter(snapshot, request, previous_history, *, refresh, owner=None):
         environment=forecast_environment(snapshot['sport'])
         snapshot_keys={game:forecast_snapshot_key(snapshot,game) for game in (False,True)}
         identities=[forecast_identity(snapshot,method,environment=environment,snapshot_keys=snapshot_keys)
                     for method in [*request['game_method'],*request['player_method']]]
-        job=request_key([{key:value for key,value in request.items() if key!='sequence'},identities])
+        job=request_key([owner,{key:value for key,value in request.items() if key!='sequence'},identities])
+        prior=filter_jobs.tasks.latest(owner,('market',request['location'],request['snapshot']))
+        previous_scan=None
+        if prior and prior['criteria']!=request['criteria'] and all(
+            prior.get(key)==request.get(key) for key in ('game_method','player_method','prompt_methods')
+        ):
+            state=filter_jobs.tasks.queue.state(prior['job'])
+            if not state['pending'] and not state['error']:
+                complete=filter_jobs.tasks.peek(prior['job'])
+                if complete is not None:
+                    previous_scan=complete[2]
         result,pending,error=filter_jobs.tasks.scan(job,lambda report:calculate_filter(
-            snapshot,request,previous_history,report),refresh=refresh,force=refresh)
+            snapshot,request,previous_history,report,previous_scan=previous_scan),refresh=refresh,force=refresh)
         return job,result,pending,error
 
     @scoped_callback(app,'market',Output('mispricing-results','children'),Output('mispricing-forecast-history','data'),
@@ -459,9 +488,8 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
             if restored:
                 request = restored
         if monitor_only:
-            job = (request or {}).get('job')
-            if (category != FILTER_CATEGORY or not job or [request.get('location'), request.get('snapshot')] != [location_hash, selection]
-                    or not any(key == job for key, _ in (completions or []))):
+            if (category != FILTER_CATEGORY or not quick_filter_monitor.completed_run(request,completions)
+                    or [request.get('location'), request.get('snapshot')] != [location_hash, selection]):
                 raise PreventUpdate
             if previous_history and previous_history.get('completed') and previous_history.get('filter_key') == request:
                 raise PreventUpdate
@@ -496,7 +524,7 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
         def pending_view(history,progress):
             update=no_update if history is previous_history and history.get('progress')==progress['percent'] else dict(
                 history,progress=progress['percent'])
-            return in_scope(quick_progress(progress,'market')),update
+            return in_scope(quick_progress(progress,'market',job=history.get('job'),run=request.get('run'))),update
 
         def completed_view(result):
             return in_scope(copy(result[0])),{**result[1],'filter_key':request,'pending':False,'completed':True}
@@ -520,7 +548,7 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
                 snapshot=filtering_snapshot(location_hash,selection)
             except ValueError as exc:
                 return in_scope(html.P(str(exc),className='saved-market-empty')),no_update
-            if page is None:return calculate_filter(snapshot,request,previous_history)
+            if page is None:return calculate_filter(snapshot,request,previous_history)[:2]
             job,result,pending,error=start_filter(snapshot,request,previous_history,refresh=explicit)
         if result is not None and not pending and not error:return completed_view(result)
         history=dict(context=[location_hash,selection],filter_key=request,pending=pending,job=job)
@@ -531,7 +559,7 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
     app.clientside_callback("""function(page,category,history,location,selection){
         const pending=page==='market'&&category==='Mispricing'&&history?.pending&&
             history.context?.[0]===location&&history.context?.[1]===selection;
-        return [!pending,!!pending];} """,
+        return [!pending||history.filter_key?.run!=null,!!pending];} """,
         Output('market-quick-poll','disabled'),Output('market-quick-filter','disabled'),
         Input('workspace-page','value'),Input('market-category','value'),Input('mispricing-forecast-history','data'),
         Input('market-url','hash'),Input('market-snapshot','value'))

@@ -9,6 +9,7 @@ from models.Game_Outcome.Adjusted_Offensive_Defensive_Efficiency.NBA_AODE import
 from models.Game_Outcome.PPP.PPP import PPPError
 from models.Game_Outcome.Pace_Possession.NBA_PACE import NBAPaceConfig, NBAPaceForecast, NBAPaceModel
 from models.replay import replay_memoized
+from models.weighted_design import normal_equations
 
 
 FACTORS = ("efg", "turnover_rate", "offensive_rebound_share", "free_throw_rate", "ft_pct", "rebound_opportunities_per_fga")
@@ -90,25 +91,10 @@ def fit_factor_effects(home, n, hi, ai, recency, ridge):
     weights = exposure * np.tile(recency, 2)[:, None] / exposure_scale
     venue = ~home.neutral.fillna(False).to_numpy(dtype=bool) if "neutral" in home else np.ones(len(home), dtype=bool)
     width = 2 + 2 * n
-    indices = [np.zeros(len(values), dtype=int), np.ones(len(values), dtype=int),
-               2 + np.r_[hi, ai], 2 + n + np.r_[ai, hi]]
-    terms = [np.ones(len(values)), np.r_[venue.astype(float), -venue.astype(float)],
-             np.ones(len(values)), np.ones(len(values))]
-    # Each row has at most four entries. Accumulate their weighted products
-    # directly instead of multiplying six dense team-by-opponent designs.
-    gram = np.zeros((N_FACTORS, width, width))
-    rhs = np.zeros((N_FACTORS, width))
-    for i, (column, value) in enumerate(zip(indices, terms)):
-        for k in range(N_FACTORS):
-            rhs[k] += np.bincount(column, weights[:, k] * value * values[:, k], minlength=width)
-        for j in range(i, len(indices)):
-            cells = column * width + indices[j]
-            products = value * terms[j]
-            for k in range(N_FACTORS):
-                block = np.bincount(cells, weights[:, k] * products, minlength=width ** 2).reshape(width, width)
-                gram[k] += block
-                if j != i:
-                    gram[k] += block.T
+    columns = [(np.zeros(len(values), dtype=int), 1),
+               (np.ones(len(values), dtype=int), np.r_[venue.astype(float), -venue.astype(float)]),
+               (2 + np.r_[hi, ai], 1), (2 + n + np.r_[ai, hi], 1)]
+    gram, rhs = normal_equations(columns, weights, values, width)
     penalty = np.eye(width) * ridge
     penalty[0, 0] = 0
     return np.linalg.solve(gram + penalty, rhs[..., None])[..., 0].T

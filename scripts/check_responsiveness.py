@@ -17,6 +17,7 @@ from dash import dcc
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from models.Game_Outcome.PPP.PPP import PPPConfig,PPPForecast
+from models.Game_Outcome.PPP.NBA_PPP import NBAPPPConfig,NBAPPPModel
 from sports_analytics.data import DataSourceError
 from app.shell.loading import MESSAGES,indicator
 from sports_analytics.nba_model_data import NbaModelData,aggregate_team_games
@@ -165,6 +166,34 @@ class ResponsivenessChecks(TestCase):
         pd.testing.assert_frame_equal(first,warm)
         self.assertEqual(data._revisions(list(data.directory.glob('*'))),revisions)
         print(f'NBA preparation (300 games, identical output): first {1000*cold:.1f} ms; repeat {1000*elapsed:.1f} ms.')
+
+    def test_nba_game_calibration_is_shared_until_eligible_history_changes(self):
+        cutoff=pd.Timestamp('2026-11-20T12:00Z')
+        rows=[]
+        for number in range(12):
+            played=cutoff.normalize()-pd.Timedelta(days=14-number)
+            home,away=100+number%7,90+number%4
+            for team,opponent,points,allowed,is_home in [('BOS','NYK',home,away,1),('NYK','BOS',away,home,0)]:
+                rows.append(dict(game_id=str(number),team=team,opponent=opponent,is_home=is_home,
+                                 points=points,points_allowed=allowed,possessions=100.,event_date=played,
+                                 available_at=played+pd.Timedelta(hours=4)))
+        frame=pd.DataFrame(rows)
+        late=frame.tail(2).assign(game_id='late',event_date=cutoff.normalize()-pd.Timedelta(days=1),
+                                  available_at=cutoff+pd.Timedelta(hours=2))
+        extended=pd.concat([frame,late],ignore_index=True)
+        model=NBAPPPModel(NBAPPPConfig(minimum_training_games=2,minimum_team_games=1,
+                                      minimum_calibration_games=2,maximum_calibration_games=4))
+        with patch.object(model,'_calculate_calibration',wraps=model._calculate_calibration) as calibrate:
+            first=model.predict(frame,'BOS','NYK',cutoff)
+            expected=[dict(row) for row in first.diagnostics['validation_residuals']]
+            first.diagnostics['validation_residuals'][0]['home_error']=999
+            second=model.predict(extended,'NYK','BOS',cutoff+pd.Timedelta(hours=1))
+            self.assertEqual(second.diagnostics['validation_residuals'],expected)
+            self.assertEqual(calibrate.call_count,1)
+            later=model.predict(extended,'NYK','BOS',cutoff+pd.Timedelta(hours=3))
+            self.assertEqual(calibrate.call_count,2)
+            self.assertEqual(later.diagnostics['training_games'],second.diagnostics['training_games']+1)
+            self.assertIn('late',[row['game_id'] for row in later.diagnostics['validation_residuals']])
 
     def fixture(self):
         fixture=fixtures.MispricingChecks();fixture.setUp();self.addCleanup(fixture.doCleanups)

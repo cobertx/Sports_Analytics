@@ -48,7 +48,7 @@ def calculate_filter(bundle,methods,player_methods,criteria,game_forecast,player
 
     # One pool level. Within each family, preserve the selected method order.
     results=run_forecasts({'game':lambda:evaluate('game',methods),'player':lambda:evaluate('player',player_methods)},
-                          bundle['sport'])
+                          bundle['sport'],use_saved_history=True)
     player_fits={}
     for kind,ranked in results.items():
         for method,result in ranked:

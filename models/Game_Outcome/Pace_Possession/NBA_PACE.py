@@ -11,6 +11,7 @@ from models.Game_Outcome.PPP.NBA_PPP import NBAPPPModel
 from models.Game_Outcome.PPP.PPP import MarketProbability, PPPError, PPPForecast
 from models.replay import CalibrationRows, calibration_tail, replay_memoized
 from models.season_weights import calendar_weights
+from models.weighted_design import normal_equations
 
 
 @dataclass(frozen=True)
@@ -141,11 +142,11 @@ class NBAPaceForecast(PPPForecast):
         return covariance
 
 
-def ridge(design, targets, weights, penalty):
-    weighted = design * weights[:, None]
-    regularizer = np.eye(design.shape[1]) * penalty
+def ridge(columns, targets, weights, width, penalty):
+    gram, rhs = normal_equations(columns, weights, targets, width)
+    regularizer = np.eye(width) * penalty
     regularizer[0, 0] = 0  # League intercept is unpenalized.
-    return np.linalg.solve(design.T @ weighted + regularizer, weighted.T @ targets)
+    return np.linalg.solve(gram + regularizer, rhs)
 
 
 class NBAPaceModel(NBAPPPModel):
@@ -185,11 +186,10 @@ class NBAPaceModel(NBAPPPModel):
                                    self.config.prior_season_weight).to_numpy(copy=True)
         weights /= weights.max()
         hi, ai = teams.get_indexer(home.team), teams.get_indexer(home.opponent)
-        rows = np.arange(len(home))
-        design = np.zeros((len(home), 1 + n))
-        design[:, 0] = design[rows, 1 + hi] = design[rows, 1 + ai] = 1
-        pace = ridge(design, home.possessions.to_numpy() * 48 / home.elapsed_minutes.to_numpy(),
-                     weights, self.config.pace_ridge)
+        intercept = np.zeros(len(home), dtype=int)
+        pace = ridge([(intercept, 1), (1 + hi, 1), (1 + ai, 1)],
+                     home.possessions.to_numpy() * 48 / home.elapsed_minutes.to_numpy(),
+                     weights, 1 + n, self.config.pace_ridge)
         efficiency = self._fit_efficiency(home, n, hi, ai, weights)
         counts = history.team.value_counts().to_dict()
         return dict(teams={team: i for i, team in enumerate(teams)}, counts=counts, pace=pace, efficiency=efficiency)
@@ -197,16 +197,13 @@ class NBAPaceModel(NBAPPPModel):
     def _fit_efficiency(self, home, n, hi, ai, weights):
         # Fit log scoring rate so the offense and opposing defense effects
         # combine multiplicatively. Neutral games have no home/away effect.
-        rows = np.arange(len(home))
-        design = np.zeros((len(home) * 2, 2 + n * 2))
-        design[:, 0] = 1
         venue = (~home["neutral"].fillna(False).to_numpy(dtype=bool)).astype(float) if "neutral" in home else np.ones(len(home))
-        design[rows, 1], design[rows + len(home), 1] = venue, -venue
-        design[rows, 2 + hi] = design[rows, 2 + n + ai] = 1
-        design[rows + len(home), 2 + ai] = design[rows + len(home), 2 + n + hi] = 1
+        rows = len(home) * 2
+        columns = [(np.zeros(rows, dtype=int), 1), (np.ones(rows, dtype=int), np.r_[venue, -venue]),
+                   (2 + np.r_[hi, ai], 1), (2 + n + np.r_[ai, hi], 1)]
         rates = np.r_[home.points / home.possessions, home.points_allowed / home.possessions]
-        return ridge(design, np.log(rates), np.tile(weights * home.possessions.to_numpy() / 100, 2),
-                     self.config.efficiency_ridge)
+        return ridge(columns, np.log(rates), np.tile(weights * home.possessions.to_numpy() / 100, 2),
+                     2 + 2 * n, self.config.efficiency_ridge)
 
     def _project(self, fit, home, away, neutral):
         pace, hi, ai = self._pace_matchup(fit, home, away)
@@ -248,7 +245,7 @@ class NBAPaceModel(NBAPPPModel):
                                 score_error=errors.tolist()))
         return records
 
-    def _calibration(self, history):
+    def _calculate_calibration(self, history):
         held_home = history.loc[history.is_home.eq(1)]
         folds = CalibrationRows(history)
 

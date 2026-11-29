@@ -29,8 +29,18 @@
 :is(.backtest-job,.quick-filter-progress) progress { display: block; width: 100%; height: 7px; margin: 9px 0 6px; border: 0; border-radius: 6px; overflow: hidden; accent-color: var(--accent); }
 :is(.backtest-job,.quick-filter-progress) progress::-webkit-progress-bar { background: var(--line); border-radius: 6px; }
 :is(.backtest-job,.quick-filter-progress) progress::-webkit-progress-value { background: var(--accent); border-radius: 6px; transition: width .3s; }
+progress.quick-progress-meter {
+  appearance: none;
+  background: linear-gradient(var(--accent), var(--accent)) left center / var(--quick-progress) 100% no-repeat var(--line);
+  transition: background-size .25s ease-out;
+}
+progress.quick-progress-meter::-webkit-progress-bar,
+progress.quick-progress-meter::-webkit-progress-value { background: transparent; transition: none; }
+progress.quick-progress-meter::-moz-progress-bar { background: transparent; }
 .quick-filter-progress { margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; max-width: 460px; }
-@media (prefers-reduced-motion: reduce) { .quick-filter-progress progress::-webkit-progress-value { transition: none; } }
+@media (prefers-reduced-motion: reduce) {
+  progress.quick-progress-meter, .quick-filter-progress progress::-webkit-progress-value { transition: none; }
+}
 @media (max-width: 767px) {
   .dashboard-sidebar { position: static; max-height: none; overflow: visible; }
   :is(.backtest-monitor-body,.game-data-body) { max-height: min(180px,30dvh); }

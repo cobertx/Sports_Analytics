@@ -8,6 +8,9 @@ from dataclasses import asdict, dataclass
 import math
 from statistics import NormalDist
 
+from itertools import groupby
+from operator import attrgetter
+
 import numpy as np
 import pandas as pd
 
@@ -18,6 +21,7 @@ if __name__ == "__main__":
 
 from models.replay import CalibrationRows, FoldTeamStats, replay_memoized
 from models.season_weights import calendar_weights, season_ids
+from models.weighted_design import normal_equations
 from models.Game_Outcome.PPP.PPP import PPPError, PPPForecast
 from models.Game_Outcome.PPP.NBA_PPP import NBAPPPForecast, NBAPPPModel
 
@@ -176,11 +180,12 @@ class ELOModel:
         columns = ["event_date", "game_id", "season", "team", "opponent", "neutral",
                    "points", "points_allowed", "available_at"]
         games = history.loc[history.is_home.eq(1), columns].sort_values(["event_date", "game_id"])
-        for when, group in games.groupby("event_date", sort=True):
+        for when, group in groupby(games.itertuples(index=False), key=attrgetter("event_date")):
             publish(when)
-            for season in sorted(group.season.unique()):
+            dated_games = list(group)
+            for season in sorted({game.season for game in dated_games}):
                 transition(int(season))
-            for h in group.itertuples(index=False):
+            for h in dated_games:
                 home, away = ratings.get(h.team, 1500.), ratings.get(h.opponent, 1500.)
                 probability = elo_probability(home, away, 0 if h.neutral else self.config.home_elo, self.config.elo_scale)
                 result = .5 if h.points == h.points_allowed else float(h.points > h.points_allowed)
@@ -196,22 +201,21 @@ class ELOModel:
         teams = {team: index for index, team in enumerate(sorted(set(history.team) | set(history.opponent)))}
         n = len(teams)
         home_games = history[history.is_home.eq(1)]
-        x = np.zeros((len(home_games), n+1))
-        x[:, 0] = 1-home_games.neutral.to_numpy()
-        x[np.arange(len(x)), 1+home_games.team.map(teams).to_numpy()] = 1
-        x[np.arange(len(x)), 1+home_games.opponent.map(teams).to_numpy()] = -1
+        columns = [(np.zeros(len(home_games), dtype=int), 1-home_games.neutral.to_numpy()),
+                   (1+home_games.team.map(teams).to_numpy(), 1),
+                   (1+home_games.opponent.map(teams).to_numpy(), -1)]
         weight = self._weights(home_games, cutoff)
         penalty = np.full(n+1, self.config.power_ridge)
         penalty[0] = 1
-        power = np.linalg.solve(x.T @ (weight[:, None]*x) + np.diag(penalty),
-                                x.T @ (weight*(home_games.points-home_games.points_allowed).to_numpy()))
+        gram, rhs = normal_equations(columns, weight, (home_games.points-home_games.points_allowed).to_numpy(), n+1)
+        power = np.linalg.solve(gram + np.diag(penalty), rhs)
         power[1:] -= power[1:].mean()
         # Joint opponent-adjusted positive scoring per drive (NFL) / possession (NBA).
-        x = np.zeros((len(history), 2+2*n))
-        x[:, 0] = 1
-        x[:, 1] = (2*history.is_home.to_numpy()-1)*(1-history.neutral.to_numpy())/2
-        x[np.arange(len(x)), 2+history.team.map(teams).to_numpy()] = 1
-        x[np.arange(len(x)), 2+n+history.opponent.map(teams).to_numpy()] = -1
+        venue = (2*history.is_home.to_numpy()-1)*(1-history.neutral.to_numpy())/2
+        offense = 2+history.team.map(teams).to_numpy()
+        defense = 2+n+history.opponent.map(teams).to_numpy()
+        columns = [(np.zeros(len(history), dtype=int), 1), (np.ones(len(history), dtype=int), venue),
+                   (offense, 1), (defense, -1)]
         weight = self._weights(history, cutoff)
         exposure, points = history.offensive_drives.to_numpy(float), history.offensive_points.to_numpy(float)
         league = float(np.dot(weight, points)/np.dot(weight, exposure))
@@ -221,14 +225,18 @@ class ELOModel:
         beta[0] = math.log(league)
         penalty = np.full(len(beta), self.config.scoring_ridge)
         penalty[0], penalty[1] = 0, self.config.scoring_ridge/10
+        regularizer = np.diag(penalty)
+
+        def log_rate(value):
+            return np.clip(value[0] + venue*value[1] + value[offense] - value[defense], -15, 5)
+
         def objective(value):
-            eta = np.clip(x @ value, -15, 5)
+            eta = log_rate(value)
             return float(np.dot(weight, exposure*np.exp(eta)-points*eta) + .5*np.dot(penalty, value*value))
         for _ in range(60):
-            prediction = exposure*np.exp(np.clip(x @ beta, -15, 5))
-            gradient = x.T @ (weight*(prediction-points)) + penalty*beta
-            hessian = x.T @ ((weight*prediction)[:, None]*x) + np.diag(penalty)
-            change = np.linalg.solve(hessian, gradient)
+            prediction = exposure*np.exp(log_rate(beta))
+            gram, rhs = normal_equations(columns, weight*prediction, prediction-points, len(beta), rhs_weights=weight)
+            change = np.linalg.solve(gram + regularizer, rhs + penalty*beta)
             step = 1.
             before = objective(beta)
             while step > 1/1024 and objective(beta-step*change) > before:

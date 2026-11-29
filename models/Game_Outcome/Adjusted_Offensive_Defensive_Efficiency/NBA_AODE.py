@@ -7,6 +7,7 @@ import numpy as np
 
 from models.Game_Outcome.Pace_Possession.NBA_PACE import NBAPaceConfig, NBAPaceForecast, NBAPaceModel
 from models.Game_Outcome.PPP.PPP import PPPError
+from models.weighted_design import normal_equations
 
 
 @dataclass(frozen=True)
@@ -78,18 +79,14 @@ class NBAAdjustedEfficiencyModel(NBAPaceModel):
         weights = np.tile(exposure_weights, 2)
         league = float(np.average(rates, weights=weights))
 
-        rows = np.arange(len(home))
-        away_rows = rows + len(home)
-        design = np.zeros((len(rates), 2 * n + 1))
-        design[rows, hi] = design[away_rows, ai] = 1
-        design[rows, n + ai] = design[away_rows, n + hi] = -1
         venue = ~home.neutral.fillna(False).to_numpy(dtype=bool) if "neutral" in home else np.ones(len(home), dtype=bool)
-        design[rows, -1], design[away_rows, -1] = .5 * venue, -.5 * venue
-
-        weighted = design * weights[:, None]
-        penalty = np.full(design.shape[1], self.config.efficiency_ridge)
+        width = 2 * n + 1
+        columns = [(np.r_[hi, ai], 1), (n + np.r_[ai, hi], -1),
+                   (np.full(len(rates), width - 1), np.r_[.5 * venue, -.5 * venue])]
+        gram, rhs = normal_equations(columns, weights, rates - league, width)
+        penalty = np.full(width, self.config.efficiency_ridge)
         penalty[-1] = self.config.venue_ridge
-        effects = np.linalg.solve(design.T @ weighted + np.diag(penalty), weighted.T @ (rates - league))
+        effects = np.linalg.solve(gram + np.diag(penalty), rhs)
         return league, effects
 
     @staticmethod

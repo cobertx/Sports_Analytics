@@ -24,6 +24,15 @@ def status(message, location, selection, sequence=None):
     return scoped(html.Span(message), location, selection, sequence) if message else ''
 
 
+def progress_key(job, run):
+    return f'{job}:{run}' if run is not None else None
+
+
+def progress_meter(percent, label):
+    style = {} if percent is None else dict(className='quick-progress-meter', style={'--quick-progress':f'{percent}%'})
+    return html.Progress(value=percent, max=100, **style, **{'aria-label':label})
+
+
 def summary_location(bundle, sport):
     mode = 'draftkings-market' if (bundle or {}).get('mode') == 'draftkings' else 'market-summary'
     return f'#{sport.lower()}-{mode}'

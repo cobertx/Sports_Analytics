@@ -12,6 +12,7 @@ import pandas as pd
 from models.Game_Outcome.EPA.NBA_EPA import FEATURES, state_features
 from models.Game_Outcome.EPA.nba_epa_data import ROOT, archive_source, prepare_archive
 from sports_analytics.data import DataSourceError, Query
+from sports_analytics.history_freshness import nba_model_phases, using_saved_nba_history
 from sports_analytics.nfl_model_data import atomic_text
 from sports_analytics.service import DataService
 
@@ -163,9 +164,9 @@ class NBAEPAData:
         paths = {kind: self.directory/"raw"/archive_source(kind, season)[0] for kind in ("possessions", "play_by_play")}
         for kind, path in paths.items():
             if progress:progress(0,0,f'Checking NBA {season} {kind} archive')
-            prepare_archive(self.directory, kind, season, download=True)
+            prepare_archive(self.directory, kind, season, download=not using_saved_nba_history())
         boxes, source_ids = [], []
-        for phase in ("regular", "postseason"):
+        for phase in nba_model_phases(season):
             query = Query("NBA", season, "team", phase)
             cached = self.service.cached(self.service.key(query))
             if cached is not None and not self.service.fresh(query,cached):

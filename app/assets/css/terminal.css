@@ -130,6 +130,8 @@
 .app-shell .snapshot-controls { padding: var(--space-4) 0; border-color: var(--line); }
 .app-shell .market-category-tabs { margin: var(--space-1) 0 var(--space-4); border-color: var(--line); }
 .app-shell .market-category-tab { font-size: 13px; padding: var(--space-3) var(--space-4) !important; }
+.market-combo-group { min-width: 0; margin-block: var(--space-6); }
+.market-combo-group > h3 { margin: 0 0 var(--space-3); color: var(--text); font-size: 16px; }
 .app-shell .sportsbook-market { border-radius: var(--radius); background: var(--panel); }
 .app-shell .sportsbook-market > summary { padding: 14px var(--space-4); font-size: 14px; color: var(--text); background: var(--raised); }
 .app-shell .sportsbook-market > summary:hover { background: #1e3148; }

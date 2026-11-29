@@ -136,7 +136,7 @@ class KalshiService:
             db.execute('CREATE TABLE IF NOT EXISTS responses (key TEXT PRIMARY KEY, fetched_at TEXT, payload TEXT)')
         return db
 
-    def _request(self, path, params, ttl=2, refresh=False):
+    def _request(self, path, params, ttl=2, refresh=False, *, current=False):
         key = hashlib.sha256(json.dumps([path, params], sort_keys=True).encode()).hexdigest()
         def read_saved():
             with self._lock: saved = self._memory.get(key)
@@ -148,7 +148,7 @@ class KalshiService:
                     except ValueError: pass
             if saved is not None:self._remember(key,saved)
             return saved
-        if self.background and not refresh:
+        if self.background and not refresh and not current:
             saved=read_saved()
             stamp=parse_time(saved['fetched_at']) if saved else None
             if saved and stamp and 0<=(self.now()-stamp).total_seconds():
@@ -194,11 +194,11 @@ class KalshiService:
             self._remember(key, saved)
             return saved
 
-    def _events(self, params, ttl, refresh=False,updates=None):
+    def _events(self, params, ttl, refresh=False,updates=None,*,current=False):
         events, milestones, stamps, notices = {}, {}, [], []
         cursor, seen = '', set()
         for _ in range(30):
-            response = self._request('/events', {**params, **({'cursor': cursor} if cursor else {})}, ttl, refresh)
+            response = self._request('/events', {**params, **({'cursor': cursor} if cursor else {})}, ttl, refresh, current=current)
             if updates is not None and response.get('updating'):updates.append(True)
             data = response['data']
             if not isinstance(data.get('events'), list):
@@ -219,13 +219,13 @@ class KalshiService:
             raise DataSourceError('Kalshi returned too many event pages; refresh to retry.')
         return list(events.values()), list(milestones.values()), min(stamps), list(dict.fromkeys(notices))
 
-    def games(self, sport, days=7, refresh=False):
+    def games(self, sport, days=7, refresh=False, *, current=False):
         if sport not in SPORTS or days not in {1, 7, 14}:
             raise ValueError('Choose NBA, NFL or NCAAF and a 1, 7 or 14 day window.')
         prefix = f'KX{sport}'
         updates=[]
         events, milestones, stamp, notices = self._events(dict(series_ticker=prefix + 'GAME', status='open',
-            with_milestones='true', limit=200), ttl=60, refresh=refresh,updates=updates)
+            with_milestones='true', limit=200), ttl=60, refresh=refresh,updates=updates,current=current)
         by_event = {t: m for m in milestones for t in [*m.get('related_event_tickers', []), *m.get('primary_event_tickers', [])]}
         games = []
         lower, upper = self.now() - timedelta(hours=12), self.now() + timedelta(days=days)
@@ -244,7 +244,7 @@ class KalshiService:
         return dict(sport=sport, games=sorted(games, key=lambda g: (g['start'] or '9999', g['title'])),
                     fetched_at=stamp, notices=notices,updating=bool(updates))
 
-    def quotes(self, game, selected='Game Lines', refresh=False, save=False):
+    def quotes(self, game, selected='Game Lines', refresh=False, save=False, *, current=False):
         sport = game.get('sport')
         if sport not in SPORTS or selected not in CATEGORIES or not ticker(game.get('id')) or not game['id'].startswith(f'KX{sport}GAME-'):
             raise ValueError('Choose a Kalshi game and market category.')
@@ -256,7 +256,7 @@ class KalshiService:
         for start in range(0, len(tickers), 20):
             batch = tickers[start:start + 20]
             events, _, stamp, warnings = self._events(dict(tickers=','.join(batch), with_nested_markets='true', limit=200),
-                                                     ttl=2, refresh=refresh,updates=updates)
+                                                     ttl=2, refresh=refresh,updates=updates,current=current)
             stamps.append(stamp); notices.extend(warnings)
             for event in events:
                 if event['event_ticker'] not in batch:

@@ -2,10 +2,26 @@
 from datetime import datetime, timezone
 from pathlib import Path
 from contextlib import contextmanager
+from contextvars import ContextVar
 import os
 from time import sleep
 
 ACTIVE_REFRESH_SECONDS = 300
+_saved_nba_history = ContextVar('saved_nba_history', default=False)
+
+
+def using_saved_nba_history():
+    return _saved_nba_history.get()
+
+
+@contextmanager
+def saved_nba_history():
+    """Use validated local inputs for a scan while source refresh runs separately."""
+    token = _saved_nba_history.set(True)
+    try:
+        yield
+    finally:
+        _saved_nba_history.reset(token)
 
 
 def active_season(sport, now=None):
@@ -17,6 +33,14 @@ def active_phases(sport, now=None):
     now = now or datetime.now(timezone.utc)
     playoffs = 4 <= now.month <= 6 if sport == 'NBA' else now.month <= 2
     return ('regular', 'postseason') if playoffs else ('regular',)
+
+
+def nba_model_phases(season, now=None):
+    """The current postseason cannot supply results before April."""
+    now = now or datetime.now(timezone.utc)
+    if season == active_season('NBA', now) and (now.month < 4 or now.month >= 10):
+        return ('regular',)
+    return ('regular', 'postseason')
 
 
 def source_fresh(path, sport, season, *, fetched_at=None, now=None):

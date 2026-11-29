@@ -9,7 +9,8 @@ from app.paths import APP_DIRECTORY
 from urllib.parse import quote
 
 from dash import dcc, html
-from app.components.presentation import TEMPLATE, chart_style, signed_state
+from app.components.presentation import (PALETTE, PROBABILITY_FILLS, SPORTSBOOK_PROBABILITY_COLOR, TEMPLATE,
+                                         probability_comparison_layout, signed_state)
 
 from models.Game_Outcome.PPP.PPP import PPPError, implied_probability
 from sports_analytics.display_time import eastern_datetime, format_eastern
@@ -62,6 +63,9 @@ MARKET_NAMES = {
     "player_reception_tds_alternate": ("Alt Receiving TDs", "Receiving TDs"),
     "player_tds": ("Total Touchdowns", "TDs"),
 }
+NBA_COMBO_ORDER = {key: index for index, key in enumerate((
+    "player_points_rebounds", "player_points_assists", "player_rebounds_assists", "player_points_rebounds_assists",
+))}
 
 
 def market_provider_heading(provider, href, *, link_id=None, class_name=""):
@@ -215,8 +219,8 @@ def player_probability_chart(snapshot, key, forecasts, *, waiting=False):
         for method, forecast in forecasts.items():
             implied, estimate, _ = _line_values(row, forecast)
             quotes.append(dict(comparison=outcome, provider=provider, method=method, implied=implied,
-                               probability=estimate.probability if estimate else None))
-    return prop_probability.chart(key, quotes, waiting=waiting, fits=forecasts)
+                               odds=row['odds'], probability=estimate.probability if estimate else None))
+    return prop_probability.chart(key, quotes, waiting=waiting, fits=forecasts, fanduel_ladder=provider == 'FanDuel')
 
 
 def _comparison_figure(snapshot, forecast, market_key, group, method="PPP", criteria=None, curve=None):
@@ -234,15 +238,15 @@ def _comparison_figure(snapshot, forecast, market_key, group, method="PPP", crit
     traces = []
     if forecast and selected:
         traces.append(dict(type="scatter", x=lines, y=model_probabilities, name=f"{method} probability", mode="lines+markers",
-                           line={"color": "#57dbc4", "width": 2.5}, marker={"size": 4},
-                           fill="tozeroy", fillcolor="rgba(87, 219, 196, 0.16)", connectgaps=False,
+                           line={"color": PALETTE['accent'], "width": 2.5}, marker={"size": 4},
+                           fill="tozeroy", fillcolor=PROBABILITY_FILLS['forecast'], connectgaps=False,
                            customdata=labels,
                            hovertemplate=f"%{{customdata}}<br>{method} %{{y:.2%}}<extra>%{{fullData.name}}</extra>"))
     if selected:
         traces.append(dict(type="scatter", x=lines, y=market_probabilities, name="Market implied probability",
                            mode="markers" if curve else "lines+markers",
-                           line={"color": "#8197ff", "width": 2.5}, marker={"symbol": "diamond", "size": 5},
-                           fill="tozeroy", fillcolor="rgba(129, 151, 255, 0.16)", connectgaps=False,
+                           line={"color": SPORTSBOOK_PROBABILITY_COLOR, "width": 2.5}, marker={"symbol": "diamond", "size": 5},
+                           fill="tozeroy", fillcolor=PROBABILITY_FILLS['sportsbook'], connectgaps=False,
                            customdata=[[label, f"{row['odds']:+g}" if row["odds"] is not None else "Unreported"]
                                        for label, row in zip(labels, selected)],
                            hovertemplate="%{customdata[0]}<br>Market %{y:.2%}<br>Odds %{customdata[1]}<extra>%{fullData.name}</extra>"))
@@ -253,24 +257,22 @@ def _comparison_figure(snapshot, forecast, market_key, group, method="PPP", crit
         traces.append(dict(
             type="scatter", x=lines, y=[p if match else None for p, match in zip(model_probabilities, matches)],
             name="Meets criteria", mode="lines+markers", connectgaps=False,
-            line={"color": "#f6c667", "width": 4},
-            marker={"color": "#f6c667", "size": 9, "symbol": "circle", "line": {"color": "#111d2e", "width": 1}},
-            fill="tozeroy", fillcolor="rgba(246, 198, 103, 0.20)",
+            line={"color": PALETTE['warning'], "width": 4},
+            marker={"color": PALETTE['warning'], "size": 9, "symbol": "circle", "line": {"color": PALETTE['panel'], "width": 1}},
+            fill="tozeroy", fillcolor=PROBABILITY_FILLS['edge'],
             customdata=[[label, probability_text(implied), f"{edge*100:+.2f} pp" if edge is not None else "—"]
                         for label, (implied, _, edge) in zip(labels, values)],
             hovertemplate=(f"%{{customdata[0]}}<br>{method} %{{y:.2%}}<br>Market %{{customdata[1]}}"
                            "<br>Edge %{customdata[2]}<extra>Meets criteria</extra>")))
     if curve:
         traces.append(dict(type="scatter", x=curve[0], y=curve[1], name=f'{method} calculated distribution',
-                           mode='lines', line=dict(color='#57dbc4', width=2.5, shape='hvh'),
+                           mode='lines', line=dict(color=PALETTE['accent'], width=2.5, shape='hvh'),
                            hovertemplate='%{x:g}<br>%{y:.2%}<extra>%{fullData.name}</extra>'))
     # Dash accepts a figure specification directly. All axes and trace types
     # are known here, so each update can reuse the same template data.
-    layout = chart_style(template=COMPARISON_TEMPLATE, height=420, margin={"l": 55, "r": 20, "t": 65, "b": 115},
-                         legend={"orientation": "h", "y": 1.18, "font": {"size": 11}}, hovermode="x unified",
-                         xaxis=dict(title={"text": "Team handicap" if spreads else "Game total line (points)"},
-                                    gridcolor="#223047", automargin=True),
-                         yaxis=dict(title={"text": "Win probability"}, tickformat=".0%", range=[0, 1], gridcolor="#223047"))
+    layout = probability_comparison_layout("Team handicap" if spreads else "Game total line (points)",
+        template=COMPARISON_TEMPLATE, height=420, margin={"l": 55, "r": 20, "t": 65, "b": 115},
+        legend={"orientation": "h", "y": 1.18, "font": {"size": 11}})
     ticks = list(range(0, len(lines), max(1, math.ceil(len(lines) / 6))))
     if ticks and ticks[-1] != len(lines) - 1:
         ticks.append(len(lines) - 1)
@@ -364,6 +366,8 @@ def ppp_comparison(snapshot, forecast=None, error=None, method="PPP", criteria=N
 def market_sections(snapshot, category, forecast=None, model_error=None, criteria=None, method="PPP", *,
                     loading=False,lazy=True,prop_context=None):
     player_method = method in {"WHP", "UO", "OAM", "PGE", "PTR", "ILA"}
+    sport = snapshot.get("sport", "NFL")
+    group_combos = sport == "NBA" and category == "Combos"
     groups = OrderedDict()
     row_indices = {id(row):index for index,row in enumerate(snapshot['rows'])}
     for row in snapshot["rows"]:
@@ -383,8 +387,15 @@ def market_sections(snapshot, category, forecast=None, model_error=None, criteri
     prop_action_context={'context':prop_context} if prop_context else {}
     evaluated = 0
     matched_counts = {"alternate_spreads": 0, "alternate_totals": 0}
-    for index, ((key, player), rows) in enumerate(groups.items()):
-        sport = snapshot.get("sport", "NFL")
+    combo_sections = {}
+    def combo_order(group):
+        market, player = group
+        combo = market.removesuffix('_alternate')
+        return NBA_COMBO_ORDER.get(combo, len(NBA_COMBO_ORDER)), combo, player.casefold()
+
+    ordered_groups = sorted(groups, key=combo_order) if group_combos else groups
+    for index, (key, player) in enumerate(ordered_groups):
+        rows = groups[key, player]
         rows = sorted(rows, key=lambda row: (row["subject"].casefold() if not player else "",
                                             0 if row["selection"] == "Over" else 1,
                                             row["line"] if row["line"] is not None else 0))
@@ -395,7 +406,7 @@ def market_sections(snapshot, category, forecast=None, model_error=None, criteri
             link=html.A('Player history',href=getattr(prompt_link,'href',None) or history_href(sport,'player',player,key,snapshot),
                         className='market-history-link',
                         title=f"View {player} history for {selection_text(rows[0])}; use a row's Historical Data button for another line")
-            title=[player,' - ',MARKET_NAMES.get(key,(rows[0]['market'],''))[0],' ',link]
+            title=[player,' ',link] if group_combos else [player,' - ',MARKET_NAMES.get(key,(rows[0]['market'],''))[0],' ',link]
         else:title=rows[0]['market']
         comparison = key in {"alternate_spreads", "alternate_totals"} or (player_method and key.startswith("player_"))
         values = {id(row): _line_values(row, forecast) for row in rows} if comparison else {}
@@ -458,7 +469,7 @@ def market_sections(snapshot, category, forecast=None, model_error=None, criteri
         def body(count,rows=rows,outcome=outcome):
             return html.Div([outcome(row) for row in rows[:count]],className='market-outcomes')
         prop_key=next((line for row in rows if (line:=prop_probability.sportsbook_line(row)) is not None),None) if player else None
-        sections.append(html.Details([
+        section = html.Details([
             html.Summary([html.Strong(title),
                           html.Span(f"{match_count} matches", className="criteria-match-count") if match_count else
                           html.Span("no match", className="criteria-no-match-count") if no_match else None,
@@ -471,7 +482,15 @@ def market_sections(snapshot, category, forecast=None, model_error=None, criteri
             lazy_markets.panel(view,index,body,len(rows),initial=index<2) if lazy else body(len(rows)),
         ], id=market_section_id(snapshot,key,player),key=f"{snapshot.get('game_id', snapshot.get('event_id', ''))}:{snapshot.get('pulled_at', '')}:{key}:{player}",
            open=index < 2, className="sportsbook-market" + (
-            " market-criteria-group" if match_count else " market-criteria-no-match" if no_match else "")))
+            " market-criteria-group" if match_count else " market-criteria-no-match" if no_match else ""))
+        if group_combos:
+            combo = key.removesuffix('_alternate')
+            label = MARKET_NAMES.get(combo+'_alternate', (rows[0]['market'],))[-1]
+            combo_sections.setdefault(label, []).append(section)
+        else:
+            sections.append(section)
+    sections.extend(html.Section([html.H3(label), *players], className='market-combo-group', key=label)
+                    for label, players in combo_sections.items())
     if not loading and (category == "Game" or player_method) and isinstance(criteria, dict) and criteria:
         matched = sum(matched_counts.values())
         message = (f"{matched} qualifying selections: {matched_counts['alternate_spreads']} spreads and {matched_counts['alternate_totals']} totals."
