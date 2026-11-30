@@ -12,14 +12,24 @@ from app.sections.markets.mispricing import run_forecasts
 from app.sections.markets.prompt_history import exchange_target
 from .availability import revision as availability_revision
 from .availability_adjustment import note as availability_note
-from .nfl_markets import SPORTSBOOKS
+from .nfl_markets import DEDICATED_SPORTSBOOKS, SPORTSBOOKS
 
-PROVIDERS=('FanDuel','Kalshi','Polymarket','DraftKings')
+PROVIDERS = ('FanDuel', 'Kalshi', 'Polymarket', *DEDICATED_SPORTSBOOKS.values())
+MARKET_ROUTE = re.compile(r'#(nba|nfl|ncaaf)-(market-summary|(?:draftkings|betmgm)-market)')
 
 
 def route(value):
-    match=re.fullmatch(r'#(nba|nfl|ncaaf)-(?:market-summary|draftkings-market)',value or '')
+    match = MARKET_ROUTE.fullmatch(value or '')
     return match[1].upper() if match else None
+
+
+def route_mode(value):
+    match = MARKET_ROUTE.fullmatch(value or '')
+    return match[2].removesuffix('-market') if match and match[2] != 'market-summary' else 'summary'
+
+
+def providers_for(mode):
+    return (DEDICATED_SPORTSBOOKS[mode],) if mode in DEDICATED_SPORTSBOOKS else PROVIDERS
 
 
 def matching_game(game,sport,catalog):

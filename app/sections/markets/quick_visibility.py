@@ -3,6 +3,7 @@
 import json
 
 from dash import Input, Output, html
+from sports_analytics.nfl_markets import DEDICATED_SPORTSBOOKS
 
 
 PROMPTS = {
@@ -34,8 +35,9 @@ def progress_meter(percent, label):
 
 
 def summary_location(bundle, sport):
-    mode = 'draftkings-market' if (bundle or {}).get('mode') == 'draftkings' else 'market-summary'
-    return f'#{sport.lower()}-{mode}'
+    mode = (bundle or {}).get('mode')
+    suffix = f'{mode}-market' if mode in DEDICATED_SPORTSBOOKS else 'market-summary'
+    return f'#{sport.lower()}-{suffix}'
 
 
 def slot(provider, identifier, *, class_name='', **kwargs):

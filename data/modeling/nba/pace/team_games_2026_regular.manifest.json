@@ -9,10 +9,10 @@
     "week": null
   },
   "source": "ESPN box scores via SportsDataverse",
-  "source_fetched_at": "2026-11-29T00:42:43+00:00",
+  "source_fetched_at": "2026-11-29T23:36:07+00:00",
   "cache_key": "c63a484f04bada5cfab6a504f16d1ad6af87348150b12f73bb7f030409ff20ad",
-  "games": 281,
-  "sha256": "a3f020c40b3277d8e09fdf1736c0ac14c417c64898b3b97ee772fa58c1b0df10",
+  "games": 286,
+  "sha256": "3f3368f0efbeacbbc82446937d00c2e9311b2a99065fc3471037d30f5f0184f9",
   "possessions": "mean of both teams' FGA + 0.44*FTA - OREB + TOV; includes overtime",
   "availability": "Observed source availability; legacy rows use UTC game date + 2 days"
 }

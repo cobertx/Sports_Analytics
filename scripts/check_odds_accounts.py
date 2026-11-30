@@ -26,6 +26,7 @@ from app.dashboard import create_app
 
 PRIMARY='primary-test-secret'; BACKUP='backup-test-secret'
 P=sha256(PRIMARY.encode()).hexdigest(); B=sha256(BACKUP.encode()).hexdigest()
+SECOND_BACKUP = 'second-backup-test-secret'
 
 
 def response(body=None, *, used=10, remaining=490, last=0, status=200, code=None, headers=True):
@@ -51,7 +52,7 @@ def fixture(service_class=NflMarketService):
 class OddsAccountsChecks(TestCase):
     def setUp(self):
         temporary=TemporaryDirectory();self.addCleanup(temporary.cleanup);self.root=Path(temporary.name)
-        env=patch.dict(os.environ,{'ODDS_API_KEY':PRIMARY,'ODDS_API_KEY_2':BACKUP})
+        env=patch.dict(os.environ,{'ODDS_API_KEY':PRIMARY,'ODDS_API_KEY_2':BACKUP,'ODDS_API_KEY_3':''})
         env.start();self.addCleanup(env.stop)
         network=patch('requests.sessions.Session.request',side_effect=AssertionError('No external requests in tests'))
         network.start();self.addCleanup(network.stop)
@@ -182,21 +183,25 @@ class OddsAccountsChecks(TestCase):
                 contents=path.read_text(encoding='utf-8-sig')
                 self.assertNotIn(PRIMARY,contents);self.assertNotIn(BACKUP,contents)
 
-    def test_draftkings_uses_its_own_bookmaker_primary_props_and_snapshot_archive(self):
+    def test_each_sportsbook_uses_its_own_prices_and_snapshot_archive(self):
         for service_type,prop in [(NflMarketService,'player_pass_yds'),(NbaMarketService,'player_points'),
                                   (NcaafMarketService,'player_pass_yds')]:
             game,event,fanduel=fixture(service_type)
-            draftkings={**fanduel,'bookmakers':fanduel['bookmakers']+[dict(key='draftkings',markets=[
+            markets = [
                 dict(key='alternate_totals',outcomes=[dict(name='Over',point=44.5,price=-105)]),
                 dict(key='totals',outcomes=[dict(name='Over',point=44.5,price=-120)]),
                 dict(key='h2h',outcomes=[dict(name=event[side+'_team'],price=100) for side in ('home','away')]),
                 dict(key=prop,outcomes=[dict(name='Over',point=19.5,price=-125,description='Fixture Player')]),
-            ])]}
+            ]
+            draftkings={**fanduel,'bookmakers':fanduel['bookmakers']+[dict(key='draftkings',markets=markets)]}
+            betmgm={**draftkings,'bookmakers':draftkings['bookmakers']+[dict(key='betmgm',markets=markets)]}
             original=self.market(service_type)
             book=service_type(self.api,original.path,original.csv_directory,original.usage_log,bookmaker='draftkings')
+            mgm=service_type(self.api,original.path,original.csv_directory,original.usage_log,bookmaker='betmgm')
             self.session.reset_mock()
             self.session.get.side_effect=[response([event]),response(fanduel,last=1),
-                                          response([event]),response(draftkings,last=4)]
+                                          response([event]),response(draftkings,last=4),
+                                          response([event]),response(betmgm,last=3)]
             saved=original.pull(game,'same-click')
             snapshot=book.pull(game,'same-click')
             self.assertEqual(self.session.get.call_args.kwargs['params']['bookmakers'],'draftkings')
@@ -210,7 +215,17 @@ class OddsAccountsChecks(TestCase):
             self.assertEqual([row['bookmaker'] for row in book.history('123')],['draftkings'])
             self.assertEqual([row['bookmaker'] for row in original.history('123')],['fanduel'])
             self.assertEqual(book.pull(game,'same-click')['csv_file'],snapshot['csv_file'])
-            self.assertEqual(self.session.get.call_count,4)
+            mgm_snapshot = mgm.pull(game, 'same-click')
+            self.assertEqual(self.session.get.call_args.kwargs['params']['bookmakers'], 'betmgm')
+            self.assertIn(prop, self.session.get.call_args.kwargs['params']['markets'].split(','))
+            self.assertEqual(mgm_snapshot['bookmaker'], 'betmgm')
+            self.assertEqual(mgm_snapshot['rows'], snapshot['rows'])
+            self.assertNotIn(mgm_snapshot['usage_log_id'], {saved['usage_log_id'], snapshot['usage_log_id']})
+            self.assertEqual([row['bookmaker'] for row in mgm.history('123')], ['betmgm'])
+            self.assertEqual(mgm.csv_directory, original.csv_directory / 'betmgm')
+            self.assertTrue((mgm.csv_directory / mgm_snapshot['csv_file']).is_file())
+            self.assertEqual(mgm.pull(game, 'same-click')['csv_file'], mgm_snapshot['csv_file'])
+            self.assertEqual(self.session.get.call_count, 6)
 
     def test_failed_backup_request_is_attributed_and_not_charged_twice(self):
         game,event,_=fixture();markets=self.market()
@@ -274,11 +289,15 @@ class OddsAccountsChecks(TestCase):
         self.assertEqual(markets.saved_snapshot('123', database['csv_file'])['rows'], database['rows'])
         self.assertEqual(self.session.get.call_count, 2)
 
-    def test_dashboard_combines_quota_and_history_without_exposing_keys(self):
+    @patch.dict(os.environ, {'ODDS_API_KEY_3': SECOND_BACKUP})
+    def test_dashboard_combines_quota_and_history_for_three_keys_without_exposing_keys(self):
         game,event,body=fixture();markets=self.market()
-        self.session.get.side_effect=[response([event]),exhausted(),response(body,last=17)]
-        markets.pull(game,'page')
-        self.session.get.side_effect=[response(used=500,remaining=0),response(used=17,remaining=483)]
+        self.session.get.side_effect = [response([event]), exhausted(), exhausted(), response(body, last=17)]
+        saved = markets.pull(game, 'page')
+        self.assertEqual(saved['api_account_id'], sha256(SECOND_BACKUP.encode()).hexdigest())
+        self.assertEqual(self.keys_sent(), [PRIMARY, PRIMARY, BACKUP, SECOND_BACKUP])
+        self.session.get.side_effect = [response(used=500, remaining=0), response(used=500, remaining=0),
+                                        response(used=17, remaining=483)]
         app=create_app(service=Mock(path=self.root/'data.sqlite3'),odds_service=self.api,nfl_market_service=markets,
                        nba_market_service=Mock(),ncaaf_market_service=Mock(),api_usage_log=markets.usage_log,
                        schedule_service=Mock(),kalshi_service=Mock(),polymarket_service=Mock())
@@ -286,19 +305,22 @@ class OddsAccountsChecks(TestCase):
         from dash import _callback_context
         with patch.object(_callback_context.CallbackContext,'triggered_id',new_callable=lambda:property(lambda _: 'odds-refresh')):
             graph,metrics,status=callbacks['odds_usage']('ODDS_API',1,0)
-        self.assertEqual(list(graph.data[0].values),[517,483])
-        from plotly.io import to_json
+        self.assertEqual(list(graph.data[0].values),[1017,483])
         from dash._utils import to_json as dash_json
         rendered=dash_json(metrics)
-        self.assertIn('ODDS_API_KEY_2',rendered);self.assertIn('Primary',rendered);self.assertIn('Backup',rendered)
-        self.assertNotIn(PRIMARY,rendered);self.assertNotIn(BACKUP,rendered)
+        for label in ('Primary (ODDS_API_KEY)', 'Backup (ODDS_API_KEY_2)', 'Second backup (ODDS_API_KEY_3)'):
+            self.assertIn(label, rendered)
         *_,history,status=callbacks['logged_usage']('ODDS_API',0,0,None)
         self.assertEqual(sum(r['credits'] for r in history),17)
-        self.assertTrue(any('Backup' in r['account'] for r in history))
+        self.assertEqual([row['account'] for row in history if row['credits']], ['Second backup (ODDS_API_KEY_3)'])
         with app.server.test_client() as client:
-            layout=json.dumps(client.get('/_dash-layout').get_json())
-            self.assertNotIn(PRIMARY,layout);self.assertNotIn(BACKUP,layout)
-        self.assertEqual(self.session.get.call_count,5)
+            layout_response = client.get('/_dash-layout')
+            self.assertEqual(layout_response.status_code, 200)
+            layout = json.dumps(layout_response.get_json())
+        for key in (PRIMARY, BACKUP, SECOND_BACKUP):
+            self.assertNotIn(key, rendered)
+            self.assertNotIn(key, layout)
+        self.assertEqual(self.keys_sent()[4:], [PRIMARY, BACKUP, SECOND_BACKUP])
 
 
 if __name__=='__main__':main()

@@ -68,9 +68,9 @@ def layout():
         ], className="panel table-panel"),
         html.Div([
             html.H2("Connection setup"),
-            html.P("Add your primary key and optional backup to this project's .env file, then restart python app/index.py. The backup is used when the primary exhausts its credits."),
-            html.Pre("ODDS_API_KEY=your_primary_api_key_here\nODDS_API_KEY_2=your_backup_api_key_here", className="odds-setup-code"),
-            html.P("Keys stay on the server. Both balances refresh every five minutes while this section is open. These checks use the sports-list endpoint and do not consume credits. The original key is preferred again after its allowance replenishes."),
+            html.P("Add your primary key and optional backups to this project's .env file, then restart python app/index.py. When a key runs out of credits, requests move to the next configured key."),
+            html.Pre("ODDS_API_KEY=your_primary_api_key_here\nODDS_API_KEY_2=your_backup_api_key_here\nODDS_API_KEY_3=your_second_backup_api_key_here", className="odds-setup-code"),
+            html.P("Keys stay on the server. All balances refresh every five minutes while this section is open. These checks use the free sports-list endpoint. When credits replenish, requests return to the first configured key with credits."),
             html.A("The Odds API documentation ↗", href=ODDS_DOCUMENTATION,
                    target="_blank", rel="noopener noreferrer"),
         ], className="panel odds-setup"),

@@ -14,7 +14,7 @@ from app.components.presentation import (PALETTE, PROBABILITY_FILLS, SPORTSBOOK_
 
 from models.Game_Outcome.PPP.PPP import PPPError, implied_probability
 from sports_analytics.display_time import eastern_datetime, format_eastern
-from sports_analytics.nfl_markets import NFL_TEAM_CODES
+from sports_analytics.nfl_markets import NFL_TEAM_CODES, SPORTSBOOK_NAMES
 from sports_analytics.nba_markets import NBA_TEAM_CODES
 from sports_analytics.parlay import quote_key
 from sports_analytics.historical_links import history_href
@@ -69,14 +69,15 @@ NBA_COMBO_ORDER = {key: index for index, key in enumerate((
 
 
 def market_provider_heading(provider, href, *, link_id=None, class_name=""):
-    extension = "png" if provider == "DraftKings" else "ico"
+    icons = {"DraftKings": "png", "FanDuel": "ico", "Kalshi": "ico", "Polymarket": "ico"}
     link = html.A(f"Open {provider} ↗", href=href, target="_blank", rel="noopener noreferrer",
                   className="market-link")
     if link_id is not None:
         link.id = link_id
     return html.Div([
         html.Div([
-            html.Img(src=f"/assets/providers/{provider.lower()}.{extension}", alt="", width=28, height=28),
+            *([html.Img(src=f"/assets/providers/{provider.lower()}.{icons[provider]}", alt="", width=28, height=28)]
+              if provider in icons else []),
             html.H2(f"{provider} Market"),
         ], className="market-provider-brand"),
         link,
@@ -208,7 +209,7 @@ def _line_values(row, forecast):
 
 
 def player_probability_chart(snapshot, key, forecasts, *, waiting=False):
-    provider = 'DraftKings' if str(snapshot.get('bookmaker', '')).casefold() == 'draftkings' else 'FanDuel'
+    provider = SPORTSBOOK_NAMES.get(str(snapshot.get('bookmaker', '')).casefold(), 'FanDuel')
     quotes = []
     for row in snapshot['rows']:
         line = prop_probability.sportsbook_line(row)

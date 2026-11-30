@@ -92,7 +92,7 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
                polymarket_service=None,information_service=None,ledger=None,structure_service=None,filtered_results_service=None,
                game_information_service=None,availability_service=None,draftkings_services=None,nba_pace_service=None,
                nba_aode_service=None,nba_four_factors_service=None,playing_time_rotation_service=None,
-               injury_lineup_service=None):
+               injury_lineup_service=None,betmgm_services=None):
     service = service or DataService()
     history_updater=HistoryUpdater(data=service)
     filtered_results_service = filtered_results_service or FilteredResults(service.path.with_name('filtered_results.sqlite3'))
@@ -154,12 +154,16 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
     ncaaf_market_service = ncaaf_market_service or NcaafMarketService(odds_service, service.path.with_name("ncaaf_markets.sqlite3"),
                                                                   data_directory / "market_data", usage_log=api_usage_log)
     market_services = {"NFL": nfl_market_service, "NBA": nba_market_service, "NCAAF": ncaaf_market_service}
-    if draftkings_services is None:
-        draftkings_services = {
+    def sportsbook_services(bookmaker):
+        return {
             sport: service_type(odds_service,service.path.with_name(sport.lower()+"_markets.sqlite3"),
-                                data_directory/"market_data",usage_log=api_usage_log,bookmaker='draftkings')
+                                data_directory/"market_data",usage_log=api_usage_log,bookmaker=bookmaker)
             for sport,service_type in [('NFL',NflMarketService),('NBA',NbaMarketService),('NCAAF',NcaafMarketService)]
         }
+    if draftkings_services is None:
+        draftkings_services = sportsbook_services('draftkings')
+    if betmgm_services is None:
+        betmgm_services = sportsbook_services('betmgm')
     app = Dash(__name__, assets_folder=str(APP_DIRECTORY / "assets"),
                title="Sports Analytics", update_title=None)
     register_lazy_markets(app)
@@ -227,6 +231,7 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
                             html.Div([
                                 html.A('FanDuel',id='market-page-link',href='#nba-games',className='sport-page-link'),
                                 html.A('DraftKings',id='draftkings-page-link',href='#nba-draftkings-market',className='sport-page-link'),
+                                html.A('BetMGM',id='betmgm-page-link',href='#nba-betmgm-market',className='sport-page-link'),
                                 html.A('Kalshi',id='kalshi-page-link',href='#nba-kalshi-market',className='sport-page-link'),
                                 html.A('Polymarket',id='polymarket-page-link',href='#nba-polymarket-market',className='sport-page-link'),
                                 html.A('Market Summary',id='market-summary-page-link',href='#nba-market-summary',className='sport-page-link'),
@@ -308,7 +313,8 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
         filter_jobs=filter_jobs, filtered_results_service=filtered_results_service,
     )
 
-    register_odds_api(app, odds_service, api_usage_log, market_services)
+    register_odds_api(app, odds_service, api_usage_log, market_services,
+                      additional_markets=(*draftkings_services.values(), *betmgm_services.values()))
 
     market_schedule.register(app, schedule_service, market_services)
 
@@ -330,7 +336,8 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
     polymarket_view.register_distributions(app,forecast_game_markets,forecast_player_markets,market_page_tasks)
     register_market_summary(app,schedule_service,market_services,kalshi_service,polymarket_service,forecast_game_markets,forecast_player_markets,
                             pages=exchange_pages,tasks=market_page_tasks,source_revision=exchange_source_revision,
-                            draftkings=draftkings_services,quick_jobs=filter_jobs.tasks,method_revision=method_revision)
+                            draftkings=draftkings_services,betmgm=betmgm_services,
+                            quick_jobs=filter_jobs.tasks,method_revision=method_revision)
     register_filtered_results(app,filtered_results_service)
     app._history_updates=history_updater
     game_data_monitor.register(app, GameDataStatus(service, history_updater.root/'data/modeling'))

@@ -8,7 +8,7 @@ from dash import html
 
 from sports_analytics.historical_links import history_href,target_metric
 from sports_analytics.display_time import EASTERN
-from sports_analytics.nfl_markets import SPORTSBOOKS
+from sports_analytics.nfl_markets import DEDICATED_SPORTSBOOKS, SPORTSBOOKS
 from models.Player_Stats.Weighted_Historical_Performance.markets import stat_spec
 
 INVERSE={'gt':'le','ge':'lt','lt':'ge','le':'gt','eq':'ne','ne':'eq'}
@@ -139,8 +139,8 @@ def exchange_target(snapshot,row,provider,side='yes',*,include_protected=False):
 
 def button(snapshot,row,provider='FanDuel',side='yes'):
     target=fanduel_target(snapshot,row) if provider in SPORTSBOOKS else exchange_target(snapshot,row,provider,side)
-    if target and provider=='DraftKings':
-        target={**target,'origin':f"#{target['sport'].lower()}-draftkings-market"}
+    if target and provider in DEDICATED_SPORTSBOOKS.values():
+        target={**target,'origin':f"#{target['sport'].lower()}-{provider.lower()}-market"}
     if not target:
         return html.Button('Historical Data',className='market-history-button',disabled=True,
                            title='An exact historical statistic for this prompt is not connected.')

@@ -143,14 +143,20 @@ be rerun once. Refreshing this page does not spend credits or recalculate models
 NCAAF. **Pull DraftKings** requests moneyline, spreads, totals, and available
 standard and alternate player props using the existing Odds API connection.
 The pull displays its credit estimate and saves a separate CSV archive under
-`data/market_data/draftkings/`. Use the **DraftKings snapshot** selector to
+`data/market_data/draftkings/`. Use the **Saved snapshot** selector to
 reopen saved prices. Game and player models, charts, and Quick Filtering use
 the selected snapshot.
+
+**BetMGM** in **Market Data** supports NBA, NFL and NCAAF. **Pull BetMGM** uses the
+configured Odds API keys to fetch moneyline, spread, total and available player
+prop prices. The page shows the maximum estimated credit cost before pulling.
+Use **Saved snapshot** to reopen quotes from `data/market_data/betmgm/` without
+spending credits. Forecasts, charts and Quick Filtering use the selected snapshot.
 
 **Market Summary** (`#nba-market-summary`, `#nfl-market-summary`, `#ncaaf-market-summary`)
 shows upcoming games with team logos, then compares selections in tables grouped by
 Game Lines, Player Props and Other Markets. **Game Lines** is the default; there is no
-All Markets tab. FanDuel, DraftKings, Kalshi and Polymarket have grouped columns
+All Markets tab. FanDuel, DraftKings, BetMGM, Kalshi and Polymarket have grouped columns
 for market odds and implied probability. A single model group on the right
 shows calculated probability, calculated odds and the best edge in percentage points.
 Those three values come from the same quote: the one with the highest calculated edge;
@@ -181,8 +187,8 @@ timestamps across browser requests so unchanged results can be reused.
 Choose PPP/EPA/ELO for game outcomes or WHP/UO/OAM/PGE for player props.
 NBA player props also include PTR. Exchange buying prices are also shown in cents.
 Saved sportsbook quotes load without spending credits. **Pull Live Markets** refreshes all
-providers and shows the combined estimated cost of the FanDuel and DraftKings requests.
-Kalshi and Polymarket use public data. The four individual source pulls refresh only that
+providers and shows the combined estimated cost of the FanDuel, DraftKings and BetMGM requests.
+Kalshi and Polymarket use public data. Each individual source pull refreshes only that
 source and retain the other saved quotes.
 FanDuel displays the estimated maximum before the pull: 13 API credits for NBA or
 17 for NFL/NCAAF; the final charge depends on the markets returned. Exchange buttons
@@ -532,11 +538,12 @@ The separate **Odds API** tab shows combined credit usage as a donut chart, with
 ```dotenv
 ODDS_API_KEY=your_primary_api_key_here
 ODDS_API_KEY_2=your_backup_api_key_here
+ODDS_API_KEY_3=your_second_backup_api_key_here
 ```
 
-The second key is optional. The app prefers the primary and switches to the backup when the provider explicitly reports [OUT_OF_USAGE_CREDITS](https://the-odds-api.com/liveapi/guides/v4/api-error-codes.html#out-of-usage-credits), or an already reported balance is exhausted. It rechecks an exhausted allowance through the free sports endpoint after five minutes and prefers the primary again when its credits replenish. Timeouts, rate limits, invalid keys, malformed responses and potentially charged errors do not trigger a duplicate paid request. If both allowances are exhausted, the pull stops. Identical key values are counted only once. Keys stay on the server; browser components, snapshots and credit logs contain no raw credentials.
+The second and third keys are optional. The app tries configured keys in order, moving to the next key when the provider explicitly reports `OUT_OF_USAGE_CREDITS` or a saved balance shows zero remaining credits. It rechecks an exhausted allowance through the free sports endpoint after five minutes so it can use replenished credits. A quota error that may have incurred a charge stops the pull, as does exhaustion of all configured allowances. Identical key values are counted once. Raw credentials stay on the server. [The Odds API error codes](https://the-odds-api.com/liveapi/guides/v4/api-error-codes.html#out-of-usage-credits)
 
-Usage comes from each key's `x-requests-used` and `x-requests-remaining` headers on `GET /v4/sports/`, which [does not consume usage credits](https://the-odds-api.com/liveapi/guides/v4/#get-sports). Counters cover each subscription's current quota cycle across all sports; the app does not infer a reset date or assume that both subscriptions reset together. Usage loads when Odds API is opened, refreshes every five minutes while visible, and can be checked immediately using **Connect / Refresh usage**. Each connection has its own five-minute memory cache. A failed refresh labels saved counters explicitly; if a key's balance is unknown, combined totals are labeled partial and sum only reported balances.
+Usage comes from each key's `x-requests-used` and `x-requests-remaining` headers on the free `GET /v4/sports/` endpoint. Counters cover each subscription's current quota cycle across all sports. Subscriptions can reset on different dates. Usage loads when Odds API is opened, refreshes every five minutes while visible, and can be checked immediately using **Connect / Refresh usage**. Each connection has its own five-minute memory cache. A failed refresh labels saved counters explicitly. If a key's balance is unknown, combined totals are labeled partial and sum only reported balances. [The Odds API sports endpoint](https://the-odds-api.com/liveapi/guides/v4/#get-sports)
 
 FanDuel Market loads public ESPN schedules without an API key. Choose a 7- or 14-day window to see dated cards with away/home teams, EDT start times (`MM/DD/YYYY HH:MM:SS EDT`, or Time TBD), venues, neutral-site labels, and game-detail links. Games are grouped by their displayed EDT calendar date, including evening games after midnight UTC. Live, completed, canceled, and postponed games are excluded. The FanDuel link opens the selected sport's sportsbook page. **NBA, NFL and NCAAF** cards offer **Pull Live Markets** beside **Game details**, saved snapshots and dedicated game views.
 
@@ -582,7 +589,7 @@ Market snapshots live in **`data/market_data`**. The former top-level `market_da
 
 The Excel-readable credit ledger is **`data/API Log/api_credit_usage.csv`**. Each paid pull records its sport, matchup, game/event IDs, requested markets, exact `x-requests-last` credit charge, account counters when reported, timestamp in UTC and formatted EDT, and outcome. Missing charges remain blank and are labeled **Unreported** in the dashboard; they are never replaced with an estimated maximum. A request that fails after being sent is recorded as failed, with its reported charge or an unknown charge. Account identifiers are irreversible fingerprints; API keys are never written to this file. Generated snapshots and logs are ignored by Git.
 
-The **Odds API** page places a current-month NBA/NFL/NCAAF composition pie beside the combined quota donut, followed by per-sport monthly credit metrics, an all-history daily usage line chart, and a searchable, sortable table with CSV export and an API connection column. These reports combine the local ledger for both configured keys without paid API requests. Charges and failed quota attempts are attributed to the key that made each request; quota failover does not change the click's duplicate-request guard. Calendar months and daily totals use EDT (UTC-4); timestamps display as `MM/DD/YYYY HH:MM:SS EDT`. Unknown charges are excluded from chart totals and explicitly counted. Activity outside this app remains reflected in provider counters, but cannot be attributed to a sport in the local ledger. Run `python scripts/check_odds_accounts.py` for offline failover, quota, persistence and credential-isolation checks.
+The **Odds API** page places a current-month NBA/NFL/NCAAF composition pie beside the combined quota donut, followed by per-sport monthly credit metrics, an all-history daily usage line chart, and a searchable, sortable table with CSV export and an API connection column. These reports combine the local ledger for all configured keys without paid API requests. Charges and failed quota attempts are attributed to the key that made each request. The duplicate-request guard still applies after quota failover. Calendar months and daily totals use EDT (UTC-4), and timestamps display as `MM/DD/YYYY HH:MM:SS EDT`. The dashboard counts unknown charges separately from chart totals. Provider counters include activity outside this app. The local ledger assigns sports to requests it records. Run `python scripts/check_odds_accounts.py` for offline failover, quota, persistence and credential-isolation checks.
 
 Existing saved NBA and NFL snapshots are imported into the ledger without making API requests. Reopening a saved game, repeating the same click, or restarting the app does not create duplicate log entries. The SQLite snapshot index can recover missing log entries without another paid pull. NBA pulls are logged as NBA and included in the same usage charts and history table. The ledger and reports support all three sports.
 

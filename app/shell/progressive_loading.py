@@ -89,7 +89,7 @@ def register(app):
             Input(provider+'-snapshot', 'value'), Input(provider+'-category', 'value'),
             Input(provider+'-rules-signature', 'data'), Input(provider+'-quotes', 'data'))
     app.clientside_callback('''function(bundle,rendered,selected,sport,category,hash){
-        const mode=hash?.endsWith('-draftkings-market')?'draftkings':'summary';
+        const mode=window.dash_clientside.market_transition.summary_mode(hash);
         const ready=bundle?.sport===sport&&(bundle.mode||'summary')===mode&&String(bundle?.game?.id)===selected&&rendered?.[0]===bundle?.id&&rendered?.[3]===category;
         return ready?'':'summary-quotes-pending';
     }''',Output('summary-market-sections','className'),Input('summary-quotes','data'),

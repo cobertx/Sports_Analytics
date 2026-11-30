@@ -7,6 +7,7 @@ from dash.exceptions import PreventUpdate
 from sports_analytics.display_time import format_eastern
 from app.sections.exchanges.kalshi_view import odds_text
 from sports_analytics.market_structure import BOOK_DEPTH, validate, flow_summary
+from sports_analytics.nfl_markets import SPORTSBOOKS
 from app.components.presentation import PALETTE, chart_style
 
 
@@ -380,7 +381,7 @@ def render(data):
     for provider in sorted(data['providers'],key=lambda p:p != primary):
         if selected == provider == 'FanDuel':
             continue
-        sportsbook = provider in {'FanDuel','DraftKings'}
+        sportsbook = provider in SPORTSBOOKS
         state = data['providers'][provider];record = state.get('data') or {}
         source_label = 'Activity for the FanDuel selection' if provider=='Kalshi' and selected=='FanDuel' else (
             'Selected source' if provider == selected else 'Other source')

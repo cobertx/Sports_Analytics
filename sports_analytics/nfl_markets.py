@@ -1,4 +1,4 @@
-"""Click-triggered FanDuel snapshots; NFL defaults and shared persistence for NBA."""
+"""Click-triggered sportsbook snapshots and shared persistence for each sport."""
 
 from contextlib import closing
 from collections import OrderedDict
@@ -58,11 +58,13 @@ CSV_FIELDS = ["game_id", "event_id", "home_team", "home_abbreviation", "away_tea
               "snapshot_metadata_json", "api_response_json"]
 csv.field_size_limit(max(csv.field_size_limit(), 64 * 1024 * 1024))
 GAME_TIMEZONE = ZoneInfo("America/New_York")
-SPORTSBOOKS = ('FanDuel','DraftKings')
+DEDICATED_SPORTSBOOKS = {'draftkings': 'DraftKings', 'betmgm': 'BetMGM'}
+SPORTSBOOK_NAMES = {'fanduel': 'FanDuel', **DEDICATED_SPORTSBOOKS}
+SPORTSBOOKS = tuple(SPORTSBOOK_NAMES.values())
 SPORTSBOOK_LINES = {'spreads':'alternate_spreads','totals':'alternate_totals'}
 
 
-def draftkings_markets(markets):
+def sportsbook_markets(markets):
     return {
         'h2h': ('Game', 'Moneyline'), 'spreads': ('Game', 'Spread'), 'totals': ('Game', 'Game total'),
         **{key.removesuffix('_alternate'): (group,label.removeprefix('Alternate ').capitalize())
@@ -145,7 +147,7 @@ def snapshot_data(payload, event, game_id, headers, markets=None, sport="NFL", *
                     returned.add(key)
     except (KeyError, TypeError, AttributeError):
         raise DataSourceError("The odds response had an unexpected market schema. It was not retried; check account usage before pulling again.") from None
-    if bookmaker_key == 'draftkings':
+    if bookmaker_key in DEDICATED_SPORTSBOOKS:
         priority={label:0 for key,(group,label) in markets.items() if not key.startswith('alternate_') and not key.endswith('_alternate')}
         unique={}
         for row in sorted(rows,key=lambda r:(priority.get(r['market'],1),r['odds'] is None)):
@@ -171,18 +173,18 @@ class NflMarketService:
     table = "nfl_snapshots"
 
     def __init__(self, odds_api, path, csv_directory=None, usage_log=None, *, bookmaker='fanduel'):
-        if bookmaker not in {'fanduel','draftkings'}:
+        if bookmaker not in SPORTSBOOK_NAMES:
             raise ValueError('Unsupported sportsbook.')
         self.bookmaker = bookmaker
-        if bookmaker == 'draftkings':
-            self.markets = draftkings_markets(self.markets)
-            self.table = 'draftkings_'+self.table
+        if bookmaker in DEDICATED_SPORTSBOOKS:
+            self.markets = sportsbook_markets(self.markets)
+            self.table = f'{bookmaker}_{self.table}'
         self.api = odds_api
         self.path = Path(path)
         self.csv_directory = Path(csv_directory) if csv_directory is not None else self.path.parent / "market_data"
-        if bookmaker == 'draftkings':
+        log_root = self.csv_directory.parent
+        if bookmaker in DEDICATED_SPORTSBOOKS:
             self.csv_directory /= bookmaker
-        log_root = self.csv_directory.parent.parent if bookmaker == 'draftkings' else self.csv_directory.parent
         self.usage_log = usage_log or ApiUsageLog(log_root / "API Log" / "api_credit_usage.csv")
         self._csv_cache = OrderedDict()
         self._csv_headers = OrderedDict()

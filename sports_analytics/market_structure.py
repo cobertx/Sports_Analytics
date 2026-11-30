@@ -14,6 +14,7 @@ from .cache_refresh import RefreshQueue
 from .data import DataSourceError, HttpClient
 from .historical_links import normalized_name
 from .kalshi import BASE, CATEGORIES, KalshiService, numeric, parse_time, ticker
+from .nfl_markets import SPORTSBOOKS
 from .nfl_model_data import atomic_text
 from .polymarket import CLOB, PolymarketService
 
@@ -31,7 +32,7 @@ CACHE_VERSION = 4
 
 
 def validate(value):
-    if not isinstance(value, dict) or value.get('provider') not in (*PROVIDERS,'DraftKings') or value.get('sport') not in {'NBA','NFL','NCAAF'}:
+    if not isinstance(value, dict) or value.get('provider') not in (*PROVIDERS, *SPORTSBOOKS) or value.get('sport') not in {'NBA','NFL','NCAAF'}:
         raise ValueError('Choose a supported market.')
     game = value.get('game') or {}
     if not parse_time(game.get('start')):
@@ -301,9 +302,10 @@ class MarketStructure:
 
     def read(self, value, refresh=False):
         request = validate(value); providers = {}
-        sources=(*PROVIDERS,'DraftKings') if request['provider']=='DraftKings' else PROVIDERS
+        origin = request['provider']
+        sources = (*PROVIDERS, origin) if origin in SPORTSBOOKS and origin not in PROVIDERS else PROVIDERS
         for provider in sources:
-            if provider in {'FanDuel','DraftKings'}:
+            if provider in SPORTSBOOKS:
                 providers[provider] = dict(pending=False, data=dict(markets=[], notice=
                     f'Exact bet counts, money wagered and live betting splits are unavailable through the connected {provider} odds feed.'))
                 continue

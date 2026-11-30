@@ -8,7 +8,7 @@ from dash._utils import to_json
 from dash.exceptions import PreventUpdate
 from sports_analytics.data import SOURCES
 from sports_analytics.nba_markets import NBA_MARKETS
-from sports_analytics.nfl_markets import NFL_MARKETS,draftkings_markets
+from sports_analytics.nfl_markets import DEDICATED_SPORTSBOOKS, NFL_MARKETS, sportsbook_markets
 from sports_analytics.ncaaf_markets import NCAAF_MARKETS
 from sports_analytics.kalshi_analysis import FILTER
 from sports_analytics.schedule import FANDUEL_LINKS
@@ -261,11 +261,11 @@ def in_game_visibility(page, sport):
 def summary_visibility(page,sport):
     active=page=='market-summary' and sport in SOURCES
     package={'NBA':NBA_MARKETS,'NFL':NFL_MARKETS,'NCAAF':NCAAF_MARKETS}.get(sport,{})
-    credits=len(package)+(len(draftkings_markets(package)) if package else 0)
+    credits=len(package)+(len(DEDICATED_SPORTSBOOKS)*len(sportsbook_markets(package)) if package else 0)
     return ({'display':'grid' if active else 'none'},{} if sport in SOURCES else {'display':'none'},
             'sidebar-group'+(' active' if page in {'market','kalshi','polymarket','market-summary','filtered-results'} else ''),
             f'#{sport.lower()}-market-summary','sport-page-link'+(' active' if active else ''),
-            f'Up to {credits} Odds API credits for FanDuel and DraftKings combined. Kalshi and Polymarket use public data.')
+            f'Up to {credits} Odds API credits for FanDuel, DraftKings and BetMGM combined. Kalshi and Polymarket use public data.')
 
 
 

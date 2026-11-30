@@ -36,8 +36,9 @@
   }
 
   function currentScope(provider, selection, hash) {
-    const route = window.dash_clientside?.market_transition?.route(hash);
-    const matches = provider === 'summary' ? ['summary', 'draftkings'].includes(route?.provider) :
+    const navigation = window.dash_clientside?.market_transition;
+    const route = navigation?.route(hash);
+    const matches = provider === 'summary' ? navigation?.destination(hash)?.page === 'market-summary' :
       route?.provider === provider && route.game;
     return matches && selection ? JSON.stringify([hash, selection]) : null;
   }

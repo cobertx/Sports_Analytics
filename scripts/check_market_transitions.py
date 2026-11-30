@@ -115,23 +115,25 @@ class MarketTransitionChecks(TestCase):
     def test_provider_headers_only_contain_brand_and_open_link(self):
         headers = [component for component in fixtures.components(self.app.layout)
                    if 'market-provider-heading' in (getattr(component, 'className', '') or '').split()]
-        self.assertEqual(len(headers), 4)
+        self.assertEqual(len(headers), 5)
         providers = set()
         with self.app.server.test_client() as client:
             for header in headers:
                 brand, link = header.children
-                logo, title = brand.children
-                self.assertIsInstance(logo, html.Img)
+                *logos, title = brand.children
                 self.assertIsInstance(title, html.H2)
                 self.assertIsInstance(link, html.A)
                 provider = title.children.removesuffix(' Market')
                 self.assertEqual(title.children, provider + ' Market')
                 self.assertEqual(link.children, f'Open {provider} ↗')
                 self.assertTrue(link.href.startswith('https://'))
-                with client.get(logo.src) as response:
-                    self.assertEqual(response.status_code, 200)
+                self.assertEqual(len(logos), 0 if provider == 'BetMGM' else 1)
+                for logo in logos:
+                    self.assertIsInstance(logo, html.Img)
+                    with client.get(logo.src) as response:
+                        self.assertEqual(response.status_code, 200)
                 providers.add(provider)
-        self.assertEqual(providers, {'FanDuel', 'DraftKings', 'Kalshi', 'Polymarket'})
+        self.assertEqual(providers, {'FanDuel', 'DraftKings', 'BetMGM', 'Kalshi', 'Polymarket'})
 
     def test_provider_header_precedes_market_loading_status(self):
         for page in fixtures.components(self.app.layout):

@@ -15,12 +15,13 @@
 .summary-chart-match-status { color: var(--warning); font-size: 13px; margin: 0 22px 16px; }
 #summary-game-probability-charts { padding: 0 16px 16px; }
 .summary-probability-pending > * { display: none; }
-.summary-source-pulls { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; margin:16px 0 22px; }
-.summary-draftkings-only { display:none; }
-.market-screen-draftkings .summary-draftkings-only { display:block; }
-.market-screen-draftkings .summary-multi-source,
-.market-screen-draftkings .summary-source-pull:not(#summary-source-draftkings) { display:none; }
-.market-screen-draftkings .summary-source-pulls { grid-template-columns:minmax(0,1fr); }
+.summary-source-pulls { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr)); gap:12px; margin:16px 0 22px; }
+.summary-sportsbook-only { display:none; }
+.market-screen-sportsbook .summary-sportsbook-only { display:block; }
+.market-screen-sportsbook .summary-multi-source,
+.market-screen-draftkings .summary-source-pull:not(#summary-source-draftkings),
+.market-screen-betmgm .summary-source-pull:not(#summary-source-betmgm) { display:none; }
+.market-screen-sportsbook .summary-source-pulls { grid-template-columns:minmax(0,1fr); }
 .summary-source-pull { min-width:0; margin:0; padding:14px 16px 16px; border:1px solid var(--line); border-radius:8px; background:var(--panel); }
 .summary-source-pull legend { padding:0 6px; font-size:14px; font-weight:650; color:var(--text); }
 .summary-source-state { margin:2px 0 12px; color:var(--muted); font-size:12px; line-height:1.6; }
@@ -41,6 +42,7 @@
 .summary-source-name { display: inline-block; font-size: 14px; font-weight: 700; border-bottom: 3px solid; padding: 6px 10px 9px; }
 .summary-source-fanduel { color: #75baff; border-color: #3295ed; }
 .summary-source-draftkings { color: #ffac74; border-color: #d9874d; }
+.summary-source-betmgm { color: #f1d582; border-color: #c19b43; }
 .summary-source-kalshi { color: #8debab; border-color: #43c775; }
 .summary-source-polymarket { color: #b7b6ff; border-color: #8582ff; }
 .summary-table tbody > tr > th,.summary-table tbody > tr > td { padding: 10px 7px; border-bottom: 1px solid var(--line); vertical-align: middle; }

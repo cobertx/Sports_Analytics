@@ -5,6 +5,8 @@ let shellLatest=null;
 const guards={};
 let historyRoute=null,historyHydrated=false,historyManual=false,historySelection=null;
 const plain = 'app-shell';
+const sportsbookModes = ['draftkings', 'betmgm'];
+const sportsbookScreen = mode => `${plain} market-screen market-screen-summary market-screen-sportsbook market-screen-${mode}`;
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 // Retained team results can still carry the player-team value from older renders.
 const sameHistoryScope=(actual,expected)=>!!actual&&Object.keys(expected).every(key=>
@@ -18,7 +20,7 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
       const special={RESEARCH:'backtesting',PNL:'pnl',ODDS_API:'odds'}[sport],route=api.route(hash);
       if(special)return 'app-shell workspace-screen workspace-screen-'+special;
       if(route&&route.sport!==sport)return plain;
-      if(route?.provider==='draftkings')return 'app-shell market-screen market-screen-summary market-screen-draftkings';
+      if(sportsbookModes.includes(route?.provider))return sportsbookScreen(route.provider);
       if(route)return 'app-shell market-screen market-screen-'+route.provider+' market-screen-'+(route.game?'detail':'list');
       const target=destination?.page||page||'historical';
       return 'app-shell workspace-screen workspace-screen-'+target;
@@ -139,7 +141,11 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
     },
     destination: function(hash) {
       const market=window.dash_clientside.market_transition.route(hash);
-      if(market)return {sport:market.sport,page:{summary:'market-summary',draftkings:'market-summary',filtered:'filtered-results'}[market.provider]||market.provider};
+      if(market){
+        const page=market.provider==='summary'||sportsbookModes.includes(market.provider)?'market-summary':
+          market.provider==='filtered'?'filtered-results':market.provider;
+        return {sport:market.sport,page};
+      }
       const historical=/^#historical(?:-(team|player))?(?:\?(.*))?$/.exec(hash||'');
       if(historical) {
         const value=new URLSearchParams(historical[2]||'').get('sport');
@@ -156,9 +162,13 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
       if(/^#backtesting(?:-(game-outcome|player-stats)-[a-z0-9-]+|-performance)?$/.test(hash||''))return {sport:null,page:'backtesting'};
       return null;
     },
+    summary_mode: function(hash) {
+      const mode=window.dash_clientside.market_transition.route(hash)?.provider;
+      return sportsbookModes.includes(mode)?mode:'summary';
+    },
     route: function(hash) {
-      const summary=/^#(nba|nfl|ncaaf)-(market-summary|draftkings-market)$/.exec(hash||'');
-      if(summary)return {sport:summary[1].toUpperCase(),provider:summary[2]==='draftkings-market'?'draftkings':'summary',game:null};
+      const summary=/^#(nba|nfl|ncaaf)-(?:market-summary|(draftkings|betmgm)-market)$/.exec(hash||'');
+      if(summary)return {sport:summary[1].toUpperCase(),provider:summary[2]||'summary',game:null};
       const filtered=/^#(nba|nfl|ncaaf)-filtered-results$/.exec(hash||'');
       if(filtered)return {sport:filtered[1].toUpperCase(),provider:'filtered',game:null};
       let match=/^#(nba|nfl|ncaaf)-(games|game-(\d+))$/.exec(hash||'');
@@ -187,7 +197,7 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
       }
       if(route.sport!==sport)return plain;
       if(route.provider==='summary')return 'app-shell market-screen market-screen-summary';
-      if(route.provider==='draftkings')return 'app-shell market-screen market-screen-summary market-screen-draftkings';
+      if(sportsbookModes.includes(route.provider))return sportsbookScreen(route.provider);
       if(route.provider==='filtered')return 'app-shell market-screen market-screen-filtered';
       const context={market:game,kalshi,polymarket}[route.provider];
       const catalog={market:scope,kalshi:kalshiGames,polymarket:polymarketGames}[route.provider];

@@ -13,6 +13,7 @@ from sports_analytics.summary_filtering import calculate_filter
 from sports_analytics.availability import revision as availability_revision
 from app.sections.market_summary import market_summary_view as view
 from sports_analytics.market_summary import POLICY_VERSION
+from sports_analytics.nfl_markets import DEDICATED_SPORTSBOOKS
 
 
 def register(app,quotes,game_forecast,player_forecast,source_revision,jobs=None,*,method_revision=None):
@@ -97,7 +98,7 @@ def register(app,quotes,game_forecast,player_forecast,source_revision,jobs=None,
             game = bundle['game']
             matchup = game['away']['name']+' at '+game['home']['name']
             return jobs.track(quick_filter_monitor.owner(),key,('summary',location,selected),packet,
-                       provider='DraftKings' if bundle.get('mode')=='draftkings' else 'Market Summary',
+                       provider=DEDICATED_SPORTSBOOKS.get(bundle.get('mode'), 'Market Summary'),
                        sport=sport,matchup=matchup,methods=[*methods,*players])
         except (ValueError,TypeError) as exc:return dict(error=str(exc),token=token,location=location,game_id=selected,sequence=clicks)
 

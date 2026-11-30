@@ -10,11 +10,11 @@ from app.shell.loading import market_loading
 from app.sections.markets.mispricing import GAME_METHODS,PLAYER_METHODS,QUICK_DEFAULT_PROBABILITY,QUICK_DEFAULT_EDGE,quick_start_progress
 from app.sections.markets import quick_visibility
 from app.sections.market_structure.market_structure_link import line_actions
-from sports_analytics.market_summary import PROVIDERS
+from sports_analytics.market_summary import PROVIDERS, providers_for
 from app.sections.markets.lazy_markets import markets as lazy_markets
 from app.sections.markets.prop_probability import block_action, outlet, player_line, row_action
 from sports_analytics.nba_markets import NBA_MARKETS
-from sports_analytics.nfl_markets import NFL_MARKETS,SPORTSBOOKS,draftkings_markets
+from sports_analytics.nfl_markets import DEDICATED_SPORTSBOOKS, NFL_MARKETS, SPORTSBOOKS, sportsbook_markets
 from sports_analytics.ncaaf_markets import NCAAF_MARKETS
 from app.components.static_markup import markup
 
@@ -26,8 +26,8 @@ METRICS=('probability','odds','edge')
 
 
 def provider_logo(provider):
-    if provider=='DraftKings':
-        return html.Span(provider,className='summary-source-name summary-source-draftkings')
+    if provider in DEDICATED_SPORTSBOOKS.values():
+        return html.Span(provider,className=f'summary-source-name summary-source-{provider.lower()}')
     return html.Img(src='/assets/providers/'+provider.lower()+'.ico',alt=provider,className='summary-provider-logo',title=provider)
 
 
@@ -71,7 +71,7 @@ def chart_criteria_controls():
 def pull_estimate(sport,provider):
     if provider not in SPORTSBOOKS:return '0 Odds API credits · public market data'
     package={'NBA':NBA_MARKETS,'NFL':NFL_MARKETS,'NCAAF':NCAAF_MARKETS}.get(sport)
-    if package and provider=='DraftKings':package=draftkings_markets(package)
+    if package and provider in DEDICATED_SPORTSBOOKS.values():package=sportsbook_markets(package)
     return f'Estimated up to {len(package)} API credits' if package else 'Choose a sport to see the credit estimate'
 
 
@@ -100,10 +100,12 @@ def layout():
         dcc.Interval(id='summary-cache-poll',interval=1500,n_intervals=0,disabled=True),
         market_provider_heading('DraftKings', 'https://sportsbook.draftkings.com/',
                                 class_name='draftkings-market-heading'),
+        market_provider_heading('BetMGM', 'https://www.betmgm.com/en/sports',
+                                class_name='betmgm-market-heading'),
         html.Section([
             html.Div([html.Div('MARKET DATA',className='eyebrow accent'),
                       html.H2('Market Summary'),
-                      html.P('Compare FanDuel, DraftKings, Kalshi and Polymarket quotes for one upcoming game.')],
+                      html.P('Compare FanDuel, DraftKings, BetMGM, Kalshi and Polymarket quotes for one upcoming game.')],
                      className='market-heading summary-multi-source'),
             html.Div([
                 field('Game window',dcc.Dropdown(id='summary-days',options=[dict(label='Next 7 days',value=7),dict(label='Next 14 days',value=14)],value=7,clearable=False)),
@@ -125,21 +127,21 @@ def layout():
                 field('Player Forecast Method',dcc.Dropdown(id='summary-player-method',options=list(PLAYER_METHODS),value='WHP',clearable=False)),
                 html.Button('Recalculate estimates',id='summary-recalculate',n_clicks=0,className='export-button'),
             ],id='summary-forecast-controls',className='forecast-methods'),
-            html.P('Saved sportsbook quotes load without spending API credits. Pull Live Markets refreshes all four sources. '
-                   'FanDuel and DraftKings pulls use The Odds API credits. Odds use American format. Edge is before fees.',
+            html.P('Saved sportsbook quotes load without spending API credits. Pull Live Markets refreshes all five sources. '
+                   'FanDuel, DraftKings and BetMGM pulls use The Odds API credits. Odds use American format. Edge is before fees.',
                    className='ppp-comparison-note summary-multi-source'),
-            html.P('Pull DraftKings saves a timestamped snapshot. Saved quotes load without spending API credits. '
+            html.P('Each pull saves a timestamped snapshot. Saved quotes load without spending API credits. '
                    'Odds use American format, and model probabilities exclude pushes.',
-                   className='ppp-comparison-note summary-draftkings-only'),
+                   className='ppp-comparison-note summary-sportsbook-only'),
             html.P('Compare each selection across source columns. Green highlights the best available price for the same outcome. '
                    'Equivalent integer thresholds share a row; hover over a quote for its original wording. '
                    'Lines with different push rules stay separate. A dash means no matching quote.',
                    className='summary-comparison-note summary-multi-source'),
             dcc.Loading(html.Div(id='summary-quote-status',className='load-status',role='status'),delay_show=500,color='#57dbc4',overlay_style={'visibility':'visible'}),
             source_pulls(),
-            html.Div(field('DraftKings snapshot',dcc.Dropdown(id='summary-draftkings-view',
+            html.Div(field('Saved snapshot',dcc.Dropdown(id='summary-sportsbook-view',
                 options=[dict(label='Latest saved snapshot',value='latest')],value='latest',clearable=False)),
-                className='summary-draftkings-only'),
+                className='summary-sportsbook-only'),
             html.Div(html.Div(id='summary-model-status',className='forecast-history',role='status'),id='summary-forecast-status'),
             dcc.Tabs(id='summary-category',value='Game Lines',mobile_breakpoint=0,children=[
                 dcc.Tab(label=value,value=value,selected_className={
@@ -290,7 +292,7 @@ def quote_cell(bundle,row,snapshot,best,*,show_tools=True):
 
 def selection_table(bundle,items,title,snapshots,count):
     content=[];anchors=[]
-    providers=('DraftKings',) if bundle.get('mode')=='draftkings' else PROVIDERS
+    providers = providers_for(bundle.get('mode'))
     for item in visible_comparisons(items,count):
         outcome=item['outcome'];quotes=item['quotes']
         anchor=next(quotes[p] for p in providers if p in quotes)

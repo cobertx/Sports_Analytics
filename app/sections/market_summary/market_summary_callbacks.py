@@ -13,9 +13,7 @@ from flask import has_request_context
 from sports_analytics.data import DataSourceError,SOURCES
 from sports_analytics.display_time import format_eastern
 from app.sections.markets.market_view import game_header
-from sports_analytics.nba_markets import NBA_MARKETS
-from sports_analytics.nfl_markets import NFL_MARKETS
-from sports_analytics.ncaaf_markets import NCAAF_MARKETS
+from sports_analytics.nfl_markets import DEDICATED_SPORTSBOOKS
 from app.sections.markets.mispricing import criteria_values
 from app.sections.markets.quick_methods import game_methods,player_methods,register_controls
 from sports_analytics.filter_jobs import request_key
@@ -41,19 +39,20 @@ def quote_version(sport,game,providers):
 
 
 def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecast,pages=None,tasks=None,source_revision=None,*,
-             draftkings=None,quick_jobs=None,method_revision=None):
+             draftkings=None,betmgm=None,quick_jobs=None,method_revision=None):
     register_controls(app,'summary',single='summary-game-method',player_single='summary-player-method')
     quote_jobs=SummaryQuoteJobs()
-    books={'FanDuel':markets,'DraftKings':draftkings or {}}
+    books={'FanDuel':markets,'DraftKings':draftkings or {},'BetMGM':betmgm or {}}
     from app.sections.market_summary.summary_filter_callbacks import register as register_quick
     quick_chart_result=register_quick(app,quote_jobs,game_forecast,player_forecast,source_revision,quick_jobs,
                                       method_revision=method_revision)
     costs={provider:{sport:view.pull_estimate(sport,provider) for sport in SOURCES} for provider in books}
-    app.clientside_callback("function(sport){return '#'+sport.toLowerCase()+'-draftkings-market';}",
-        Output('draftkings-page-link','href'),Input('sport','value'))
+    for mode in DEDICATED_SPORTSBOOKS:
+        app.clientside_callback("function(sport){return '#'+sport.toLowerCase()+'-"+mode+"-market';}",
+            Output(mode+'-page-link','href'),Input('sport','value'))
     app.clientside_callback('''function(page,sport,selected,catalog,bundle,hash){
         const costs='''+json.dumps(costs)+''';
-        const mode=hash?.endsWith('-draftkings-market')?'draftkings':'summary';
+        const mode=window.dash_clientside.market_transition.summary_mode(hash);
         const valid=page==='market-summary'&&catalog?.sport===sport&&(catalog.mode||'summary')===mode&&
             (catalog.games||[]).some(game=>String(game.id)===selected);
         const current=valid&&bundle?.sport===sport&&(bundle.mode||'summary')===mode&&String(bundle.game?.id)===selected;
@@ -114,14 +113,14 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
                   running=[(Output('summary-refresh','disabled'),True,False)])
     def summary_catalog(page,sport,days,clicks,previous,_cache_tick=None,location=None):
         if page!='market-summary' or sport not in SOURCES or days not in {7,14}:raise PreventUpdate
-        mode='draftkings' if (location or '').endswith('-draftkings-market') else 'summary'
+        mode=analysis.route_mode(location)
         refresh=ctx.triggered_id=='summary-refresh'
         polling=ctx.triggered_id=='summary-cache-poll'
         if polling and not (previous or {}).get('updating'):raise PreventUpdate
         if (not refresh and not polling and previous and [previous.get('sport'),previous.get('days')]==[sport,days]
                 and previous.get('mode','summary')==mode
                 and 0<=time()-previous.get('checked_at',0)<300):raise PreventUpdate
-        if mode=='draftkings':
+        if mode in DEDICATED_SPORTSBOOKS:
             slate,error=attempt(lambda:schedule.load(sport,days,refresh=refresh))
             games=slate.games if slate else []
             return dict(sport=sport,days=days,games=games,mode=mode,checked_at=time(),updating=bool(getattr(slate,'updating',False))),[
@@ -162,44 +161,52 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
         if page!='market-summary':raise PreventUpdate
         games=catalog.get('games',[]) if catalog and catalog.get('sport')==sport else []
         game=next((g for g in games if str(g['id'])==selected),None)
-        provider='DraftKings' if catalog and catalog.get('mode')=='draftkings' else 'Market Summary'
+        provider=DEDICATED_SPORTSBOOKS.get((catalog or {}).get('mode'), 'Market Summary')
         if game:return no_update,{'display':'none'},{'display':'block'},game_header(game,sport=sport,provider=provider)
         return view.cards(games,sport,provider),{}, {'display':'none'},''
 
-    @app.callback(Output('summary-draftkings-view','options'),Input('summary-quotes','data'),prevent_initial_call=True)
-    def draftkings_snapshot_options(bundle):
+    @app.callback(Output('summary-sportsbook-view','options'),Input('summary-quotes','data'),prevent_initial_call=True)
+    def sportsbook_snapshot_options(bundle):
         options=[dict(label='Latest saved snapshot',value='latest')]
-        if not bundle or bundle.get('mode')!='draftkings':return options
-        service=books['DraftKings'].get(bundle['sport'])
+        mode=(bundle or {}).get('mode')
+        provider=DEDICATED_SPORTSBOOKS.get(mode)
+        if provider is None:return options
+        service=books[provider].get(bundle['sport'])
         if service is None:return options
         selected=str(bundle['game']['id'])
         history,_=attempt(lambda:service.history(selected))
-        options.extend(dict(label=format_eastern(snapshot['pulled_at']),value=selected+'|'+snapshot['pulled_at'])
+        options.extend(dict(label=format_eastern(snapshot['pulled_at']),value=f"{mode}|{selected}|{snapshot['pulled_at']}")
                        for snapshot in history or [])
         return options
-    app.clientside_callback("function(selected){return 'latest';}",Output('summary-draftkings-view','value'),
-                            Input('summary-game','value'),prevent_initial_call=True)
+    app.clientside_callback('''function(selected,hash,value){
+        const client=window.dash_clientside,mode=client.market_transition.summary_mode(hash);
+        const newGame=client.callback_context.triggered_id==='summary-game';
+        const otherBook=mode!=='summary'&&value!=='latest'&&!value?.startsWith(mode+'|');
+        return newGame||otherBook?'latest':client.no_update;
+    }''',Output('summary-sportsbook-view','value'),Input('summary-game','value'),Input('market-url','hash'),
+        State('summary-sportsbook-view','value'),prevent_initial_call=True)
 
     @scoped_callback(app,'market-summary',Output('summary-quotes','data'),Output('summary-quote-status','children'),
                   Input('summary-game','value'),Input('summary-catalog','data'),Input('summary-pull','n_clicks'),
                   Input('workspace-page','value'),Input('sport','value'),State('summary-quotes','data'),
                   Input('summary-cache-poll','n_intervals'),
                   *[Input('summary-pull-'+p.lower(),'n_clicks') for p in analysis.PROVIDERS],
-                  State('market-url','hash'),Input('summary-draftkings-view','value'),prevent_initial_call=True,
+                  State('market-url','hash'),Input('summary-sportsbook-view','value'),prevent_initial_call=True,
                   running=[(Output(identity,'disabled'),True,False) for identity in
                            ['summary-pull',*['summary-pull-'+p.lower() for p in analysis.PROVIDERS]]])
     def summary_quotes(selected,catalog,clicks,page,sport,previous,_cache_tick=None,fd_clicks=0,k_clicks=0,p_clicks=0,
-                       dk_clicks=0,location=None,draftkings_view='latest'):
+                       dk_clicks=0,mgm_clicks=0,location=None,sportsbook_view='latest'):
         if page!='market-summary' or not catalog or catalog.get('sport')!=sport:raise PreventUpdate
-        mode='draftkings' if (location or '').endswith('-draftkings-market') else 'summary'
+        mode=analysis.route_mode(location)
         if mode!=catalog.get('mode','summary'):raise PreventUpdate
-        sources=('DraftKings',) if mode=='draftkings' else analysis.PROVIDERS
+        dedicated=DEDICATED_SPORTSBOOKS.get(mode)
+        sources=analysis.providers_for(mode)
         game=next((g for g in catalog['games'] if str(g['id'])==selected),None)
         if not game:raise PreventUpdate
         incoming=previous
         previous=quote_jobs.resolve(previous)
         linked={provider:analysis.matching_game(game,sport,catalog.get(provider)) for provider in ('Kalshi','Polymarket') if provider in sources}
-        source_clicks=dict(zip(analysis.PROVIDERS,(fd_clicks,k_clicks,p_clicks,dk_clicks)))
+        source_clicks=dict(zip(analysis.PROVIDERS,(fd_clicks,k_clicks,p_clicks,dk_clicks,mgm_clicks)))
         targeted=next((p for p in sources if ctx.triggered_id=='summary-pull-'+p.lower() and source_clicks[p]),None)
         if targeted and incoming and previous is None:
             # An expired server reference must never turn a single-source pull
@@ -207,10 +214,11 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
             return no_update,[html.P('The saved market view expired. Reselect the game before pulling '+targeted+'. No pull was made.')]
         pull=ctx.triggered_id=='summary-pull' and bool(clicks)
         requested=set(sources) if pull else {targeted} if targeted else set()
-        selected_archive=isinstance(draftkings_view,str) and draftkings_view.startswith(selected+'|')
-        archive=mode=='draftkings' and not requested and selected_archive
-        draftkings_view=draftkings_view if archive else 'latest'
-        scope=[sport,game,linked]+([draftkings_view] if mode=='draftkings' else [])
+        archive_prefix=f'{mode}|{selected}|'
+        selected_archive=isinstance(sportsbook_view,str) and sportsbook_view.startswith(archive_prefix)
+        archive=dedicated and not requested and selected_archive
+        sportsbook_view=sportsbook_view if archive else 'latest'
+        scope=[sport,game,linked]+([mode,sportsbook_view] if dedicated else [])
         same_game=bool(previous and previous.get('sport')==sport and str(previous.get('game',{}).get('id'))==selected
                        and previous.get('mode','summary')==mode)
         polling=ctx.triggered_id=='summary-cache-poll' and previous is not None
@@ -220,14 +228,14 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
             service=books[provider].get(sport)
             if service is None:raise DataSourceError(provider+' is unavailable for this sport.')
             if provider in requested:
-                token=(previous or {}).get('id') or uuid4().hex
+                token=previous['id'] if same_game else uuid4().hex
                 action=provider if targeted else 'all'
                 count=source_clicks[provider] if targeted else clicks
                 snapshot=service.pull({**game,'sport':sport},f'summary:{sport}:{selected}:{token}:{action}:{count}')
             elif archive:
-                stamp=draftkings_view.split('|',1)[1]
+                stamp=sportsbook_view.removeprefix(archive_prefix)
                 snapshot=next((item for item in service.history(selected) if item['pulled_at']==stamp),None)
-                if snapshot is None:raise DataSourceError('The selected DraftKings snapshot is unavailable. Choose the latest saved snapshot.')
+                if snapshot is None:raise DataSourceError(f'The selected {provider} snapshot is unavailable. Choose the latest saved snapshot.')
             else:snapshot=service.latest([selected]).get(selected)
             if not snapshot:raise DataSourceError('No saved snapshot. Use Pull '+provider+' to load this source.')
             return {**snapshot,'sport':sport}
@@ -311,9 +319,9 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
         bundle=dict(id=identity,session_id=session,version=version,sport=sport,game=game,scope=scope,mode=mode,
                     providers=providers,source_jobs=jobs,
                     updating=any((item['snapshot'] or {}).get('updating') and not item.get('error') for item in providers.values()))
-        if (has_request_context() and mode=='draftkings' and 'DraftKings' in requested and selected_archive
-                and not providers['DraftKings']['error']):
-            set_props('summary-draftkings-view',{'value':'latest'})
+        if (has_request_context() and dedicated in requested and selected_archive
+                and not providers[dedicated]['error']):
+            set_props('summary-sportsbook-view',{'value':'latest'})
         return quote_jobs.wire(bundle) if has_request_context() else bundle,status
 
     @scoped_callback(app,'market-summary',Output('summary-models','data'),Output('summary-model-status','children'),
@@ -386,7 +394,7 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
                        className='ppp-comparison-note'),*view.sections(bundle,rows,category)],signature
 
     app.clientside_callback('''function(bundle, category, selected, sport, method, player, models, rendered,hash){
-        const mode=hash?.endsWith('-draftkings-market')?'draftkings':'summary';
+        const mode=window.dash_clientside.market_transition.summary_mode(hash);
         const ready=category==='Game Lines'&&bundle?.sport===sport&&(bundle.mode||'summary')===mode&&String(bundle.game?.id)===selected;
         const current=ready&&rendered?.[0]===bundle.id&&rendered[1]===method&&rendered[2]===player&&
             (rendered[3]===null||!models?.pending&&rendered[3]===models?.render_id);

@@ -107,14 +107,19 @@ class OddsApiService:
 
     @staticmethod
     def _keys():
-        configured = []; seen = set()
-        for label, name in [('Primary', 'ODDS_API_KEY'), ('Backup', 'ODDS_API_KEY_2')]:
+        configured = []
+        seen = set()
+        for label, name in (
+            ('Primary', 'ODDS_API_KEY'),
+            ('Backup', 'ODDS_API_KEY_2'),
+            ('Second backup', 'ODDS_API_KEY_3'),
+        ):
             key = os.environ.get(name, '').strip()
             if key and key not in seen:
                 configured.append((f'{label} ({name})', key))
                 seen.add(key)
         if not configured:
-            raise DataSourceError("Set ODDS_API_KEY (and optionally ODDS_API_KEY_2) in your project's .env file, restart the app, then open Odds API.")
+            raise DataSourceError("Set ODDS_API_KEY and any optional backups (ODDS_API_KEY_2 and ODDS_API_KEY_3) in your project's .env file, restart the app, then open Odds API.")
         return configured
 
     @staticmethod

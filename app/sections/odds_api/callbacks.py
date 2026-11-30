@@ -57,7 +57,7 @@ def usage_figures(summary):
     return composition, daily
 
 
-def register(app, odds_service, api_usage_log, market_services):
+def register(app, odds_service, api_usage_log, market_services, *, additional_markets=()):
     @scoped_callback(app,'odds',Output("odds-composition", "figure"), Output("odds-sport-summary", "children"),
                   Output("odds-history-chart", "figure"), Output("odds-history-table", "data"),
                   Output("odds-log-status", "children"),
@@ -71,7 +71,7 @@ def register(app, odds_service, api_usage_log, market_services):
             if not isinstance(account, str):
                 raise DataSourceError("Connect your account to view its recorded credit history.")
             # Import older saved pulls once; reading stored snapshots never requests odds.
-            for markets in market_services.values():
+            for markets in (*market_services.values(), *additional_markets):
                 if isinstance(markets, NflMarketService):
                     markets.export_existing()
             labels = odds_service.account_labels() if isinstance(odds_service,OddsApiService) else {account:'Primary'}

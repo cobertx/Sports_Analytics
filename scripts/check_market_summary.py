@@ -328,6 +328,8 @@ class SummaryAnalysisChecks(TestCase):
             fd=source['providers']['FanDuel']['snapshot']
             fd.update(sport=sport,away_team=away,home_team=home,rows=[dict(group='Game',market='Total',market_key='alternate_totals',
                 subject=side,selection=side,line=47.5,odds=100) for side in ['Over','Under']])
+            source['providers']['BetMGM'] = dict(game=source['game'], snapshot={**fd, 'bookmaker':'betmgm',
+                'rows':[{**row, 'odds': -110} for row in fd['rows']]})
             for provider in ['Kalshi','Polymarket']:
                 record=source['providers'][provider];record['game'].update(sport=sport,title=away+' at '+home)
                 record['snapshot'].update(sport=sport,rows=[binary(provider=provider)])
@@ -336,20 +338,21 @@ class SummaryAnalysisChecks(TestCase):
             markets=groups['Game Lines','Game Total']
             self.assertEqual(len(markets),2)
             self.assertEqual([m['outcome']['label'] for m in markets],['Over 47.5','Under 47.5'])
-            self.assertTrue(all(set(m['quotes'])=={'FanDuel','Kalshi','Polymarket'} for m in markets))
+            self.assertTrue(all(set(m['quotes'])=={'FanDuel','Kalshi','Polymarket','BetMGM'} for m in markets))
             rendered=sections(source,entries(source),'Game Lines')
             table=native_dom(rendered).find('table')[0]
             header=table.find('thead')[0]
-            self.assertEqual(len(header.children[0].children),6)
-            self.assertEqual(len(header.children[1].children),11)
-            self.assertEqual([int(c.attrs['colspan']) for c in header.children[0].children[1:]],[2,2,2,2,3])
+            self.assertEqual(len(header.children[0].children),7)
+            self.assertEqual(len(header.children[1].children),13)
+            self.assertEqual([int(c.attrs['colspan']) for c in header.children[0].children[1:]],[2,2,2,2,2,3])
             self.assertEqual([c.attrs['alt'] for c in header.find('img')],['FanDuel','Kalshi','Polymarket'])
+            self.assertIn('BetMGM', str(header))
             body=table.find('tbody')[0]
             self.assertEqual(len(body.children),2)
-            self.assertTrue(all(sum(int(cell.attrs.get('colspan',1)) for cell in row.children)==12 for row in body.children))
+            self.assertTrue(all(sum(int(cell.attrs.get('colspan',1)) for cell in row.children)==14 for row in body.children))
             for row in body.children:
                 self.assertEqual(sum('summary-model-values' in cell.attrs.get('class','') for cell in row.children),3)
-                self.assertTrue(all('summary-model-values' not in cell.attrs.get('class','') for cell in row.children[1:7]))
+                self.assertTrue(all('summary-model-values' not in cell.attrs.get('class','') for cell in row.children[1:-3]))
             self.assertIn('summary-best',str(rendered));self.assertIn('Historical Data',str(rendered))
 
     def test_push_lines_and_unsupported_contracts_are_never_merged(self):
@@ -491,13 +494,14 @@ class SummaryCallbackChecks(TestCase):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.source=Mock(path=Path(self.tmp.name)/'cache.sqlite3')
         self.schedule=Mock();self.schedule.load.return_value=SimpleNamespace(games=[game()],failed_days=[],stale_days=[])
-        self.fd=Mock();self.dk=Mock();self.kalshi=Mock();self.poly=Mock();self.data=bundle()
+        self.fd=Mock();self.dk=Mock();self.mgm=Mock();self.kalshi=Mock();self.poly=Mock();self.data=bundle()
         self.fd.latest.return_value={'123':self.data['providers']['FanDuel']['snapshot']}
         self.fd.pull.return_value=self.data['providers']['FanDuel']['snapshot']
-        draftkings={**self.fd.pull.return_value,'bookmaker':'draftkings','rows':[]}
-        self.dk.latest.return_value={'123':draftkings}
-        self.dk.history.return_value=[draftkings]
-        self.dk.pull.return_value={**draftkings,'rows':self.fd.pull.return_value['rows']}
+        for bookmaker, service in [('draftkings', self.dk), ('betmgm', self.mgm)]:
+            saved = {**self.fd.pull.return_value, 'bookmaker': bookmaker, 'rows': []}
+            service.latest.return_value = {'123': saved}
+            service.history.return_value = [saved]
+            service.pull.return_value = {**saved, 'rows': self.fd.pull.return_value['rows']}
         for name,service in [('Kalshi',self.kalshi),('Polymarket',self.poly)]:
             service.games.return_value=dict(sport='NFL',games=[exchange(name)])
             service.all_quotes.return_value=self.data['providers'][name]['snapshot']
@@ -505,6 +509,7 @@ class SummaryCallbackChecks(TestCase):
         for engine in self.engines.values():engine.forecast.return_value=GameForecast()
         for engine in self.players.values():engine.forecast.return_value=PlayerForecast()
         self.app=create_app(service=self.source,schedule_service=self.schedule,nfl_market_service=self.fd,draftkings_services={'NFL':self.dk},
+            betmgm_services={'NFL':self.mgm},
             kalshi_service=self.kalshi,polymarket_service=self.poly,ppp_service=self.engines['PPP'],epa_service=self.engines['EPA'],
             elo_service=self.engines['ELO'],whp_service=self.players['WHP'],usage_opportunity_service=self.players['UO'],
             opponent_adjusted_service=self.players['OAM'],pace_game_environment_service=self.players['PGE'])
@@ -573,15 +578,16 @@ class SummaryCallbackChecks(TestCase):
         self.assertIn('Polymarket implied',str(completed[1]))
         self.players['WHP'].forecast.assert_called_once()
 
-    def test_market_data_contains_draftkings_and_summary_routes_for_all_sports(self):
+    def test_market_data_contains_sportsbook_and_summary_routes_for_all_sports(self):
         nav=next(c for c in components(self.app.layout) if getattr(c,'id',None)=='market-data-navigation')
         links={getattr(c,'id',None):getattr(c,'children',None) for c in components(nav)}
-        self.assertEqual([links[k] for k in ['market-page-link','draftkings-page-link','kalshi-page-link','polymarket-page-link','market-summary-page-link']],
-                         ['FanDuel','DraftKings','Kalshi','Polymarket','Market Summary'])
+        self.assertEqual([links[k] for k in ['market-page-link','draftkings-page-link','betmgm-page-link','kalshi-page-link','polymarket-page-link','market-summary-page-link']],
+                         ['FanDuel','DraftKings','BetMGM','Kalshi','Polymarket','Market Summary'])
         for sport in ['NBA','NFL','NCAAF']:
             href=f'#{sport.lower()}-market-summary'
             self.assertEqual(route(href),sport)
             self.assertEqual(self.cb['restore_game_route'](f'#{sport.lower()}-draftkings-market'),(sport,'market-summary'))
+            self.assertEqual(self.cb['restore_game_route'](f'#{sport.lower()}-betmgm-market'),(sport,'market-summary'))
             self.assertEqual(self.cb['restore_game_route'](href),(sport,'market-summary'))
             self.assertEqual(self.cb['navigate']('market-summary',sport)[0],{'display':'none'})
             visible=self.cb['summary_visibility']('market-summary',sport)
@@ -592,22 +598,25 @@ class SummaryCallbackChecks(TestCase):
         quoted,status=self.quotes()
         self.fd.pull.assert_not_called();self.fd.latest.assert_called_once_with(['123'])
         self.dk.pull.assert_not_called();self.dk.latest.assert_called_once_with(['123'])
+        self.mgm.pull.assert_not_called();self.mgm.latest.assert_called_once_with(['123'])
         self.kalshi.all_quotes.assert_called_once_with(exchange(),refresh=False,save=False)
         self.poly.all_quotes.assert_called_once_with(exchange('Polymarket'),refresh=False,save=False)
         self.assertEqual(sum(len(p['snapshot']['rows']) for p in quoted['providers'].values()),6)
         self.quotes(True,quoted)
         self.fd.pull.assert_called_once();self.assertIn('summary:NFL:123:',self.fd.pull.call_args.args[1])
         self.dk.pull.assert_called_once()
+        self.mgm.pull.assert_called_once()
         self.assertEqual(self.kalshi.all_quotes.call_args.kwargs,dict(refresh=True,save=True))
         self.assertEqual(self.poly.all_quotes.call_args.kwargs,dict(refresh=True,save=True))
 
     def test_individual_pull_controls_show_costs_for_all_supported_sports(self):
         ids={getattr(c,'id',None):c for c in components(self.app.layout) if isinstance(getattr(c,'id',None),str)}
-        for provider in ('FanDuel','Kalshi','Polymarket','DraftKings'):
+        for provider in ('FanDuel','Kalshi','Polymarket','DraftKings','BetMGM'):
             self.assertEqual(ids['summary-pull-'+provider.lower()].children,'Pull '+provider)
             self.assertTrue(ids['summary-source-'+provider.lower()].disabled)
         for sport,cost in [('NBA',13),('NFL',17),('NCAAF',17)]:
             self.assertEqual(pull_estimate(sport,'FanDuel'),f'Estimated up to {cost} API credits')
+            self.assertEqual(pull_estimate(sport,'BetMGM'),pull_estimate(sport,'DraftKings'))
             for provider in ('Kalshi','Polymarket'):self.assertIn('0 Odds API credits',pull_estimate(sport,provider))
 
     def test_source_controls_enable_only_current_matched_sources_in_the_browser(self):
@@ -621,43 +630,63 @@ class SummaryCallbackChecks(TestCase):
                 'Kalshi':dict(game=dict(id='KX'),snapshot=dict(rows=[{}])),
                 'Polymarket':dict(game=None,snapshot=None)})
             refs.append(dict(output='summary-source-fanduel.disabled',args=['market-summary',sport,'123',catalog,data],
-                expected=[False,False,True,False,'Unavailable · ready to retry','1 market loaded',
-                          'No matching event · refresh upcoming games','No quotes loaded',pull_estimate(sport,'FanDuel'),
-                          pull_estimate(sport,'DraftKings')]))
+                expected=[False,False,True,False,False,'Unavailable · ready to retry','1 market loaded',
+                          'No matching event · refresh upcoming games','No quotes loaded','No quotes loaded',
+                          *[pull_estimate(sport, book) for book in ('FanDuel','DraftKings','BetMGM')]]))
             refs.append(dict(output='summary-source-fanduel.disabled',args=['market-summary',sport,'other-game',catalog,data],
-                expected=[True]*4+['Select a game']*4+[pull_estimate(sport,'FanDuel'),pull_estimate(sport,'DraftKings')]))
+                expected=[True]*5+['Select a game']*5+[pull_estimate(sport, book) for book in ('FanDuel','DraftKings','BetMGM')]))
+            location = f'#{sport.lower()}-betmgm-market'
+            refs.append(dict(output='betmgm-page-link.href', args=[sport], expected=location))
+            refs.append(dict(output='summary-source-fanduel.disabled',
+                args=['market-summary', sport, '123', {**catalog, 'mode': 'betmgm'}, data, location],
+                expected=[False,True,True,False,False]+['Checking source availability…']*5+
+                         [pull_estimate(sport, book) for book in ('FanDuel','DraftKings','BetMGM')]))
+            for archive, expected in [('draftkings|123|'+STAMP, 'latest'),
+                                      ('betmgm|123|'+STAMP, {'_dash_no_update':'_dash_no_update'})]:
+                refs.append(dict(output='summary-sportsbook-view.value', args=['123', location, archive],
+                                 context={'triggered_id':'market-url'}, expected=expected))
         self.assertEqual(run_client(self.app,references=refs,steps=[])['checks'],len(refs))
 
-    def test_draftkings_route_loads_only_its_saved_archive_and_its_pull_stays_isolated(self):
-        location='#nfl-draftkings-market'
-        with patch('app.sections.market_summary.market_summary_callbacks.ctx',SimpleNamespace(triggered_id='nav-market-summary')):
-            catalog,_=self.cb['summary_catalog']('market-summary','NFL',7,0,None,None,location)
-        self.assertEqual(catalog['mode'],'draftkings')
-        self.kalshi.games.assert_not_called();self.poly.games.assert_not_called()
-        snapshot=self.dk.pull.return_value
-        self.dk.history.return_value=[snapshot]
-        archived='123|'+snapshot['pulled_at']
-        with patch('app.sections.market_summary.market_summary_callbacks.ctx',SimpleNamespace(triggered_id='summary-draftkings-view')):
-            record,_=self.cb['summary_quotes']('123',catalog,0,'market-summary','NFL',None,
-                                              None,0,0,0,0,location,archived)
-        self.assertEqual(set(record['providers']),{'DraftKings'})
-        self.assertEqual(record['providers']['DraftKings']['snapshot'],snapshot)
-        self.dk.pull.assert_not_called()
-        options=self.cb['draftkings_snapshot_options'](record)
-        self.assertIn(archived,[option['value'] for option in options])
-        rows=entries(record)
-        self.assertEqual({row['category'] for row in rows},{'Game Lines','Player Props'})
-        shown=sections(record,rows,'Game Lines')
-        table=native_dom(shown).find('table')[0]
-        self.assertIn('summary-table--single-source',table.attrs['class'])
-        self.assertIn('DraftKings',str(table))
-        self.assertNotIn('FanDuel',str(table))
-        with patch('app.sections.market_summary.market_summary_callbacks.ctx',SimpleNamespace(triggered_id='summary-pull-draftkings')):
-            refreshed,_=self.cb['summary_quotes']('123',catalog,0,'market-summary','NFL',record,
-                                                 None,0,0,0,1,location,archived)
-        self.assertEqual(set(refreshed['providers']),{'DraftKings'})
-        self.dk.pull.assert_called_once()
+    def test_sportsbook_routes_load_separate_archives_and_pull_only_the_selected_book(self):
+        previous = None
+        for provider, service, other in [('DraftKings', self.dk, self.mgm), ('BetMGM', self.mgm, self.dk)]:
+            with self.subTest(provider=provider):
+                service.reset_mock()
+                other.reset_mock()
+                mode = provider.lower()
+                location = f'#nfl-{mode}-market'
+                with patch('app.sections.market_summary.market_summary_callbacks.ctx',
+                           SimpleNamespace(triggered_id='summary-catalog')):
+                    catalog, _ = self.cb['summary_catalog']('market-summary', 'NFL', 7, 0, None, None, location)
+                self.assertEqual(catalog['mode'], mode)
+                snapshot = service.pull.return_value
+                service.history.return_value = [snapshot]
+                archived = f"{mode}|123|{snapshot['pulled_at']}"
+                with patch('app.sections.market_summary.market_summary_callbacks.ctx',
+                           SimpleNamespace(triggered_id='summary-sportsbook-view')):
+                    record, _ = self.cb['summary_quotes']('123', catalog, 0, 'market-summary', 'NFL', previous,
+                                                          None, 0, 0, 0, 0, 0, location, archived)
+                previous = record
+                self.assertEqual({provider}, set(record['providers']))
+                self.assertEqual(record['providers'][provider]['snapshot'], snapshot)
+                service.pull.assert_not_called()
+                options = self.cb['sportsbook_snapshot_options'](record)
+                self.assertIn(archived, [option['value'] for option in options])
+                rows = entries(record)
+                self.assertEqual({row['category'] for row in rows}, {'Game Lines', 'Player Props'})
+                table = native_dom(sections(record, rows, 'Game Lines')).find('table')[0]
+                self.assertIn('summary-table--single-source', table.attrs['class'])
+                self.assertIn(provider, str(table))
+                self.assertNotIn('FanDuel', str(table))
+                with patch('app.sections.market_summary.market_summary_callbacks.ctx',
+                           SimpleNamespace(triggered_id=f'summary-pull-{mode}')):
+                    refreshed, _ = self.cb['summary_quotes']('123', catalog, 0, 'market-summary', 'NFL', record,
+                        None, 0, 0, 0, int(mode=='draftkings'), int(mode=='betmgm'), location, archived)
+                self.assertEqual({provider}, set(refreshed['providers']))
+                service.pull.assert_called_once()
+                self.assertEqual(other.mock_calls, [])
         self.fd.pull.assert_not_called();self.fd.latest.assert_not_called()
+        self.kalshi.games.assert_not_called();self.poly.games.assert_not_called()
         self.kalshi.all_quotes.assert_not_called();self.poly.all_quotes.assert_not_called()
 
     def test_missing_fanduel_can_be_pulled_without_refreshing_other_sources(self):

@@ -122,8 +122,9 @@
     const primary = {market: 'market-page-link', kalshi: 'kalshi-page-link',
       polymarket: 'polymarket-page-link', 'market-summary': 'market-summary-page-link',
       'filtered-results': 'filtered-results-page-link', 'in-game': 'in-game-page-link'};
-    const primaryIds = new Set([...Object.values(primary),'draftkings-page-link']);
-    const activePage = api.route?.(hash)?.provider==='draftkings'?'draftkings-page-link':primary[destination.page];
+    const primaryIds = new Set([...Object.values(primary),'draftkings-page-link','betmgm-page-link']);
+    const mode=api.summary_mode(hash);
+    const activePage = mode==='summary'?primary[destination.page]:`${mode}-page-link`;
     let activeRoute = hash;
     if (destination.page === 'historical') {
       const route = hash.split('?')[0];

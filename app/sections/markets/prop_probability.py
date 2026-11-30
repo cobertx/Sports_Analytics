@@ -19,6 +19,7 @@ from app.sections.markets.quick_visibility import slot
 SOURCE_STYLES = {
     'FanDuel': ('#75baff', 'diamond', 'solid'),
     'DraftKings': ('#ffac74', 'triangle-down', 'dashdot'),
+    'BetMGM': ('#f1d582', 'hexagon', 'longdash'),
     'Kalshi': ('#8debab', 'square', 'dash'),
     'Polymarket': ('#b7b6ff', 'triangle-up', 'dot'),
 }

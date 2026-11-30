@@ -254,7 +254,7 @@ function checkQuickFiltering() {
   check(!feedback.kalshi.starting,'Changing games clears unacknowledged progress');
 
   const [results,chart] = slots.summary;
-  const summary = '#nfl-market-summary', draftkings = '#nfl-draftkings-market';
+  const summary = '#nfl-market-summary', draftkings = '#nfl-draftkings-market', betmgm = '#nfl-betmgm-market';
   move(summary);
   const old = publish(results,summary,'old');
   const oldChart = publish(chart,summary,'old');
@@ -266,7 +266,11 @@ function checkQuickFiltering() {
   check(next.visible,'The newly selected game can publish results');
   move(draftkings);
   check(!next.visible,'Changing the provider view invalidates the previous scan for the same game ID');
-  check(publish(results,draftkings,'new').visible,'DraftKings can publish its own results');
+  const draft = publish(results,draftkings,'new');
+  check(draft.visible,'DraftKings can publish its own results');
+  move(betmgm);
+  check(!draft.visible,'DraftKings results stay hidden on BetMGM');
+  check(publish(results,betmgm,'new').visible,'BetMGM can publish its own results');
 }
 
 checkQuickFiltering();
