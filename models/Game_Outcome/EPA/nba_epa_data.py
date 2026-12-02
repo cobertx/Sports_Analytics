@@ -27,6 +27,8 @@ SOURCES = {
     "play_by_play": ("nba_stats_pbp", "nba_play_by_play",
                      {"game_id", "period", "order_index", "possession_number", "seconds_remaining",
                       "action_type", "score_home", "score_away"}),
+    "schedule": ("nba_stats_schedules", "nba_schedule",
+                 {"game_id", "game_date", "home_team_abbreviation", "away_team_abbreviation"}),
 }
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -203,7 +205,8 @@ def prepare_inputs(seasons, directory=None, *, download=False, refresh=False, se
     report = {"created_at": datetime.now(timezone.utc).isoformat(), "nba_epa_ready": False, "seasons": {}}
     for season in sorted(set(seasons)):
         Query("NBA", season)  # Validate project season convention and range.
-        paths = {kind: prepare_archive(directory, kind, season, download=download, refresh=refresh) for kind in SOURCES}
+        paths = {kind: prepare_archive(directory, kind, season, download=download, refresh=refresh)
+                 for kind in ("possessions", "play_by_play")}
         cached = [service.cached(service.key(Query("NBA", season, "team", phase))) for phase in ("regular", "postseason")]
         frames = [dataset.frame for dataset in cached if dataset is not None]
         box_scores = pd.concat(frames, ignore_index=True) if frames else None

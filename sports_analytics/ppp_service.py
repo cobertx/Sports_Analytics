@@ -51,7 +51,8 @@ class PPPMarketService:
         # cutoff must not conceal newly downloaded or corrected earlier results.
         season = cutoff.year - (cutoff.month < self.season_start_month)
         with self._prepare_lock:
-            frame, notices = self.data.prepare([season - 1, season])
+            prepare = getattr(self.data, 'prepare_for_forecast', self.data.prepare)
+            frame, notices = prepare([season - 1, season])
         identity = {"version": self.model_version, "home": home, "away": away, "as_of": cutoff.isoformat(),
                     "input_sha256": input_digest(frame),
                     "season_weighting": hashlib.sha256(Path(season_weights.__file__).read_bytes()).hexdigest(),
@@ -85,7 +86,6 @@ class PPPMarketService:
                     return forecast
             except (OSError, ValueError, TypeError, KeyError):
                 pass
-        season = cutoff.year - (cutoff.month < self.season_start_month)
         try:
             # Preparation may refresh shared source files. Only that step
             # is serialized; independent game fits and cache hits can run.
@@ -96,10 +96,12 @@ class PPPMarketService:
         forecast.diagnostics["source_notices"] = notices
         forecast.diagnostics["snapshot_after_kickoff"] = pulled > kickoff
         forecast.diagnostics["prepared_at"] = datetime.now(timezone.utc).isoformat()
+        games = getattr(frame, 'games', frame)
+        years = {str(year) for year in games['season'].dropna().astype(int)} if 'season' in games else set()
         forecast.diagnostics["input_files"] = [
             {"file": source.name, "sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
             for source in sorted({source for pattern in self.input_patterns for source in self.data.directory.glob(pattern)})
-            if str(season) in source.stem or str(season - 1) in source.stem]
+            if years.intersection(source.name.split('.')[0].split('_'))]
         if not save_json(path,{"identity":identity,"forecast":asdict(forecast)},self.data.directory):
             forecast.diagnostics["source_notices"].append("This estimate could not be archived; check modeling-folder access.")
         return forecast

@@ -4,7 +4,7 @@ import pandas as pd
 from models.replay import replay_repository
 from sports_analytics.data import DataSourceError, Query
 from models.Player_Stats.Weighted_Historical_Performance.historical_data import (
-    PlayerHistoryRepository, model_frame, seasons_for, identity_name, atomic_json,
+    PlayerHistoryRepository, model_frame, saved_queries, seasons_for, identity_name, atomic_json,
 )
 from models.Player_Stats.Weighted_Historical_Performance.prediction_service import WHPMarketService, PlayerHistoryIndex
 from .errors import UsageOpportunityError
@@ -50,17 +50,16 @@ class UsageHistoryRepository:
         if sport == 'NCAAF':
             from sports_analytics.ncaaf_model_data import NcaafModelData,seasons_for_start
             data=NcaafModelData(directory=self.players.college_directory)
-            return self.players.load(sport,start,teams),data.player_team_frames(seasons_for_start(start))
+            through=seasons_for_start(start)[-1]
+            return self.players.load(sport,start,teams),data.player_team_frames(data.saved_seasons('player_team_games',through))
         if sport not in {'NBA', 'NFL'}:
             raise DataSourceError('Usage & Opportunity is currently available for NBA and NFL only.')
         players = self.players.load(sport, start, teams)
         frames = []
-        for year in seasons_for(sport, start):
-            for phase in ('regular', 'postseason'):
-                query = Query(sport, year, 'team', phase)
-                saved = self.data.cached(self.data.key(query))
-                if saved is not None:
-                    frames.append(saved.frame)
+        for query in saved_queries(self.data, sport, 'team', seasons_for(sport, start)):
+            saved = self.data.cached(self.data.key(query))
+            if saved is not None:
+                frames.append(saved.frame)
         if not frames:
             raise DataSourceError('Usage & Opportunity needs saved team history as well as player history. Run its --prepare CLI.')
         team_data = pd.concat(frames, ignore_index=True)

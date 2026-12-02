@@ -36,6 +36,19 @@ def seasons_for_start(start):
     return list(range(max(2001,season-2),season+1))
 
 
+def save_results(path, frame, keys):
+    from .history_freshness import retain_first_availability
+
+    now=pd.Timestamp.now(tz='UTC')
+    event=pd.to_datetime(frame.event_date,utc=True,format='mixed')
+    available=pd.to_datetime(frame.available_at,utc=True,format='mixed')
+    frame['available_at']=available.where(event.gt(now),available.clip(upper=now))
+    if path.is_file():
+        previous=pd.read_csv(path,dtype={key:str for key in keys})
+        frame=retain_first_availability(frame,previous,keys)
+    atomic_text(path,frame.to_csv(index=False))
+
+
 def aggregate_games(games,advanced,boxes=()):
     """A queried school's defense supplies the actual other side of each pair."""
     complete={str(g['id']):g for g in games if g.get('completed') is True}
@@ -154,6 +167,11 @@ class NcaafModelData:
     def team_path(self,year,school):return self.directory/f'team_games_{year}_{school_token(school)}.csv'
     def player_path(self,year,school):return self.directory/f'player_games_{year}_{school_token(school)}.csv'
 
+    def saved_seasons(self, prefix, through):
+        years = (path.stem.removeprefix(prefix+'_').split('_',1)[0]
+                 for path in self.directory.glob(prefix+'_*.csv'))
+        return sorted({int(year) for year in years if year.isdigit() and int(year)<=through})
+
     def prepare_player_inputs(self,teams,start,refresh=False):
         """Official team denominators for props; never infer targets or sacks.
 
@@ -175,11 +193,11 @@ class NcaafModelData:
                     frame=college_player_team_rows(games,boxes)
                     if year>=active_season('NCAAF') and not expected<=set(frame.get('game_id',pd.Series(dtype=str)).astype(str)):
                         raise DataSourceError(f'{school}: team opportunity statistics for completed games are not yet published.')
-                    if not frame.empty:atomic_text(path,frame.to_csv(index=False))
+                    if not frame.empty:save_results(path,frame,['game_id','team'])
 
     def player_team_frames(self,seasons=None):
         paths=[p for p in self.directory.glob('player_team_games_*.csv')
-               if not seasons or any(p.name.startswith(f'player_team_games_{year}_') for year in seasons)]
+               if seasons is None or any(p.name.startswith(f'player_team_games_{year}_') for year in seasons)]
         if not paths:raise DataSourceError('No saved college player/team denominators. Prepare the selected schools first.')
         rows=pd.concat([pd.read_csv(p,dtype={'game_id':str,'entity_id':str})
                         for p in sorted(paths,key=lambda p:p.stat().st_mtime_ns)],ignore_index=True)
@@ -215,11 +233,12 @@ class NcaafModelData:
                         if year>=active_season('NCAAF') and not expected<=set(frame.get('game_id',pd.Series(dtype=str)).astype(str)):
                             raise DataSourceError(f'{school}: team statistics for completed games are not yet published; automatic updates will retry.')
                         if not frame.empty:
-                            atomic_text(destination,frame.to_csv(index=False));total+=len(frame)
+                            save_results(destination,frame,['game_id','team'])
+                            total+=len(frame)
                             atomic_text(destination.with_suffix('.manifest.json'),json.dumps(dict(version=VERSION,school=school,
                                 season=year,fetched_at=datetime.now(timezone.utc).isoformat(),
                                 games=int(frame.game_id.nunique()),source='CollegeFootballData scoped games / advanced / boxes',
-                                availability='Game start + 8 hours proxy; not an archived publication timestamp'),indent=2))
+                                availability='Earliest observed retrieval or game start + 8 hours proxy'),indent=2))
                     if players and (not player_fresh or refresh):
                         from models.Player_Stats.Weighted_Historical_Performance.historical_data import cfbd_player_rows,model_frame
                         boxes=self._raw('players_'+token+'.json','/games/players',params,refresh)
@@ -229,7 +248,7 @@ class NcaafModelData:
                         if not frame.empty:
                             frame['season']=year
                             frame=model_frame(frame)
-                            atomic_text(player_path,frame.to_csv(index=False))
+                            save_results(player_path,frame,['game_id','entity_id'])
                 except DataSourceError as exc:
                     if year>=active_season('NCAAF'):raise
                     notices.append(f'{school} {year}: {exc}')
@@ -244,7 +263,7 @@ class NcaafModelData:
     def team_frames(self,seasons=None,schools=None):
         paths=[]
         for path in self.directory.glob('team_games_*.csv'):
-            if seasons and not any(path.name.startswith(f'team_games_{year}_') for year in seasons):continue
+            if seasons is not None and not any(path.name.startswith(f'team_games_{year}_') for year in seasons):continue
             if schools and not any(path==self.team_path(int(path.name.split('_')[2]),s) for s in schools):continue
             paths.append(path)
         if not paths:return pd.DataFrame()
@@ -257,7 +276,7 @@ class NcaafModelData:
         for team in teams:
             try:notices.append(self.prepare_team(team,start,refresh=refresh))
             except DataSourceError:raise
-        frame=self.team_frames(seasons_for_start(start))
+        frame=self.team_frames(self.saved_seasons('team_games',seasons_for_start(start)[-1]))
         if frame.empty:raise DataSourceError('Load a college school in Historical Data to prepare game/player histories. '+' '.join(notices))
         return frame,notices
 

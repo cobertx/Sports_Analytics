@@ -74,7 +74,7 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
       return 'panel chart-panel career-panel'+(ready?'':' career-view-pending');
     },
     user_history_control: function(){historyManual=true;},
-    history_state: function(figure,career,dataset,entity,metric,windowSize,team,hash,sport,kind,season,phase,week,sourceTeam,pending,previous) {
+    history_state: function(figure,career,dataset,entity,metric,windowSize,team,hash,sport,kind,season,phase,week,sourceTeam,pending,previous,historyRange) {
       if(window.location?.hash&&hash!==window.location.hash)return window.dash_clientside.no_update;
       if(hash&&!/^#historical/.test(hash))return window.dash_clientside.no_update;
       if(historyRoute!==hash){historyRoute=hash;historyHydrated=false;historyManual=false;historySelection=null;}
@@ -89,7 +89,7 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
       const linked=new URLSearchParams((hash||'').split('?')[1]||'').has('name');
       const compatible=!!dataset&&d.sport===sport&&d.kind===kind&&Number(d.season)===Number(season)&&d.phase===phase&&
         (sport==='NBA'||(d.week??null)===(week??null))&&(sport!=='NCAAF'||kind!=='team'||source===(sourceTeam||'').trim());
-      const matched=compatible&&sameHistoryScope(rendered,requested);
+      const matched=compatible&&sameHistoryScope(rendered,requested)&&(!historyRange||figure?.layout?.meta?.history_range===historyRange);
       if(matched&&(!linked||figure?.layout?.meta?.link_ready))historyHydrated=true;
       const empty=!dataset&&!pending&&(rendered?.route===(hash||'')||old?.route===(hash||''));
       const ready=empty||matched&&(!linked||historyHydrated);

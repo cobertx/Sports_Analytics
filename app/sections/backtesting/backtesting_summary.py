@@ -33,7 +33,7 @@ def layout():
             html.P('Newest first. Use the column filters to find a method, team, player or statistic, then click Open results.',className='backtest-status'),
             dcc.Loading(dash_table.DataTable(id='backtest-summary-table',data=[],
                 columns=[dict(id=key,name=label,**({'presentation':'markdown'} if key=='open' else
-                    {'type':'numeric'} if key in {'evaluated','limit'} else {})) for key,label in columns],
+                    {'type':'numeric'} if key=='evaluated' else {})) for key,label in columns],
                 markdown_options={'link_target':'_self'},cell_selectable=False,page_size=15,sort_action='native',filter_action='native',
                 style_table={'overflowX':'auto'},
                 style_cell=table_cell(minWidth='115px', maxWidth='300px', whiteSpace='normal', height='auto'),
@@ -64,7 +64,8 @@ def catalog(service,sport):
                 created=eastern_datetime(report['created_at']).strftime('%Y-%m-%d %H:%M:%S'),
                 group=GROUPS[model.group],method=model_name(model,sport),entity=report['entity_label'],
                 market=(report.get('market') or 'Margin / total').removeprefix('player_').replace('_',' ').title(),
-                evaluated=report['evaluated'],limit=report['limit'],lookback=report.get('lookback') or 'Model default',
+                evaluated=report['evaluated'],limit='All' if report['limit']=='all' else report['limit'],
+                lookback=report.get('lookback') or 'Model default',
                 period=(report.get('start') or 'Any start')+' → '+(report.get('end') or 'Any end'),
                 phase='Regular + playoffs' if report.get('include_playoffs') else 'Regular season',
                 workspace='Research' if report.get('workspace')=='research' else 'Backtesting',run=report['run_id'][:12]))

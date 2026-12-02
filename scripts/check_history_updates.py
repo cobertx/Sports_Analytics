@@ -16,7 +16,7 @@ import pandas as pd
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from sports_analytics.data import DataSourceError, Query
-from sports_analytics.history_freshness import active_season, source_fresh, update_lease
+from sports_analytics.history_freshness import active_season, current_analysis_snapshot, source_fresh, update_lease
 from sports_analytics.history_updates import HistoryUpdater
 from sports_analytics.service import DataService
 from sports_analytics.ppp_service import PPPMarketService
@@ -32,6 +32,44 @@ class AutomaticHistoryChecks(TestCase):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.root=Path(self.tmp.name)
         self.data=DataService(self.root/'results.sqlite3')
+
+    def test_upcoming_quick_analysis_uses_available_results_after_the_quote(self):
+        quote=(NOW-timedelta(days=2)).isoformat()
+        snapshot=dict(pulled_at=quote,commence_time=(NOW+timedelta(hours=5)).isoformat())
+        analysis=current_analysis_snapshot(snapshot,NOW)
+        self.assertEqual(analysis['pulled_at'],NOW.isoformat())
+        self.assertEqual(snapshot['pulled_at'],quote)
+        self.assertIs(current_analysis_snapshot(snapshot,NOW+timedelta(hours=5)),snapshot)
+
+    def test_player_and_team_forecast_sources_load_all_saved_league_seasons(self):
+        from models.Player_Stats.Weighted_Historical_Performance.historical_data import PlayerHistoryRepository
+        from models.Player_Stats.Usage_Opportunity.historical_data import UsageHistoryRepository
+
+        def fetch(query):
+            return pd.DataFrame([dict(entity_id='p1', entity_name='Player',team='BOS',
+                game_id=f'{query.season}-game',season=query.season,event_date=f'{query.season}-11-01T00:00:00Z')])
+        with patch('sports_analytics.service.fetch',side_effect=fetch):
+            for year in (2020,2026):
+                self.data.load(Query('NBA',year,'player'))
+                self.data.load(Query('NBA',year,'team'))
+        players=PlayerHistoryRepository(root=self.root,data=self.data)
+        with patch('sports_analytics.service.fetch',side_effect=AssertionError('Forecast reads saved seasons')):
+            records,clubs=UsageHistoryRepository(player_repository=players).load('NBA',NOW.isoformat(),())
+        self.assertEqual(records.season.tolist(),[2020,2026])
+        self.assertEqual(clubs.season.tolist(),[2020,2026])
+
+    def test_nba_epa_uses_dated_matchup_to_map_espn_game_ids(self):
+        from models.Game_Outcome.EPA.nba_epa_training import event_game_ids
+
+        boxes=pd.DataFrame(dict(game_id=['espn:101','espn:102','espn:103'],
+            event_date=['2026-12-01T03:00:00Z','2026-11-08T02:00:00Z','2026-11-01T02:00:00Z'],
+            matchup=['NOP @ SAC']*3))
+        schedule=pd.DataFrame(dict(game_id=['22600001','22600002','22600003'],
+            game_date=['2026-11-30','2026-11-07','2026-11-07'],
+            away_team_abbreviation=['NOP']*3,home_team_abbreviation=['SAC']*3))
+        ids=event_game_ids(boxes,schedule)
+        self.assertEqual(ids['espn:101'],'0022600001')
+        self.assertTrue(ids.loc[['espn:102','espn:103']].isna().all())
 
     def test_shared_five_minute_policy_and_season_rollovers(self):
         for sport in ('NBA','NFL','NCAAF'):

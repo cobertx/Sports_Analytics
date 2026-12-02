@@ -29,6 +29,8 @@ def forecast_revision(service,sport):
             root=Path(value)
             files.update(root.glob('*.csv'));files.update(root.glob('*.manifest.json'))
             files.update(root.glob('state_statistics_*.npz'))
+            if sport=='NBA' and key=='directory':
+                files.update((root/'raw').glob('nba_*.csv.gz'))
             files.add(root/'imports'/f'{sport.lower()}.csv')
             files.update((root/'ncaaf').glob('*.json'))
             if sport=='NCAAF' and key!='root':

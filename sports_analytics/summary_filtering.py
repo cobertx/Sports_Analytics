@@ -4,6 +4,7 @@ from threading import Lock
 
 from models.Game_Outcome.PPP.PPP import fair_american_odds
 from .filter_jobs import forecast_progress
+from .history_freshness import current_analysis_snapshot
 from .market_summary import calculate,prepare_forecast
 from app.sections.markets.market_view import criteria_match
 from app.sections.markets.mispricing import run_forecasts
@@ -16,6 +17,7 @@ def selection_key(row):return row['provider'],row['index'],row['side'] or ''
 def calculate_filter(bundle,methods,player_methods,criteria,game_forecast,player_forecast,report=None,*,evaluate_method=None):
     values={};errors=[]
     rows,source=prepare_forecast(bundle)
+    source=current_analysis_snapshot(source)
     # The joint forecasts still receive the full source. Only row pricing and
     # copying are restricted to the market family each method evaluates.
     by_kind={'game':[],'player':[]}

@@ -123,6 +123,10 @@ class BacktestJournal:
             row=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
             return self.job(row) if row else None
 
+    def set_as_of(self, job_id, as_of):
+        with self.connect() as db:
+            db.execute('UPDATE jobs SET as_of=? WHERE id=?', (as_of,job_id))
+
     def set_state(self, job_id, expected, state, message):
         with self.connect() as db:
             return bool(db.execute('UPDATE jobs SET state=?,message=? WHERE id=? AND state=?',

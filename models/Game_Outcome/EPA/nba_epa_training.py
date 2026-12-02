@@ -12,7 +12,7 @@ import pandas as pd
 from models.Game_Outcome.EPA.NBA_EPA import FEATURES, state_features
 from models.Game_Outcome.EPA.nba_epa_data import ROOT, archive_source, prepare_archive
 from sports_analytics.data import DataSourceError, Query
-from sports_analytics.history_freshness import nba_model_phases, using_saved_nba_history
+from sports_analytics.history_freshness import active_season, nba_model_phases, using_saved_nba_history
 from sports_analytics.nfl_model_data import atomic_text
 from sports_analytics.service import DataService
 
@@ -26,6 +26,25 @@ class NBAEPADataset:
     state_xx: np.ndarray
     state_xy: np.ndarray
     quality: dict
+
+
+def event_game_ids(box, schedule):
+    """Map ESPN finals to official event IDs using an unambiguous dated matchup."""
+    from sports_analytics.nba_espn import ALIASES
+
+    matchups = schedule.assign(key=list(zip(
+        pd.to_datetime(schedule.game_date.astype(str).str[:10], errors='coerce').dt.date,
+        schedule.away_team_abbreviation.replace(ALIASES), schedule.home_team_abbreviation.replace(ALIASES))),
+        event_id=schedule.game_id.astype(str).str.zfill(10))
+    matchups = matchups.drop_duplicates(['key', 'event_id']).drop_duplicates('key', keep=False)
+    ids = matchups.set_index('key').event_id.to_dict()
+    games = box.drop_duplicates('game_id').copy()
+    dates = pd.to_datetime(games.event_date, utc=True, format='mixed').dt.tz_convert('America/New_York').dt.date
+    keys = [(date, *str(matchup).split(' @ ')) for date, matchup in zip(dates, games.matchup)]
+    game_ids = games.game_id.astype(str)
+    espn = game_ids.str.startswith('espn:')
+    mapped = game_ids.str.zfill(10).where(~espn, pd.Series([ids.get(key) for key in keys], index=games.index))
+    return mapped.where(~mapped.duplicated(keep=False)).set_axis(games.game_id)
 
 
 def reconcile_game(possessions, events, box):
@@ -169,7 +188,7 @@ class NBAEPAData:
         for phase in nba_model_phases(season):
             query = Query("NBA", season, "team", phase)
             cached = self.service.cached(self.service.key(query))
-            if cached is not None and not self.service.fresh(query,cached):
+            if cached is not None and season>=active_season('NBA') and not self.service.fresh(query,cached):
                 cached = self.service.load(query)
                 if cached.status=='stale cache':raise DataSourceError(cached.notice)
             if cached is None:
@@ -181,6 +200,9 @@ class NBAEPAData:
             source_ids.append([cached.key, cached.fetched_at])
         if not boxes:
             raise DataSourceError("NBA EPA requires independent team box scores for reconciliation.")
+        box = pd.concat(boxes, ignore_index=True)
+        if box.game_id.astype(str).str.startswith('espn:').any():
+            paths['schedule'] = prepare_archive(self.directory, 'schedule', season, download=not using_saved_nba_history())
         signature = {"version": VERSION, "features": list(FEATURES), "sources": source_ids,
                      "raw": {k: [p.stat().st_size, p.stat().st_mtime_ns] for k, p in paths.items()}}
         key = hashlib.sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()
@@ -197,7 +219,10 @@ class NBAEPAData:
                                            stats["game_ids"].tolist(), stats["xx"], stats["xy"], saved["quality"])
                 self._memory[key] = result
                 return result
-        box = pd.concat(boxes, ignore_index=True)
+        aliases = None
+        if 'schedule' in paths:
+            schedule = pd.read_csv(paths['schedule'], dtype={'game_id': str})
+            aliases = event_game_ids(box, schedule)
         p = pd.read_csv(paths["possessions"], dtype={"game_id": str})
         cols = ["game_id", "order_index", "period", "seconds_remaining", "team_id", "action_type", "sub_type",
                 "description", "score_home", "score_away"]
@@ -211,9 +236,10 @@ class NBAEPAData:
             if progress and (number==1 or number%25==0 or number==len(grouped)):
                 progress(number,len(grouped),f'Reconciling NBA EPA {season} events: {number:,}/{len(grouped):,} games')
             try:
-                if game_id not in p_groups or game_id not in e_groups:
+                event_id = game_id if aliases is None else aliases.get(game_id)
+                if event_id not in p_groups or event_id not in e_groups:
                     raise ValueError("Missing possession/event coverage")
-                values = reconcile_game(p.iloc[p_groups[game_id]], events.iloc[e_groups[game_id]], paired)
+                values = reconcile_game(p.iloc[p_groups[event_id]], events.iloc[e_groups[event_id]], paired)
             except (ValueError, TypeError, KeyError, IndexError) as exc:
                 quarantine.append({"game_id": game_id, "reason": str(exc)})
                 continue
@@ -251,8 +277,30 @@ class NBAEPAData:
         self._memory[key] = result
         return result
 
+    def prepare_for_forecast(self, seasons):
+        from sports_analytics.history_freshness import prepared_team_seasons
+
+        recent, notices = self.prepare(seasons)
+        datasets = []
+        for season in prepared_team_seasons(self.directory, max(seasons)):
+            if season in seasons:
+                continue
+            stats_path = self.directory/f'state_statistics_{season}.npz'
+            if not stats_path.is_file():
+                notices.append(f'NBA EPA {season}: reconciled state statistics are unavailable.')
+                continue
+            with np.load(stats_path, allow_pickle=False) as stats:
+                games = pd.read_csv(self.directory/f'team_games_{season}.csv', dtype={'game_id': str})
+                datasets.append(NBAEPADataset(games, stats['game_ids'].tolist(), stats['xx'], stats['xy'], {}))
+        datasets.append(recent)
+        games = pd.concat([dataset.games for dataset in datasets], ignore_index=True)
+        if games.duplicated(['game_id', 'team']).any():
+            raise DataSourceError('NBA EPA datasets overlap in game/team identities.')
+        return NBAEPADataset(games, [game for dataset in datasets for game in dataset.game_ids],
+                             np.concatenate([dataset.state_xx for dataset in datasets]),
+                             np.concatenate([dataset.state_xy for dataset in datasets]), recent.quality), notices
+
     def prepare(self, seasons):
-        from sports_analytics.history_freshness import active_season
         datasets, notices = [], []
         cached_seasons = {season for season in seasons if all((self.directory/"raw"/archive_source(kind, season)[0]).exists()
                                                             for kind in ("possessions", "play_by_play"))}

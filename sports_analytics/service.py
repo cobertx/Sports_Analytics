@@ -78,6 +78,29 @@ class DataService:
             raise DataSourceError("The local cache could not be read. Refresh this dataset to replace it.") from exc
         return Dataset(key, frame, row[0], row[1], "cached", revision=hashlib.sha256(row[2]).hexdigest())
 
+    def saved_league_queries(self, sport, kind, through):
+        """Find saved full-season inputs without fetching seasons or weekly slices."""
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT DISTINCT json_extract(query, '$.season'), json_extract(query, '$.season_type')
+                FROM datasets WHERE json_extract(query, '$.sport') = ?
+                AND json_extract(query, '$.entity_type') = ?
+                AND json_extract(query, '$.season') <= ?
+                AND coalesce(json_extract(query, '$.team'), '') = ''
+                AND json_extract(query, '$.week') IS NULL
+                AND json_extract(query, '$.season_type') IN ('regular', 'postseason')
+                ORDER BY 1, 2
+            """, (sport, kind, through)).fetchall()
+        return [Query(sport, year, kind, phase) for year, phase in rows]
+
+    def saved_college_team_keys(self):
+        with self.connect() as db:
+            rows = db.execute("""SELECT key FROM datasets
+                WHERE json_extract(query, '$.sport') = 'NCAAF'
+                AND json_extract(query, '$.entity_type') = 'team'
+                ORDER BY fetched_at, rowid""").fetchall()
+        return [row[0] for row in rows]
+
     def compatible(self,query,cached):
         return not ((query.entity_type=='player' and 'position' not in cached.frame) or 'matchup' not in cached.frame or
                     (query.sport=='NFL' and query.entity_type=='team' and not {'pf','pa'}<=set(cached.frame)))

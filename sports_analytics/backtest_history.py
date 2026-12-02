@@ -72,6 +72,15 @@ class NBAReplayHistory:
             # EPA still uses reconciled possession states, never a box-score proxy.
             NBAEPAData(directory,service=self.backtesting.data)._season(season,progress=progress)
 
+    def prepare_saved(self,key,include_playoffs,progress=None):
+        from .history_freshness import active_season
+
+        if progress:progress(0,0,'Preparing all saved NBA seasons')
+        through=active_season('NBA',self.backtesting.now())
+        phases=('regular','postseason') if include_playoffs else ('regular',)
+        for data in (self.boxes,self.pace) if key in NBA_PACE_INPUT_METHODS else (self.boxes,):
+            data.prepare_saved(through,phases=phases)
+
     def ensure(self,key,entity,limit,lower,upper,include_playoffs,config,progress=None):
         from .backtesting_service import eligible_pairs,season_phases
         phases=['regular','postseason'] if include_playoffs else ['regular']

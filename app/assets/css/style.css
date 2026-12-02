@@ -229,7 +229,7 @@ p { color: var(--muted); line-height: 1.65; margin: 8px 0; }
 .dataset-summary { color: var(--muted); font-size: 11px; padding: 13px 2px 20px; }
 #historical-page .historical-status > :empty,
 #historical-page .dataset-summary:empty { display: none; }
-.analysis-filters { display: grid; grid-template-columns: 1.6fr 1.2fr 1fr; gap: 16px; }
+.analysis-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
 .identity-filters { grid-template-columns: 1fr 1.6fr; }
 .identity-filters.single-entity { grid-template-columns: minmax(0, 1fr); }
 .kpi-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 0 0 22px; }

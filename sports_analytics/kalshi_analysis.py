@@ -6,6 +6,7 @@ import re
 from models.season_weights import POLICY_VERSION
 
 from .data import DataSourceError
+from .history_freshness import current_analysis_snapshot
 from .kalshi import parse_time
 from app.sections.markets.market_view import criteria_match
 from app.sections.markets.mispricing import ALL_PROBABILITIES, consensus_rankings, run_forecasts
@@ -293,6 +294,7 @@ def quick_calculate(game, snapshot, selected, methods, player_methods, criteria,
     """Fit each selected method once, with the same quotes and historical cutoff."""
     try:
         source,mapped=prepare_targets(game,snapshot)
+        source=current_analysis_snapshot(source)
     except DataSourceError as exc:
         return dict(matches=[],evaluated=0,unavailable=2*len(snapshot['rows']),consensus=True), [str(exc)]
     targets={ticker:target[0] if target else dict(market_key='unsupported',market='Unsupported contracts')

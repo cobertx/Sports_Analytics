@@ -8,7 +8,7 @@ import threading
 import time
 from uuid import uuid4
 
-from .backtesting_service import diagnostics, evaluated_records, evaluation_bounds, parse_lookback
+from .backtesting_service import diagnostics, evaluated_records, evaluation_bounds, parse_evaluation_limit, parse_lookback
 from .backtest_checkpoint import ACTIVE_STATES
 from app.sections.backtesting.backtesting_view import CATALOG, GROUPS
 from models.Player_Stats.Weighted_Historical_Performance.historical_data import atomic_json
@@ -91,8 +91,7 @@ class Comparisons:
                limit=100,tolerance=5,line=None,include_playoffs=False,lookback='Model Default'):
         keys=selected_methods(context['group'],keys,context['sport'])
         if not isinstance(entity,str) or not entity:raise ValueError('Choose an evaluation team or player cohort.')
-        if isinstance(limit,bool) or not isinstance(limit,(int,float)) or not math.isfinite(limit) or int(limit)!=limit or not 1<=limit<=10000:
-            raise ValueError('Choose 1–10,000 whole evaluation games.')
+        limit=parse_evaluation_limit(limit)
         if isinstance(tolerance,bool) or not isinstance(tolerance,(int,float)) or not math.isfinite(tolerance) or tolerance<0:
             raise ValueError('Error tolerance must be finite and nonnegative.')
         if line is not None and (isinstance(line,bool) or not isinstance(line,(int,float)) or not math.isfinite(line)):
@@ -101,7 +100,7 @@ class Comparisons:
         evaluation_bounds(start,end,self.backtesting.now())
         for key in keys:parse_lookback(lookback,context['sport'],context['group'],key)
         settings=dict(entity=entity,market=market if context['group']=='player-stats' else None,
-            team_filter=team_filter if context['group']=='player-stats' else None,start=start,end=end,limit=int(limit),
+            team_filter=team_filter if context['group']=='player-stats' else None,start=start,end=end,limit=limit,
             tolerance=tolerance,line=line if context['group']=='player-stats' else None,
             include_playoffs=include_playoffs,lookback=lookback)
         # Write an initial manifest before submitting any jobs. Each method's

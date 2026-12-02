@@ -6,8 +6,8 @@ documentation remain under the collapsible methodology section.
 
 Select a team (or all teams) for a Game Outcome model. Select one player and one
 statistic for Player Stats to keep error units comparable. Optional dates restrict
-evaluation targets by inclusive EDT calendar days, not their earlier training history. The game limit chooses
-the most recent eligible completed saved targets before replay (1–10,000); insufficient
+evaluation targets by inclusive EDT calendar days, not their earlier training history. The dashboard defaults to all eligible
+completed saved targets. A numeric limit chooses the most recent eligible targets (1–10,000). Insufficient
 history can cause some of these targets to be skipped. The cards and detailed
 skip list distinguish attempted and successfully evaluated games. Defaults and
 minimum-sample rules are not relaxed to manufacture results. Larger replays,
@@ -32,14 +32,9 @@ The core `BacktestingService.run` remains offline by default; use
 
 ### Evaluation and estimation controls
 
-Changing sport or team/player scope resets the editable **Backtest Data Games**
-field to these defaults. Single-player evaluations use the single-team defaults.
-
-| Sport | Single team / player | All teams |
-| --- | ---: | ---: |
-| NBA | 82 | 1,000 |
-| NFL | 34 | 250 |
-| NCAAF | 24 | 1,000 |
+Changing sport or team/player scope resets **Backtest Data Games** to **All**.
+**All** reads the eligible saved archive through the most recently available results.
+NBA game outcome runs also prepare any older team-game inputs already in the local box-score cache.
 
 The separate **Evaluation start** and **Evaluation end** calendar/date fields
 accept MM/DD/YYYY. Either can be blank. Both bounds include the selected EDT
@@ -54,7 +49,7 @@ games are saved now. NBA Game Outcome workers load missing older history before
 evaluating the requested count. Other replays require the saved historical inputs.
 Missing training inputs can still cause explicit skips, without inventing forecasts.
 
-**Include playoff / postseason games** defaults to **No**. No uses only verified
+**Include playoff / postseason games** defaults to **Yes** in the dashboard. No uses only verified
 regular-season rows for both evaluation and estimation/calibration. Yes includes
 regular season and postseason (including NBA play-in games when available and
 college bowl games); preseason and unknown phases remain excluded. Older CSVs

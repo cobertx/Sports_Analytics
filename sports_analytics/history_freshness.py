@@ -4,6 +4,7 @@ from pathlib import Path
 from contextlib import contextmanager
 from contextvars import ContextVar
 import os
+import re
 from time import sleep
 
 ACTIVE_REFRESH_SECONDS = 300
@@ -41,6 +42,26 @@ def nba_model_phases(season, now=None):
     if season == active_season('NBA', now) and (now.month < 4 or now.month >= 10):
         return ('regular',)
     return ('regular', 'postseason')
+
+
+def prepared_team_seasons(directory, through):
+    names = (re.fullmatch(r'team_games_(\d{4})(?:_regular|_postseason)?', path.stem)
+             for path in directory.glob('team_games_*.csv'))
+    return sorted({int(name[1]) for name in names if name and int(name[1]) <= through})
+
+
+def current_analysis_snapshot(snapshot, now=None):
+    """Use today's available inputs for an upcoming game with saved quotes."""
+    from .kalshi import parse_time
+
+    if not snapshot:
+        return snapshot
+    now = now or datetime.now(timezone.utc)
+    start = parse_time(snapshot.get('commence_time'))
+    quoted = parse_time(snapshot.get('pulled_at'))
+    if start and quoted and quoted <= now < start:
+        return {**snapshot, 'pulled_at': now.isoformat()}
+    return snapshot
 
 
 def source_fresh(path, sport, season, *, fetched_at=None, now=None):

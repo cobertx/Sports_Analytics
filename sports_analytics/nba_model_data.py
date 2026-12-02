@@ -147,13 +147,56 @@ class NbaModelData:
                     continue
                 if dataset.notice:
                     notices.append(dataset.notice)
-                frames.append(prepared)
+                frames.append(prepared.assign(season=season))
         if not frames:
             raise DataSourceError("No NBA modeling seasons available. " + " ".join(notices))
         frame = pd.concat(frames, ignore_index=True)
         if frame.duplicated(["game_id", "team"]).any():
             raise DataSourceError("NBA sources overlap on team-game identities; cannot fit a duplicated sample.")
         return frame, notices
+
+    def prepare_saved(self, through, *, exclude=(), phases=('regular', 'postseason')):
+        """Read every prepared season and build missing inputs from local box scores."""
+        from .history_freshness import prepared_team_seasons, saved_nba_history
+
+        queries = {(query.season, query.season_type): query
+                   for query in self.service.saved_league_queries('NBA', 'team', through)}
+        years = set(prepared_team_seasons(self.directory, through)) | {year for year, _ in queries}
+        frames = []
+        with saved_nba_history():
+            for year in sorted(years):
+                for phase in phases:
+                    if (year, phase) in exclude:continue
+                    path = self.directory/f'team_games_{year}_{phase}.csv'
+                    query = queries.get((year, phase))
+                    if query is not None:
+                        dataset = self.service.cached(self.service.key(query))
+                        if dataset is not None and not dataset.frame.empty:
+                            manifest = path.with_suffix('.manifest.json')
+                            try:
+                                metadata = json.loads(manifest.read_text(encoding='utf-8'))
+                            except (OSError, ValueError):
+                                metadata = {}
+                            if path.is_file() and metadata.get('source_fetched_at') == dataset.fetched_at:
+                                prepared = pd.read_csv(path, dtype={'game_id':str})
+                                if not self.include_box_counts or FACTOR_INPUTS <= set(prepared):
+                                    frames.append(prepared.assign(season=year,season_type=phase))
+                                    continue
+                            frames.append(self._prepare_dataset(dataset, query).assign(season=year))
+                            continue
+                    if path.is_file():
+                        prepared = pd.read_csv(path, dtype={'game_id':str})
+                        frames.append(prepared.assign(season=year,season_type=phase))
+        return frames
+
+    def prepare_for_forecast(self, seasons):
+        recent, notices = self.prepare(seasons)
+        prepared = set(zip(recent.season, recent.season_type))
+        frames = self.prepare_saved(max(seasons), exclude=prepared)
+        combined = pd.concat([*frames, recent], ignore_index=True)
+        if combined.duplicated(['game_id','team']).any():
+            raise DataSourceError('NBA sources overlap on team-game identities; cannot fit a duplicated sample.')
+        return combined, notices
 
 
 def with_player_minutes(teams, players):

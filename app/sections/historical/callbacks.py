@@ -17,6 +17,8 @@ from sports_analytics.historical_links import history_target,matches_dataset,tar
 from app.sections.markets.prompt_history import prior_history,outcomes as prompt_outcomes,annotate as annotate_prompt
 from sports_analytics.metrics import metric_label, preferred_metric, relevant_metrics, statistic_categories, statistic_category
 from sports_analytics.history_scope import analysis_scope, career_scope
+from sports_analytics.history_freshness import active_season
+from sports_analytics.service import DataService
 from app.shell.navigation import scoped_callback
 from sports_analytics.display_time import format_eastern
 from app.components.charts import style_figure
@@ -139,12 +141,15 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
         return options.map(({value}) => ({label: sport === 'NBA' ? `${value}-${value + 1}` : String(value), value}));
     }''', Output('season','options'), Input('sport','value'), State('season','options'))
 
-    app.clientside_callback('function(figure,...args){return window.dash_clientside.market_transition.history_state(figure,null,...args);}',
+    app.clientside_callback('''function(figure,...args){
+        const previous=args.pop(),range=args.pop();
+        return window.dash_clientside.market_transition.history_state(figure,null,...args,previous,range);
+    }''',
         Output('historical-render-scope','data'),Input('trend','figure'),
         Input('dataset','data'),Input('entity','value'),Input('metric','value'),Input('window','value'),
         Input('player-team','value'),Input('market-url','hash'),Input('sport','value'),Input('entity-type','value'),
         Input('season','value'),Input('season-type','value'),Input('week','value'),Input('college-team','value'),
-        Input('historical-cache-pending','data'),State('historical-render-scope','data'))
+        Input('historical-cache-pending','data'),Input('historical-range','value'),State('historical-render-scope','data'))
 
     @scoped_callback(app,'historical',Output("college-fields", "style"), Output("week-fields", "style"), Input("sport", "value"),Input('entity-type','value'))
     def source_details(sport,kind='team'):
@@ -273,6 +278,33 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
             historical_frames.move_to_end(key)
             while len(historical_frames)>4:historical_frames.popitem(last=False)
             return cached[1]
+
+    def full_analysis_history(dataset, selected, entity):
+        sport,kind=dataset['sport'],dataset['kind']
+        scopes=[]
+        if sport=='NCAAF' and kind=='player':
+            players=backtesting_service.player_inputs(sport)
+            if 'matchup' not in players:players['matchup']=players.team+' vs '+players.opponent
+            scopes.append(market_metrics(players[players.entity_id.astype(str).eq(str(entity))],sport,kind))
+        elif isinstance(service,DataService):
+            keys=(service.saved_college_team_keys() if sport=='NCAAF' else
+                  [service.key(query) for query in service.saved_league_queries(sport,kind,active_season(sport))])
+            for key in keys:
+                if key==dataset['key']:continue
+                saved=service.cached(key)
+                if saved is not None:
+                    mask=saved.frame.entity_id.astype(str).eq(str(entity))
+                    rows=market_metrics(saved.frame,sport,kind).loc[mask] if mask.any() else saved.frame.iloc[:0]
+                    if not rows.empty:scopes.append(rows)
+        scopes.append(selected[selected.entity_id.astype(str).eq(str(entity))])
+        frame=pd.concat(scopes,ignore_index=True)
+        frame=frame.assign(game_id=frame.game_id.astype(str)).drop_duplicates('game_id',keep='last')
+        now=pd.Timestamp.now(tz='UTC')
+        frame=frame[pd.to_datetime(frame.event_date,utc=True,errors='coerce',format='mixed').lt(now)]
+        if 'available_at' in frame:
+            available=pd.to_datetime(frame.available_at,utc=True,errors='coerce',format='mixed')
+            frame=frame[available.isna() | available.le(now)]
+        return frame
 
     def linked_metric(dataset,entity,metrics,location_hash):
         target=historical_target(location_hash)
@@ -430,8 +462,9 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
     @scoped_callback(app,'historical',Output("trend", "figure"), Output("forecast-summary", "children"),
                   Output("game-log", "data"), Output("game-log", "columns"),
                   Input("dataset", "data"), Input("entity", "value"), Input("metric", "value"), Input("window", "value"),
-                  Input("player-team", "value"),Input('market-url','hash'),Input('workspace-page','value'))
-    def analyze(dataset, entity, metric, window, team,location_hash=None,page=None):
+                  Input("player-team", "value"),Input('market-url','hash'),Input('workspace-page','value'),
+                  Input('historical-range','value'),Input('history-update-poll','n_intervals'))
+    def analyze(dataset, entity, metric, window, team,location_hash=None,page=None,history_range=None,_history_tick=None):
         if page is not None and page!='historical':raise PreventUpdate
         if location_hash and not historical_route(location_hash):raise PreventUpdate
         def rendered(figure,cards,records,columns):
@@ -440,6 +473,7 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
             figure.update_layout(meta={**(figure.layout.meta or {}),'navigation_scope':{
                 'route':location_hash or '', 'sport':(dataset or {}).get('sport'),'kind':(dataset or {}).get('kind')},
                 'analysis_scope':analysis_scope(dataset,entity,metric,window,team,location_hash),
+                'history_range':history_range,
                 'link_ready':not historical_target(location_hash) or bool(target)})
             return figure,cards,records,columns
         target=historical_target(location_hash)
@@ -465,10 +499,15 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
             return rendered(empty_figure('Choose a team or player to see recorded games'), blank, [], [])
         if metric is None:
             return rendered(empty_figure('Choose an available statistic for this selection'), blank, [], [])
+        if history_range=='all' and not target:
+            try:
+                frame=full_analysis_history(dataset,frame,entity)
+            except DataSourceError as exc:
+                return rendered(empty_figure(str(exc)), blank, [], [])
         frame = filter_team(frame, dataset["kind"], team)
         if metric not in frame:
             return rendered(empty_figure('This statistic is unavailable in the loaded data'), blank, [], [])
-        selected = frame[frame["entity_id"] == entity]
+        selected = frame[frame.entity_id.astype(str).eq(str(entity))]
         if not matches_dataset(target,dataset) or target_entity(frame,target)!=entity:target=None
         if selected.empty or metric not in relevant_metrics(selected, dataset["sport"], dataset["kind"]):
             return rendered(empty_figure('No recorded games for this selection and statistic'), blank, [], [])
@@ -481,7 +520,7 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
             return rendered(empty_figure(message), blank, [], [])
         figure = performance_figure(chart_history, metric, window, prediction, season_history=season_history)
         cards = [kpi("OBSERVED AVERAGE", f"{history[metric].mean():,.2f}" if len(history) else "—",
-                     f"{len(history):,} recorded appearances"),
+                     f"{len(history):,} recorded appearances"+(f" through {history.event_date.max():%b %d, %Y}" if len(history) else '')),
                  kpi("NEXT APPEARANCE", f"{prediction:,.2f}" if prediction is not None else "—",
                      f"Mean of the last {window} appearances" if prediction is not None else f"Requires {window} recorded appearances"),
                  kpi("BACKTEST MAE", f"{mae:,.2f}" if mae is not None else "—",
@@ -506,7 +545,7 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
             cards.append(kpi('PROMPT HIT RATE',f'{100*hits/count:.1f}%' if count else '—',detail))
             for record,index in zip(records,table.index):record['prompt_result']=result.loc[index]
             columns.append({'name':'Prompt result','id':'prompt_result'})
-        figure.update_layout(uirevision=f"{dataset['sport']}:{dataset['kind']}:{dataset['season']}:{dataset.get('phase')}:{entity}:{metric}:{location_hash or ''}")
+        figure.update_layout(uirevision=f"{dataset['sport']}:{dataset['kind']}:{dataset['season']}:{dataset.get('phase')}:{entity}:{metric}:{location_hash or ''}:{history_range or ''}")
         return rendered(figure, cards, records, columns)
 
     @scoped_callback(app,'historical',Output("career-panel", "style"), Input("entity-type", "value"), Input("sport", "value"))

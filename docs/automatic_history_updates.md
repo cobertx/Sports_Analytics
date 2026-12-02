@@ -10,6 +10,8 @@ Completed results record availability at successful retrieval when that is earli
 
 Forecast cache identities include their actual input contents. NBA/NFL game forecasts prepare/check their inputs before looking up cached estimates. Kalshi, FanDuel and Market Summary views periodically check source revisions and recalculate affected estimates. Historical views and career charts also check for updates. New dashboard backtest/research jobs refresh their sport before freezing the simulation inputs. Saved reports and quote snapshots remain reproducible artifacts and are not overwritten with new estimates.
 
+Quick Filtering for upcoming games uses the latest available history with the selected quotes. Historical games keep their original quote cutoff. Forecasts load older saved seasons alongside recent inputs. Historical Data analysis defaults to all saved appearances for the selected team or player. Choose **Selected season and phase** to use the source filters for that analysis.
+
 Refresh failures preserve saved data for inspection, but current forecast paths reject stale required sources. The dashboard shows failed or overdue updates and retries automatically. A successful check means the source was checked, not that a provider has already published a game it does not yet supply.
 
 Inspect `data/cache/history_updates.json` or the dashboard's `/api/history-updates` endpoint for each source's last attempt, last success, latest available game, pending state and error. Windows Task Scheduler reports the unattended worker's exit result. A nonzero exit means at least one source needs retry.

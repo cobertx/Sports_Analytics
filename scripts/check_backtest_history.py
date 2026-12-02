@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
+from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest import TestCase,main
 from unittest.mock import patch
@@ -96,6 +97,17 @@ class HistoryChecks(TestCase):
             loaded=self.backend.run('NBA','game-outcome','elo','GSW',limit=400,prepare_history=True,config_overrides=config)
         self.assertEqual(result,loaded)
 
+    def test_all_replays_old_cached_games_and_the_latest_saved_final(self):
+        self.data.load(Query('NBA',2020,'team','postseason'))
+        self.fetch.reset_mock()
+        with patch.object(self.backend,'_games',side_effect=evaluate):
+            result=self.backend.run('NBA','game-outcome','elo','GSW',limit='All',
+                                    include_playoffs=True,prepare_history=True)
+        self.fetch.assert_not_called()
+        self.assertEqual(result['context']['limit'],'all')
+        self.assertEqual(result['coverage'],dict(games=84,through='2026-10-02T00:00:00+00:00'))
+        self.assertTrue(result['records'][0]['date'].startswith('2020-10-01'))
+
     def test_download_failure_never_reports_short_sample_as_requested_400(self):
         self.fetch.side_effect=DataSourceError('Historical source unavailable')
         with self.assertRaisesRegex(DataSourceError,'requested 400 GSW games'):
@@ -157,8 +169,11 @@ class HistoryChecks(TestCase):
         report=saved_game_report()
         def run(**values):parameters.append(values);finished.set();return report
         with patch.object(self.backend,'run',side_effect=run):
-            self.backend.start(sport='NBA',group='game-outcome',key='elo',entity='GSW',limit=400)
+            job=self.backend.start(sport='NBA',group='game-outcome',key='elo',entity='GSW',limit=400)
             self.assertTrue(finished.wait(2))
+            deadline=monotonic()+2
+            while job in self.backend._workers and monotonic()<deadline:sleep(.01)
+            self.assertNotIn(job,self.backend._workers)
         self.assertTrue(parameters[0]['prepare_history'])
 
     def test_performance_summary_does_not_reuse_old_short_team_reports(self):

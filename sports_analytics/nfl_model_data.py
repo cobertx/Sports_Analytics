@@ -211,6 +211,15 @@ class NflModelData:
             'last_modified':response_headers.get('Last-Modified')}, indent=2))
         return path
 
+    def prepare_for_forecast(self, seasons):
+        from .history_freshness import prepared_team_seasons
+
+        recent, notices = self.prepare(seasons)
+        earlier = set(prepared_team_seasons(self.directory, max(seasons))).difference(seasons)
+        frames = [pd.read_csv(self.directory/f'team_games_{year}.csv', dtype={'game_id': str})
+                  for year in sorted(earlier)]
+        return pd.concat([*frames, recent], ignore_index=True).drop_duplicates(['game_id', 'team'], keep='last'), notices
+
     def prepare(self, seasons, refresh=False):
         from .history_freshness import active_season, source_fresh
         seasons = sorted(set(seasons))

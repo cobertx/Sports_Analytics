@@ -8,7 +8,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from app.components.presentation import chart_style, table_cell, table_header
 from sports_analytics.backtesting_service import (
-    calibration_bins,diagnostics,PREDICTIVE_INTERVAL,evaluated_records,current_player_cohort,player_backtest_criteria,
+    calibration_bins,diagnostics,PREDICTIVE_INTERVAL,evaluated_records,evaluation_sample,current_player_cohort,player_backtest_criteria,
 )
 from sports_analytics.data import DataSourceError
 from sports_analytics.display_time import format_eastern,EASTERN
@@ -48,9 +48,9 @@ def layout():
                         placeholder='MM/DD/YYYY',clearable=True,first_day_of_week=0)),
                     html.Small('Optional; leave blank for any date.',className='backtest-date-note'),
                 ],className='backtest-date-fields'),
-                field('Backtest Data Games',dcc.Input(id='backtest-limit',type='number',value=1000,min=1,max=10000,step=1),
+                field('Backtest Data Games',dcc.Input(id='backtest-limit',type='text',value='All',debounce=True),
                     html.Span('Checking available games…',id='backtest-available')),
-                field('Include playoff / postseason games',dcc.Dropdown(id='backtest-playoffs',value='exclude',clearable=False,
+                field('Include playoff / postseason games',dcc.Dropdown(id='backtest-playoffs',value='include',clearable=False,
                     options=[dict(label='No — regular season only',value='exclude'),dict(label='Yes — regular season + postseason',value='include')]),
                     'Applies to evaluation and estimation history. College postseason includes bowls.'),
                 field('Lookback Training Data Games (optional)',dcc.Input(id='backtest-lookback',type='text',debounce=True,
@@ -448,7 +448,7 @@ def render(result,target='margin',*,player_metadata=None):
             html.Pre(json.dumps(result.get('config',{}),indent=2),className='research-used-parameters')],className='panel research-applied-parameters'),
         html.P(('Research experiment: ' if context.get('workspace')=='research' else 'Saved run: ')+f'{format_eastern(result["created_at"])} · {context["sport"]} · '
             f'{context.get("entity_label",context["entity"])} · {records[0]["date"][:10]} to {records[-1]["date"][:10]} · '
-            f'Last {context["limit"]} eligible games · '
+            f'{evaluation_sample(context["limit"])} · '
             + ('Playoff setting: not recorded (older run)' if 'include_playoffs' not in context else
                'Regular season + postseason' if context['include_playoffs'] else 'Regular season only')
             + f' · Estimation history: {str(context["lookback"])+" prior games maximum per team/player" if context.get("lookback") is not None else "model defaults"}. '

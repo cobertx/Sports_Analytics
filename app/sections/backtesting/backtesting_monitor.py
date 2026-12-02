@@ -30,6 +30,7 @@ def contents(jobs):
         scope=job['display_label'];model=find_model(sport,(params['group'],key))
         label=model_name(model,sport) if model else key.upper()
         games=params.get('limit') or default_evaluation_games(sport,params.get('entity','__all__'))
+        sample='All eligible saved games' if games=='all' else f'{games:,} games'
         target=(params.get('market') or '').removeprefix('player_').replace('_',' ').title()
         percent=int(job['percent'])
         state=job['state']
@@ -39,7 +40,7 @@ def contents(jobs):
             html.Div([html.Strong(f'{sport} · {key.upper()}'+(' · Research' if params.get('workspace')=='research' else ''),title=label),html.Span(f'{percent}%',className='backtest-job-percent')],
                 className='backtest-job-heading'),
             html.Div(scope,className='backtest-job-scope',title=scope),
-            html.Small(f'{games:,} games'+(' · '+target if target else ''),className='backtest-job-detail'),
+            html.Small(sample+(' · '+target if target else ''),className='backtest-job-detail'),
             html.Progress(value=percent,max=100,**{'aria-label':f'{sport} {label}, {scope} progress'}),
             html.Small(job['message'],className='backtest-job-message'),
             html.Button(control,id=dict(type='backtest-control',job=job['id'],action=action),

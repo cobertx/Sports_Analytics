@@ -57,6 +57,8 @@ def layout():
                                                    placeholder="Loading statistics...", clearable=False)),
                     field("Baseline window", dcc.Dropdown(id="window", options=[{"label": f"{n} games", "value": n} for n in (3, 5, 10)],
                                                          value=5, clearable=False)),
+                    field('History range', dcc.Dropdown(id='historical-range', value='all', clearable=False,
+                        options=[dict(label='All saved games',value='all'),dict(label='Selected season and phase',value='selected')])),
                 ], className="analysis-filters"),
                 html.Div([html.Div(className='history-skeleton-cards'), html.Div(className='history-skeleton-chart')],
                          className='historical-skeleton', **{'aria-hidden': 'true'}),

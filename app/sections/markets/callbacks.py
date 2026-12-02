@@ -10,7 +10,7 @@ from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 from flask import has_request_context
 from sports_analytics.data import DataSourceError
-from sports_analytics.history_freshness import using_saved_nba_history
+from sports_analytics.history_freshness import current_analysis_snapshot, using_saved_nba_history
 from sports_analytics.page_cache import forecast_revision
 from sports_analytics.player_history_refresh import refresh_live_history
 from sports_analytics.filter_jobs import request_key
@@ -394,25 +394,24 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
         sport=snapshot['sport']
         environment=forecast_environment(sport)
         quote_key=forecast_snapshot_key(snapshot)
+        source=current_analysis_snapshot(snapshot)
         if not previous_scan or previous_scan['quote_key'] != quote_key:
             previous_scan = {}
 
         def evaluate(method,player):
-            old_key = previous_scan.get('method_keys', {}).get(method)
-            cached = previous_scan.get('unavailable', {}).get(method)
-            if cached is None and old_key:
-                cached = filter_jobs.tasks.cached_method(old_key)
-            if cached is not None:
-                ranking, record = cached
-                return ranking, record, old_key
-            key=request_key(['fanduel-method',quote_key,forecast_method_revision(sport,method,environment)])
+            key=request_key(['fanduel-method',quote_key,source is not snapshot,forecast_method_revision(sport,method,environment)])
+            if previous_scan.get('method_keys',{}).get(method)==key:
+                cached=previous_scan.get('unavailable',{}).get(method)
+                if cached is not None:
+                    ranking,record=cached
+                    return ranking,record,key
             def calculate():
                 quotes={**snapshot,'rows':[row for row in snapshot['rows'] if row['market_key'].startswith('player_')==player]}
                 if player:
-                    record=forecast_player_markets(snapshot,method)
+                    record=forecast_player_markets(source,method)
                     ranking=rank_markets(quotes,None,record[0],ALL_PROBABILITIES,player_method=method)
                 else:
-                    record=forecast_game_markets(snapshot,method)
+                    record=forecast_game_markets(source,method)
                     ranking=rank_markets(quotes,record[0],None,ALL_PROBABILITIES,method)
                 return ranking,record
             ranking, record = filter_jobs.tasks.evaluate_method(key,calculate,lambda result:not result[1][1])

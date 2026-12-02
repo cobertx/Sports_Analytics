@@ -312,6 +312,21 @@ def default_evaluation_games(sport,entity='__all__'):
             {'NBA':82,'NFL':34,'NCAAF':24})[sport]
 
 
+def parse_evaluation_limit(value):
+    if isinstance(value,str):
+        value=value.strip().lower()
+        if value in {'','all'}:return 'all'
+        if re.fullmatch(r'\d{1,5}',value):value=int(value)
+    if value is None:return 'all'
+    if (isinstance(value,bool) or not isinstance(value,(int,float)) or not 1<=value<=10000 or int(value)!=value):
+        raise ValueError('Enter All or 1–10,000 whole evaluation games.')
+    return int(value)
+
+
+def evaluation_sample(limit):
+    return 'All eligible saved games' if limit=='all' else f'Last {limit:,} eligible games'
+
+
 def default_lookback(sport,group,key):
     from app.sections.backtesting.backtesting_view import find_model,model_config
     config=model_config(find_model(sport,(group,key)),sport)
@@ -536,6 +551,8 @@ class BacktestingService:
 
     def start(self,*,display_label=None,**parameters):
         """Run independently of other jobs and the HTTP request thread."""
+        if parameters.get('limit') is not None:
+            parameters['limit']=parse_evaluation_limit(parameters['limit'])
         signature=sha256(json.dumps(parameters,sort_keys=True).encode()).hexdigest()
         label=display_label or ('All teams' if parameters.get('entity','__all__')=='__all__' else str(parameters['entity']))
         job_id=self._journal.create(uuid4().hex,signature,parameters,label,self.now().isoformat())
@@ -576,6 +593,9 @@ class BacktestingService:
                     if parameters.get('sport')=='NBA' and parameters.get('group')=='game-outcome':
                         parameters.setdefault('prepare_history',True)
                     as_of=pd.Timestamp(current['as_of'])
+                    if self.history_updater is not None and not (directory/'inputs').exists():
+                        as_of=self.now()
+                        self._journal.set_as_of(job_id,as_of.isoformat())
                     if self._processes is None:
                         replay=copy(self)
                         replay.now=lambda:as_of
@@ -655,20 +675,24 @@ class BacktestingService:
                 return job['id']
         return None
 
-    def available_games(self,sport,group,key,entity,market=None,start=None,end=None,include_playoffs=False,team_filter=None):
+    def available_games(self,sport,group,key,entity,market=None,start=None,end=None,include_playoffs=False,team_filter=None,*,coverage=False):
         lower,upper=evaluation_bounds(start,end,self.now())
         frame=(self.game_inputs(sport,'ppp' if sport=='NBA' else key)[0] if group=='game-outcome' else self.player_inputs(sport))
         frame=season_phases(frame,sport)
         frame=frame[frame.season_type.isin(['regular','postseason'] if include_playoffs else ['regular'])]
-        if group=='game-outcome':return len(eligible_pairs(frame,team_filter or entity,lower,upper,self.now()))
+        if group=='game-outcome':
+            games=eligible_pairs(frame,team_filter or entity,lower,upper,self.now())
+            return (dict(games=len(games),through=games[-1].event_date.max().isoformat() if games else None)
+                    if coverage else len(games))
         spec=stat_spec(sport,market or '')
-        if spec is None or not set(spec.fields)<=set(frame):return 0
+        if spec is None or not set(spec.fields)<=set(frame):return dict(games=0,through=None) if coverage else 0
         selected=frame if entity=='__all__' else frame[frame.entity_id.eq(str(entity))]
         if team_filter:selected=selected[selected.team.eq(team_filter)]
         complete=selected[list(spec.fields)].apply(pd.to_numeric,errors='coerce').notna().all(axis=1)
         eligible=selected[complete&selected.event_date.ge(lower)&selected.event_date.lt(upper)]
         eligible=self._player_evaluation_rows(eligible,sport,market,frame)
-        return int(eligible.game_id.nunique()) if entity=='__all__' else len(eligible)
+        count=int(eligible.game_id.nunique()) if entity=='__all__' else len(eligible)
+        return dict(games=count,through=eligible.event_date.max().isoformat() if count else None) if coverage else count
 
     def _player_evaluation_rows(self,candidates,sport,market,history,limit=None):
         if sport=='NFL' and not candidates.empty:
@@ -913,8 +937,8 @@ class BacktestingService:
         if group=='game-outcome':
             market=None;line=None
             if team_filter:entity=team_filter;team_filter=None
-        if limit is None:limit=default_evaluation_games(sport,entity)
-        if isinstance(limit,bool) or not isinstance(limit,int) or not 1<=limit<=10000:raise ValueError('Choose 1 to 10,000 whole evaluation games.')
+        limit=default_evaluation_games(sport,entity) if limit is None else parse_evaluation_limit(limit)
+        cap=None if limit=='all' else limit
         lookback=parse_lookback(lookback,sport,group,key)
         if not isinstance(include_playoffs,bool):raise ValueError('Choose whether to include playoffs.')
         if not isinstance(tolerance,(int,float)) or not math.isfinite(tolerance) or tolerance<0:raise ValueError('Tolerance must be a finite nonnegative number.')
@@ -932,7 +956,11 @@ class BacktestingService:
             pinned=_checkpoint and (self._journal.job_dir(_checkpoint.job_id)/'inputs').exists()
             if prepare_history and sport=='NBA' and not pinned:
                 from .backtest_history import NBAReplayHistory
-                NBAReplayHistory(self).ensure(key,entity,limit,lower,upper,include_playoffs,model.config,progress)
+                history=NBAReplayHistory(self)
+                if cap is None:
+                    history.prepare_saved(key,include_playoffs,progress)
+                else:
+                    history.ensure(key,entity,cap,lower,upper,include_playoffs,model.config,progress)
             if _checkpoint:self=self._frozen_replay(_checkpoint,sport,group,key)
             frame,dataset=self.game_inputs(sport,key)
             frame=season_phases(frame,sport)
@@ -941,7 +969,7 @@ class BacktestingService:
             targets=self.game_inputs(sport,'ppp')[0] if sport=='NBA' and key in NBA_PACE_INPUT_METHODS | {'epa'} else frame
             targets=season_phases(targets,sport)
             targets=targets[targets.season_type.isin(['regular','postseason'] if include_playoffs else ['regular'])]
-            games=eligible_pairs(targets,entity,lower,upper,self.now(),limit=limit)
+            games=eligible_pairs(targets,entity,lower,upper,self.now(),limit=cap)
             config=asdict(model.config)
         else:
             if not valid_report_page(sport,group,key):raise ValueError('Choose an available player model.')
@@ -956,12 +984,12 @@ class BacktestingService:
             if spec.opportunity and spec.opportunity in selected:selected['opportunity']=selected[spec.opportunity]
             candidates=selected[selected.value.notna()&selected.event_date.ge(lower)&selected.event_date.lt(upper)]
             if team_filter:candidates=candidates[candidates.team.eq(team_filter)]
-            candidates=self._player_evaluation_rows(candidates,sport,market,frame,limit)
+            candidates=self._player_evaluation_rows(candidates,sport,market,frame,cap)
             candidates=candidates.sort_values(['event_date','game_id','entity_id'])
-            if entity=='__all__':
-                ids=candidates.drop_duplicates('game_id',keep='last').tail(limit).game_id
+            if cap is not None and entity=='__all__':
+                ids=candidates.drop_duplicates('game_id',keep='last').tail(cap).game_id
                 candidates=candidates[candidates.game_id.isin(ids)]
-            else:candidates=candidates.tail(limit)
+            elif cap is not None:candidates=candidates.tail(cap)
             games=[g for _,g in candidates.iterrows()]
             config=asdict(configured(player_config(sport,key),config_overrides))
         if not games:
@@ -985,10 +1013,16 @@ class BacktestingService:
         if group=='player-stats':identity['player_cohort']=PLAYER_COHORTS[sport]
         identity['evaluation_games']=[str((g.iloc[0] if group=='game-outcome' else g).game_id) for g in games]
         if group=='player-stats':identity['evaluation_inputs']=repr(fingerprint(candidates))
-        if sport=='NBA' and group=='game-outcome' and key=='epa':identity['evaluation_inputs']=repr(fingerprint(targets))
+        if sport=='NBA' and group=='game-outcome' and key in NBA_PACE_INPUT_METHODS | {'epa'}:
+            identity['evaluation_inputs']=repr(fingerprint(targets))
         cache=self.root/sport.lower()/group/key/(sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()+'.json')
         result=dict(context={k:identity[k] for k in ['sport','group','model','entity','market','start','end','limit','tolerance','line','include_playoffs','lookback','interval_level']},
             records=[],skipped=[],created_at=datetime.now(timezone.utc).isoformat(),config=config,run_id=cache.stem)
+        if group=='game-outcome':
+            result['coverage']=dict(games=len(games),through=games[-1].event_date.max().isoformat())
+        else:
+            count=int(candidates.game_id.nunique()) if entity=='__all__' else len(candidates)
+            result['coverage']=dict(games=count,through=candidates.event_date.max().isoformat())
         if workspace=='research' or team_filter is not None:result['context'].update(workspace=workspace,team_filter=team_filter)
         if 'player_cohort' in identity:result['context']['player_cohort']=identity['player_cohort']
         result['context']['entity_label']=(('All teams' if entity=='__all__' else str(entity)) if group=='game-outcome' else

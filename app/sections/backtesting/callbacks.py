@@ -6,7 +6,7 @@ from flask import abort, send_from_directory
 import pandas as pd
 from sports_analytics.data import DataSourceError, SOURCES
 from app.sections.backtesting.backtesting_view import backtesting_route, find_model, page as backtesting_page
-from sports_analytics.backtesting_service import default_evaluation_games, default_lookback, export_filename, player_backtest_criteria
+from sports_analytics.backtesting_service import default_lookback, evaluation_sample, export_filename, parse_evaluation_limit, player_backtest_criteria
 from app.sections.backtesting.backtesting_results import render as render_backtesting_results, empty as empty_backtesting_results
 from app.sections.backtesting.backtesting_results import evaluated_records
 from app.sections.backtesting.backtesting_monitor import contents as backtesting_monitor_contents
@@ -78,7 +78,7 @@ def register(app, backtesting_service):
     @app.callback(Output('backtest-limit','value'),Input('backtest-context','data'),Input('backtest-entity','value'))
     def backtest_sample_default(context,entity):
         if not context or context['sport'] not in {'NBA','NFL','NCAAF'}:return no_update
-        return default_evaluation_games(context['sport'],entity)
+        return 'All'
 
     @app.callback(Output('backtest-lookback','value'),Output('backtest-lookback-note','children'),
                   Input('backtest-context','data'))
@@ -100,8 +100,8 @@ def register(app, backtesting_service):
             scope=('all teams' if entity=='__all__' else entity) if context['group']=='game-outcome' else (
                 context.get('team_filter') or ('all players' if entity=='__all__' else 'this player'))
             return (f'{count:,} saved games available for {scope} with these filters. '
-                    'Backtest Data Games selects the latest games within this scope. '
-                    +('Missing older seasons and earlier training history download automatically when you run an NBA game backtest. '
+                    'Enter All to replay the saved history, or a number to replay the latest games within this scope. '
+                    +('Older NBA seasons and earlier training history download automatically when needed for a numeric limit. '
                       if context['sport']=='NBA' and context['group']=='game-outcome' else
                       'If you request more than are saved, load more historical data. ')+
                     'Insufficient training history may cause skips.'+note)
@@ -141,7 +141,7 @@ def register(app, backtesting_service):
             label=(f'{format_eastern(report["created_at"])} · {report["entity_label"]}'
                    +(' · '+market if market else '')
                    +(' · Research' if report.get('workspace')=='research' else '')
-                   +f' · {report["evaluated"]:,} evaluated / {report["limit"]:,} requested'
+                   +f' · {report["evaluated"]:,} evaluated · {evaluation_sample(report["limit"])}'
                    +f' · Lookback {report["lookback"] or "default"} · {report["run_id"][:8]}')
             options.append(dict(label=label,value=report['run_id']))
         value=selected if selected in {o['value'] for o in options} else None
@@ -206,7 +206,7 @@ def register(app, backtesting_service):
                 extra=dict(config_overrides=parameters,team_filter=context.get('team_filter'),workspace='research')
                 if context.get('team_filter'):label=(label or 'All players')+' · '+context['team_filter']
             job_id=backtesting_service.start(sport=context['sport'],group=context['group'],key=context['model'],
-                entity=entity,market=market,start=start,end=end,limit=limit,tolerance=tolerance,
+                entity=entity,market=market,start=start,end=end,limit=parse_evaluation_limit(limit),tolerance=tolerance,
                 line=line if context['group']=='player-stats' else None,include_playoffs=playoffs=='include',lookback=lookback,
                 display_label=label,**extra)
             entry['job_id']=job_id

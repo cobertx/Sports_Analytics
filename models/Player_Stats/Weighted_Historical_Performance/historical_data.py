@@ -37,6 +37,12 @@ def seasons_for(sport, start):
     return [season - 2, season - 1, season] if sport == 'NBA' else [season - 1, season]
 
 
+def saved_queries(data, sport, kind, years):
+    if isinstance(data, DataService):
+        return data.saved_league_queries(sport, kind, years[-1])
+    return [Query(sport, year, kind, phase) for year in years for phase in ('regular', 'postseason')]
+
+
 def model_frame(frame):
     data = frame.copy()
     if "passing_interceptions" in data:
@@ -203,18 +209,21 @@ class PlayerHistoryRepository:
         """Read-only: no automatic download, refresh, or CFBD request."""
         frames = []
         years=seasons_for(sport,start)
+        through=years[-1]
         if sport=='NCAAF':
             from sports_analytics.ncaaf_model_data import NcaafModelData,seasons_for_start
             college=NcaafModelData(directory=self.college_directory)
-            years=seasons_for_start(start)
-        for year in years:
-            if sport in {"NBA", "NFL"}:
-                for phase in ["regular", "postseason"]:
-                    query = Query(sport, year, "player", phase)
-                    saved = self.data.cached(self.data.key(query))
-                    if saved:
-                        frames.append(saved.frame)
-            else:
+            through=seasons_for_start(start)[-1]
+            legacy=(path.stem.split('_',1)[0] for path in (self.root/'ncaaf').glob('*.json'))
+            years=sorted(set(college.saved_seasons('player_games',through)) |
+                         {int(year) for year in legacy if year.isdigit() and int(year)<=through})
+        if sport in {"NBA", "NFL"}:
+            for query in saved_queries(self.data, sport, 'player', years):
+                saved = self.data.cached(self.data.key(query))
+                if saved:
+                    frames.append(saved.frame)
+        else:
+            for year in years:
                 for team in teams:
                     path = self._path(year, team)
                     csv_path=None
@@ -231,14 +240,17 @@ class PlayerHistoryRepository:
                         frame["market_team"] = team
                         frames.append(frame)
         if sport=='NCAAF' and frames:
-            known_ids=set(pd.concat(frames,ignore_index=True).entity_id.astype(str))
-            for entity_id in known_ids:
-                token=re.sub(r'[^0-9a-zA-Z_-]','',entity_id)
-                transfer=college.directory/'transfers'/f'{token}_{years[-1]}.csv'
-                if transfer.exists():
-                    frame=pd.read_csv(transfer,dtype={'game_id':str,'entity_id':str})
-                    frame=frame[frame.entity_id.eq(entity_id)&pd.to_numeric(frame.season,errors='coerce').isin(years)]
-                    frames.append(frame)
+            current=pd.concat(frames,ignore_index=True)
+            known=set(zip(current.entity_id.astype(str),current.game_id.astype(str)))
+            tokens={re.sub(r'[^0-9a-zA-Z_-]','',entity):entity for entity,_ in known}
+            for transfer in sorted((college.directory/'transfers').glob('*.csv'),reverse=True):
+                token,_,_=transfer.stem.rpartition('_')
+                if token not in tokens:continue
+                frame=pd.read_csv(transfer,dtype={'game_id':str,'entity_id':str})
+                frame=frame[frame.entity_id.eq(tokens[token])&pd.to_numeric(frame.season,errors='coerce').le(through)]
+                frame=frame.loc[[(entity,game) not in known for entity,game in zip(frame.entity_id,frame.game_id)]]
+                known.update(zip(frame.entity_id,frame.game_id))
+                frames.append(frame)
         # Optional canonical imports cover authoritative total scoring TDs and
         # corrected participation records. See INPUT_SCHEMA.md.
         path = self.root / "imports" / f"{sport.lower()}.csv"
@@ -249,7 +261,7 @@ class PlayerHistoryRepository:
             else:
                 dates = pd.to_datetime(imported["event_date"], utc=True, errors="coerce", format="mixed")
                 season = dates.dt.year - dates.dt.month.lt(10 if sport == "NBA" else 3).astype(int)
-            imported = imported[season.isin(years)]
+            imported = imported[season.le(through)]
             frames.append(imported)
         if not frames:
             raise DataSourceError("No saved player history. Click Prepare player history; this does not pull odds.")

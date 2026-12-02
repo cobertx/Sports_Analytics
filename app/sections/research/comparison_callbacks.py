@@ -8,6 +8,7 @@ from dash import ALL,Input,Output,State,ctx,dcc,html,no_update
 from dash.exceptions import PreventUpdate
 
 from sports_analytics.comparison import Comparisons,PENDING_STATES,methods,page_route,selected_methods,compare_reports
+from sports_analytics.backtesting_service import evaluation_sample
 from app.sections.research.comparison_view import render
 from app.sections.backtesting.backtesting_results import render as full_report,field
 from sports_analytics.data import DataSourceError
@@ -172,7 +173,7 @@ def register(app,backtesting):
         except (ValueError,TypeError,KeyError) as exc:return html.P(str(exc),className='backtest-status'),True,options,options[0]['value'],signature
         settings=manifest.get('settings',{})
         scope=(f"{settings.get('entity','All teams/players')} · {settings.get('team_filter') or 'All evaluation teams'} · "
-               f"{settings.get('market') or 'Game outcomes'} · last {settings.get('limit')} eligible games · "
+               f"{settings.get('market') or 'Game outcomes'} · {evaluation_sample(settings['limit'])} · "
                f"{settings.get('start') or 'Any start'} to {settings.get('end') or 'Any end'}" if manifest['source']=='new' else
                'Selected previous simulations; each original evaluation scope and configuration is preserved.')
         content=html.Div([html.P(f"Saved comparison: {format_eastern(manifest['created_at'])} · "

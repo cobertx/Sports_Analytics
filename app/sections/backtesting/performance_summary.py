@@ -15,7 +15,7 @@ import numpy as np
 import plotly.graph_objects as go
 
 from app.sections.backtesting.backtesting_view import SPORTS,GROUPS,PERFORMANCE_ROUTE,available_models,model_config,model_name,summary_href
-from sports_analytics.backtesting_service import default_evaluation_games,evaluation_bounds,current_player_cohort,parse_lookback
+from sports_analytics.backtesting_service import default_evaluation_games,evaluation_bounds,evaluation_sample,current_player_cohort,parse_evaluation_limit,parse_lookback
 from app.sections.backtesting.backtesting_results import field,figure,range_accuracy,valid_prediction_interval
 from sports_analytics.comparison import Comparisons,PENDING_STATES,compare_reports
 from sports_analytics.data import DataSourceError
@@ -35,13 +35,12 @@ def settings(context,market,team,limit,start=None,end=None,playoffs='exclude',li
     if market not in ((NBA if context['sport']=='NBA' else FOOTBALL) if player else {'margin','total','winner'}):
         raise ValueError('Choose a valid market.')
     if not isinstance(team,str) or not team:raise ValueError('Choose one team or all teams.')
-    if isinstance(limit,bool) or not isinstance(limit,(int,float)) or not math.isfinite(limit) or int(limit)!=limit or not 1<=limit<=10000:
-        raise ValueError('Choose 1–10,000 whole evaluation games.')
+    limit=parse_evaluation_limit(limit)
     if playoffs not in {'exclude','include'}:raise ValueError('Choose a postseason setting.')
     if line is not None and (isinstance(line,bool) or not isinstance(line,(int,float)) or not math.isfinite(line)):
         raise ValueError('Reference line must be finite or blank.')
     return dict(entity='__all__' if player else team,team_filter=team if player and team!='__all__' else None,
-                market=market if player else None,limit=int(limit),start=start or None,end=end or None,
+                market=market if player else None,limit=limit,start=start or None,end=end or None,
                 include_playoffs=playoffs=='include',line=line if player else None,lookback=None)
 
 
@@ -80,12 +79,13 @@ class PerformanceSummaries(Comparisons):
         return dict(id=identity,context=dict(context),entries=entries,settings=request,
                     source='latest-saved',created_at=anchor['created_at'])
 
-    def matching(self,context,model,request):
+    def matching(self,context,model,request,coverage=None):
         defaults=model_config(model,context['sport'])
         for saved in self.backtesting.history(context['sport'],context['group'],model.key):
             if any(saved.get(key)!=value for key,value in request.items()):continue
             report=self.backtesting.saved(context['sport'],context['group'],model.key,saved['run_id'])
             if not report or not report['records'] or not current_player_cohort(report):continue
+            if coverage is not None and report.get('coverage')!=coverage:continue
             if not self.full_team_request(report):continue
             original=report['context']
             if any(original.get(key)!=value for key,value in request.items()):continue
@@ -98,7 +98,8 @@ class PerformanceSummaries(Comparisons):
         context=report['context']
         if context['sport']!='NBA' or context['group']!='game-outcome' or context['entity']=='__all__':return True
         attempted=report.get('attempted',len(report['records'])+len(report.get('skipped',[])))
-        return attempted>=context.get('limit',0)
+        limit=context.get('limit',0)
+        return limit=='all' or attempted>=limit
 
     def matching_jobs(self,context,request,models):
         """Find matching work started outside this Performance Summary."""
@@ -132,6 +133,13 @@ class PerformanceSummaries(Comparisons):
 
     def ensure(self,context,request,team):
         evaluation_bounds(request['start'],request['end'],self.backtesting.now())
+        coverage=None
+        if request['limit']=='all':
+            try:
+                coverage=self.backtesting.available_games(context['sport'],context['group'],'ppp',request['entity'],
+                    request['market'],request['start'],request['end'],request['include_playoffs'],request['team_filter'],coverage=True)
+            except DataSourceError:
+                coverage={}
         with self.lock:
             models=available_models(context['sport'],context['group'])
             previous=active=None
@@ -159,7 +167,7 @@ class PerformanceSummaries(Comparisons):
                 if context['group']=='player-stats' and model.key!='whp' and market_spec(context['sport'],request['market']) is None:
                     entries[model.key]=dict(state='unsupported',message='This method does not support the selected statistic.')
                     continue
-                report=self.matching(context,model,request)
+                report=self.matching(context,model,request,coverage)
                 if report:
                     entry=known.get(model.key,{})
                     entries[model.key]=(entry if entry.get('state')=='completed' and entry.get('run_id')==report['run_id']
@@ -196,13 +204,13 @@ def layout():
                 field('Market group',dcc.Dropdown(id='performance-group',options=[dict(label=v,value=k) for k,v in GROUPS.items()],value='game-outcome',clearable=False)),
                 field('Market type',dcc.Dropdown(id='performance-market',clearable=False)),
                 field('Evaluation team',dcc.Dropdown(id='performance-team',options=[dict(label='All teams',value='__all__')],value='__all__',clearable=False)),
-                field('Evaluation games',dcc.Input(id='performance-limit',type='number',min=1,max=10000,step=1,value=100),
-                      'Latest eligible games; player markets include appearances from those games.'),
+                field('Evaluation games',dcc.Input(id='performance-limit',type='text',value='All',debounce=True),
+                      'Enter All or a number of recent games.'),
                 field('Evaluation start (EDT)',dcc.DatePickerSingle(id='performance-start',display_format='MM/DD/YYYY',
                     placeholder='',clearable=True)),
                 field('Evaluation end (EDT)',dcc.DatePickerSingle(id='performance-end',display_format='MM/DD/YYYY',
                     placeholder='',clearable=True)),
-                field('Postseason',dcc.Dropdown(id='performance-playoffs',options=[dict(label='Regular season only',value='exclude'),dict(label='Include postseason',value='include')],value='exclude',clearable=False)),
+                field('Postseason',dcc.Dropdown(id='performance-playoffs',options=[dict(label='Regular season only',value='exclude'),dict(label='Include postseason',value='include')],value='include',clearable=False)),
                 html.Div(field('Player reference line (optional)',dcc.Input(id='performance-line',type='number',step='any'),
                     'Required for Over accuracy, Brier score and log loss.'),id='performance-line-field',style={'display':'none'}),
                 field('Error tolerance',dcc.Input(id='performance-tolerance',type='number',min=0,step='any',value=5)),
@@ -387,7 +395,7 @@ def render(manager,manifest,market,tolerance,basis='all'):
     if manifest.get('source')=='latest-saved':
         scope.append('Latest saved runs')
     else:
-        scope.extend([f"Last {request['limit']:,} eligible games",
+        scope.extend([evaluation_sample(request['limit']),
                       'Regular season + postseason' if request['include_playoffs'] else 'Regular season'])
         if request['start']:
             scope.append(f"From {request['start']}")
@@ -475,7 +483,7 @@ def register(app,backtesting):
                           else manager.latest(context,market,team))
                 if not manifest:
                     return None,'No saved backtests for this category, market and team. Use Load performance / Run missing simulations to create them.',no_update,*unchanged
-                restore=True
+                restore=manifest.get('source')!='latest-saved' or parse_evaluation_limit(limit)!='all'
             if manifest.get('source')!='latest-saved':pages[page]=manifest['id']
             running=sum(e['state'] in {'queued','running'} for e in manifest['entries'].values())
             paused=sum(e['state'] in {'paused','pausing'} for e in manifest['entries'].values())
@@ -488,7 +496,8 @@ def register(app,backtesting):
                     (' Jobs continue while you visit another page.' if running else ''))
             if ctx.triggered_id=='performance-poll' and current==manifest:raise PreventUpdate
             request=manifest['settings']
-            controls=(request['limit'],request['start'],request['end'],'include' if request['include_playoffs'] else 'exclude',request['line']) if restore else unchanged
+            controls=('All' if request['limit']=='all' else request['limit'],request['start'],request['end'],
+                      'include' if request['include_playoffs'] else 'exclude',request['line']) if restore else unchanged
             return manifest,status,pages,*controls
         except (ValueError,TypeError,OSError,DataSourceError) as exc:return no_update,str(exc),no_update,*unchanged
 
@@ -505,10 +514,13 @@ def register(app,backtesting):
         try:
             request=settings(context,market,team,limit,start,end,playoffs,line)
             if isinstance(tolerance,bool) or not isinstance(tolerance,(int,float)) or not math.isfinite(tolerance) or tolerance<0:raise ValueError('Choose a finite, nonnegative error tolerance.')
-            # Latest history can retain a custom lookback from an individual
-            # strategy page, while this page's new-run controls use defaults.
-            applied={**manifest['settings'],'lookback':None} if manifest and manifest.get('source')=='latest-saved' else manifest['settings'] if manifest else None
-            if not manifest or manifest['context']!=context or applied!=request:
+            applied=manifest['settings'] if manifest else {}
+            latest=manifest and manifest.get('source')=='latest-saved'
+            if latest and request['limit']=='all':
+                matching=all(applied.get(key)==request[key] for key in ('entity','market','team_filter'))
+            else:
+                matching=({**applied,'lookback':None} if latest else applied)==request
+            if not manifest or manifest['context']!=context or not matching:
                 return html.P('Load performance to see results for these filters.',className='backtest-status'),None
             signature=[manifest['id'],manifest['entries'],market,tolerance,basis]
             if signature==previous:raise PreventUpdate
