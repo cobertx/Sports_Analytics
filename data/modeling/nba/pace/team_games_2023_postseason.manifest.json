@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "query": {
+    "sport": "NBA",
+    "season": 2023,
+    "entity_type": "team",
+    "season_type": "postseason",
+    "team": "",
+    "week": null
+  },
+  "source": "NBA Stats via SportsDataverse",
+  "source_fetched_at": "2026-11-19T23:55:08+00:00",
+  "cache_key": "d2f2b267fa7956df5a6821abbcd3b6c60fcb419f62b17bf815b0c7c3cb8bcd61",
+  "games": 82,
+  "sha256": "0a81f8bbb9cfc88b2ffe9453c34934f5861cd1f38e8a3fc4b5f1cca9c10cded7",
+  "possessions": "mean of both teams' FGA + 0.44*FTA - OREB + TOV; includes overtime",
+  "availability": "Observed source availability; legacy rows use UTC game date + 2 days"
+}

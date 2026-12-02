@@ -392,14 +392,17 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
         game_methods=[method for method in quick_methods.game_methods(snapshot['sport']) if method in needed]
         chosen_players=[method for method in quick_methods.player_methods(snapshot['sport']) if method in needed]
         sport=snapshot['sport']
-        environment=forecast_environment(sport)
+        revisions,epoch=forecast_environment(sport)
         quote_key=forecast_snapshot_key(snapshot)
         source=current_analysis_snapshot(snapshot)
-        if not previous_scan or previous_scan['quote_key'] != quote_key:
+        live_cutoff=source is not snapshot
+        # Archived quotes have a fixed cutoff, so successful forecasts only expire when inputs change.
+        method_environment=(revisions,epoch if live_cutoff else None)
+        if not previous_scan or previous_scan['quote_key'] != quote_key or previous_scan['epoch'] != epoch:
             previous_scan = {}
 
         def evaluate(method,player):
-            key=request_key(['fanduel-method',quote_key,source is not snapshot,forecast_method_revision(sport,method,environment)])
+            key=request_key(['fanduel-method',quote_key,live_cutoff,forecast_method_revision(sport,method,method_environment)])
             if previous_scan.get('method_keys',{}).get(method)==key:
                 cached=previous_scan.get('unavailable',{}).get(method)
                 if cached is not None:
@@ -444,6 +447,7 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
             player_forecasts={method:forecasts[method][0] for method in chosen_players})
         evaluation = dict(
             quote_key=quote_key,
+            epoch=epoch,
             method_keys={name:key for name,(_,_,key) in evaluated.items()},
             unavailable={name:(ranking,record) for name,(ranking,record,_) in evaluated.items() if record[1]},
         )

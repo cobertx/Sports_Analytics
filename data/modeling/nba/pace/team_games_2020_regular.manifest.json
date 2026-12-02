@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "query": {
+    "sport": "NBA",
+    "season": 2020,
+    "entity_type": "team",
+    "season_type": "regular",
+    "team": "",
+    "week": null
+  },
+  "source": "NBA Stats via SportsDataverse",
+  "source_fetched_at": "2026-10-30T20:02:15+00:00",
+  "cache_key": "68513cbd636f4b43b5f3e516e241bff2cf69c0a88bf114b33e2a1253cb9a2076",
+  "games": 1080,
+  "sha256": "c474b7b8bec8ec80d700096a72dd1dcb7523c71396660d7d480c17ecbc5b72cb",
+  "possessions": "mean of both teams' FGA + 0.44*FTA - OREB + TOV; includes overtime",
+  "availability": "Observed source availability; legacy rows use UTC game date + 2 days"
+}

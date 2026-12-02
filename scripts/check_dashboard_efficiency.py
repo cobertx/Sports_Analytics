@@ -1,6 +1,7 @@
 """Offline cache, lazy-row, forecast identity and asynchronous scan contracts."""
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sys
@@ -21,6 +22,7 @@ from sports_analytics.frame_cache import FrameCache
 from sports_analytics.data import DataSourceError, Query
 from sports_analytics.service import DataService, Dataset
 from sports_analytics.game_data_status import SavedGame
+from sports_analytics.history_freshness import current_analysis_snapshot
 from app.sections.markets.lazy_markets import LazyMarkets,markets
 from app.sections.markets.market_view import market_sections
 from sports_analytics.filter_jobs import FilterJobs
@@ -284,6 +286,10 @@ class AsyncScanChecks(TestCase):
 
     def test_fanduel_sidebar_completion_delivers_zero_match_result_without_another_page_poll(self):
         f = self.fixture()
+        after_kickoff=datetime(2026,10,26,tzinfo=timezone.utc)
+        self.enterContext(patch('app.sections.markets.callbacks.time',return_value=after_kickoff.timestamp()))
+        self.enterContext(patch('app.sections.markets.callbacks.current_analysis_snapshot',
+                                side_effect=lambda snapshot:current_analysis_snapshot(snapshot,after_kickoff)))
         entered, release = Event(), Event()
         self.addCleanup(release.set)
 
@@ -362,6 +368,34 @@ class AsyncScanChecks(TestCase):
         self.assertIsNotNone(f.app._filter_jobs.tasks.peek(rerank['job']))
         f.game_services['PPP'].forecast.assert_called_once()
         f.player_services['WHP'].forecast.assert_called_once()
+
+        values.update({'market-quick-filter':4,'market-quick-probability':70})
+        with patch('app.sections.markets.callbacks.forecast_revision',return_value=['new saved history']):
+            post(f.app,'request_quick_filter',values,'market-quick-filter.n_clicks',client=client)
+            f.app._filter_jobs.tasks.queue.tasks.join()
+        self.assertEqual(f.game_services['PPP'].forecast.call_count,2)
+        self.assertEqual(f.player_services['WHP'].forecast.call_count,2)
+
+    def test_fanduel_recalculates_upcoming_forecast_when_the_cutoff_window_advances(self):
+        f=self.fixture()
+        client=f.app.server.test_client()
+        self.assertEqual(client.get('/_dash-layout').status_code,200)
+        values={'workspace-page':'market','market-category':FILTER_CATEGORY,'market-url':'#nfl-game-123',
+                'market-snapshot':f.saved['pulled_at'],'market-quick-game-methods':['PPP'],
+                'market-quick-player-methods':['WHP'],'market-quick-edge':3}
+        first=datetime(2026,10,24,12,tzinfo=timezone.utc)
+        for number,(now,threshold) in enumerate(((first,100),(first+timedelta(minutes=5),75)),1):
+            values.update({'market-quick-filter':number,'market-quick-probability':threshold})
+            with patch('app.sections.markets.callbacks.time',return_value=now.timestamp()), \
+                 patch('app.sections.markets.callbacks.current_analysis_snapshot',
+                       side_effect=lambda snapshot:current_analysis_snapshot(snapshot,now)):
+                submitted=post(f.app,'request_quick_filter',values,'market-quick-filter.n_clicks',client=client)
+                request=submitted['response']['mispricing-request']['data']
+                f.app._filter_jobs.tasks.queue.tasks.join()
+                self.assertIsNotNone(f.app._filter_jobs.tasks.peek(request['job']))
+            forecast=f.game_services['PPP'].forecast
+            self.assertEqual(forecast.call_count,number)
+            self.assertEqual(forecast.call_args.args[0]['pulled_at'],now.isoformat())
 
     def test_two_game_submissions_publish_sidebar_progress_without_open_results(self):
         f=self.fixture(fanduel_fixtures.MispricingChecks)

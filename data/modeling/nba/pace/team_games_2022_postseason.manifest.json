@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "query": {
+    "sport": "NBA",
+    "season": 2022,
+    "entity_type": "team",
+    "season_type": "postseason",
+    "team": "",
+    "week": null
+  },
+  "source": "NBA Stats via SportsDataverse",
+  "source_fetched_at": "2026-11-20T00:02:04+00:00",
+  "cache_key": "de4edff54680099a96b99efe3ba07a8a26636fdaff4d5fc9d831705a13e9198d",
+  "games": 84,
+  "sha256": "6db02b961f247948963e73a0b481e32325f86d1e25a8a70906857804105eff94",
+  "possessions": "mean of both teams' FGA + 0.44*FTA - OREB + TOV; includes overtime",
+  "availability": "Observed source availability; legacy rows use UTC game date + 2 days"
+}

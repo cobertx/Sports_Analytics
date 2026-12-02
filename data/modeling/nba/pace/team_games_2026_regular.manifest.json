@@ -9,7 +9,7 @@
     "week": null
   },
   "source": "ESPN box scores via SportsDataverse",
-  "source_fetched_at": "2026-12-01T22:53:02+00:00",
+  "source_fetched_at": "2026-12-02T03:07:31+00:00",
   "cache_key": "c63a484f04bada5cfab6a504f16d1ad6af87348150b12f73bb7f030409ff20ad",
   "games": 303,
   "sha256": "8997e329e96a036d990356c1e265ae859329847536a8ae340a4b65c659617e3b",

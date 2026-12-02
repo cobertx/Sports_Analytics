@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "query": {
+    "sport": "NBA",
+    "season": 2024,
+    "entity_type": "team",
+    "season_type": "postseason",
+    "team": "",
+    "week": null
+  },
+  "source": "NBA Stats via SportsDataverse",
+  "source_fetched_at": "2026-11-19T23:49:40+00:00",
+  "cache_key": "29a298512cb26e0f6bced21e8b01c21778222a1c391d975663a0a9da7dfd1327",
+  "games": 84,
+  "sha256": "c89b2d08eae7e882e22d39c051a5a63233869e533d2d7ffd8f92ecd08680c724",
+  "possessions": "mean of both teams' FGA + 0.44*FTA - OREB + TOV; includes overtime",
+  "availability": "Observed source availability; legacy rows use UTC game date + 2 days"
+}

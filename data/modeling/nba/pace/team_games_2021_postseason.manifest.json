@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "query": {
+    "sport": "NBA",
+    "season": 2021,
+    "entity_type": "team",
+    "season_type": "postseason",
+    "team": "",
+    "week": null
+  },
+  "source": "NBA Stats via SportsDataverse",
+  "source_fetched_at": "2026-11-20T00:09:58+00:00",
+  "cache_key": "5e60fe0aa50eacd0b0f3a6e2c584e0f5005685e02ee79771c01a763b4a8df023",
+  "games": 87,
+  "sha256": "c2e601ddb546c631981882be5f71a3d70e65bf72c6d050d5ff63dcfea547c86b",
+  "possessions": "mean of both teams' FGA + 0.44*FTA - OREB + TOV; includes overtime",
+  "availability": "Observed source availability; legacy rows use UTC game date + 2 days"
+}
