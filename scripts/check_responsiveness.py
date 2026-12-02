@@ -48,7 +48,7 @@ class ResponsivenessChecks(TestCase):
     def setUp(self):
         temporary=tempfile.TemporaryDirectory();self.addCleanup(temporary.cleanup)
         self.root=Path(temporary.name)
-        self.data=Mock(directory=self.root)
+        self.data=Mock(spec_set=['directory','prepare'],directory=self.root)
         self.data.prepare.return_value=(pd.DataFrame(),[])
         self.model=Mock(config=PPPConfig())
         self.model.predict.side_effect=lambda frame,home,away,*a,**k:PPPForecast(home,away,25,20,10,15)
