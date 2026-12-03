@@ -137,7 +137,7 @@ def register(app,service):
 
     @app.callback(Output('information-data','data'),Output('information-status','children'),Input('information-context','data'),
                   Input('information-refresh','n_clicks'),Input('information-timer','n_intervals'),
-                  Input('information-latitude','value'),Input('information-longitude','value'),State('information-data','data'))
+                  Input('information-latitude','value'),Input('information-longitude','value'),State('information-data','data'), prevent_initial_call=True)
     def information_load(context,clicks,tick,latitude,longitude,previous):
         if not context:raise PreventUpdate
         try:
@@ -153,14 +153,14 @@ def register(app,service):
     app.clientside_callback('''function(context,packet,page){return [page!=='information'||!context,packet&&packet.pending?1500:300000];}''',
         Output('information-timer','disabled'),Output('information-timer','interval'),Input('information-context','data'),Input('information-data','data'),Input('workspace-page','value'))
 
-    @app.callback(Output('information-team','options'),Output('information-team','value'),Input('information-data','data'),State('information-team','value'))
+    @app.callback(Output('information-team','options'),Output('information-team','value'),Input('information-data','data'),State('information-team','value'), prevent_initial_call=True)
     def information_teams(packet,previous):
         saved=(packet or {}).get('cached') or {};teams=sorted({team for item in saved.get('data',{}).get('items',[]) for team in item['teams']})
         return [dict(label='All teams',value='__all__'),*[dict(label=t,value=t) for t in teams]],previous if previous in teams else '__all__'
 
     @app.callback(Output('information-headlines','children'),Output('information-weather-results','children'),
                   Input('information-context','data'),Input('information-data','data'),Input('information-kind','value'),Input('information-team','value'),
-                  Input('information-search','value'),Input('information-latitude','value'),Input('information-longitude','value'))
+                  Input('information-search','value'),Input('information-latitude','value'),Input('information-longitude','value'), prevent_initial_call=True)
     def information_contents(context,packet,kind,team,search,latitude,longitude):
         if not context:raise PreventUpdate
         if context['kind']=='weather':return no_update,weather(packet,latitude,longitude,service.now())

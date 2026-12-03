@@ -187,9 +187,7 @@ class PagePerformanceChecks(TestCase):
         with patch.object(self.service,'read',wraps=self.service.read) as read:
             for route,page in [('#nfl-games','market'),('#nba-kalshi-market','kalshi'),('#nba-polymarket-market','polymarket'),
                                ('#backtesting-player-stats-whp','backtesting'),('#research','backtesting'),('#nba-in-game-data','in-game')]:
-                calls=[('select_options',(dataset,None,'001',route)),('select_player_teams',(dataset,None,route)),
-                    ('select_categories',(dataset,'001',None,'scoring','pts',route)),
-                    ('select_metrics',(dataset,'001',None,'scoring','pts',route)),
+                calls=[('historical_selectors',(dataset,None,'001','scoring','pts',route)),
                     ('analyze_career',(dataset,'001','pts',page,route,'NBA'))]
                 for name,args in calls:
                     with self.assertRaises(PreventUpdate,msg=name+': '+route):self.cb[name](*args)
@@ -198,10 +196,7 @@ class PagePerformanceChecks(TestCase):
     def test_derived_historical_metrics_are_shared_and_external_sql_edits_invalidate_them(self):
         dataset=self.load()[0]
         with patch('app.sections.historical.callbacks.market_metrics',wraps=market_metrics) as derive:
-            self.cb['select_player_teams'](dataset,None,'#historical-player')
-            self.cb['select_options'](dataset,None,'001','#historical-player')
-            self.cb['select_categories'](dataset,'001',None,None,'pts','#historical-player')
-            self.cb['select_metrics'](dataset,'001',None,'scoring','pts','#historical-player')
+            self.cb['historical_selectors'](dataset,None,'001',None,'pts','#historical-player')
             chart=self.cb['analyze'](dataset,'001','pts',3,None,'#historical-player','historical')
             self.assertEqual(derive.call_count,1)
             self.assertEqual(list(chart[0].data[0].y),list(range(20,28)))

@@ -1,10 +1,14 @@
-"""Per-prompt method assignments shared by sportsbook and exchange scans."""
+"""Shared Quick Filtering settings for market types and individual prompts."""
 import json
-from collections import Counter
+import math
+from collections import Counter, defaultdict
 
-from dash import Input, Output, State, dcc, html
+from dash import ALL, Input, Output, State, dcc, html
+from dash.exceptions import PreventUpdate
 
-from app.sections.markets.market_view import MARKET_NAMES
+from app.sections.markets.market_view import MARKET_NAMES, NBA_COMBO_ORDER
+from sports_analytics.nba_markets import NBA_MARKETS
+from sports_analytics.nfl_markets import NFL_MARKETS
 
 INHERIT='__default__'
 GAME_METHODS=('PPP','EPA','ELO')
@@ -14,6 +18,10 @@ GAME_LABELS={'ELO':'ELO / Power Rating','PACE':'Pace & Possession (PACE)',
 PLAYER_LABELS={'WHP':'Weighted Historical Performance (WHP)','UO':'Usage & Opportunity (UO)',
                'OAM':'Opponent-Adjusted Matchup (OAM)','PGE':'Pace & Game Environment (PGE)',
                'PTR':'Playing-Time Rotation (PTR)','ILA':'Injury & Lineup Adjustment (ILA)'}
+MARKET_TYPES={'winner':'Game winner','spread':'Spreads','total':'Total points','team_totals':'Team totals',
+              'player_combos':'Combos','player_anytime_td':'Anytime touchdown scorer',
+              'player_1st_td':'First touchdown scorer','player_last_td':'Last touchdown scorer'}
+METRICS={'probability':('Probability (%)',0,100),'edge':('Edge (pp)',-100,100)}
 
 
 def game_methods(sport):
@@ -34,6 +42,19 @@ def player_options(sport=None, *, detailed=False):
 
 
 def register_controls(app, prefix, *, single=None, player_single=None):
+    from app.shell.navigation import scoped_callback
+
+    def quick_market_types(sport, previous):
+        if sport == previous or sport not in {'NBA','NFL','NCAAF'}:
+            raise PreventUpdate
+        return market_controls(prefix,sport), sport
+
+    page = 'market-summary' if prefix == 'summary' else prefix
+    quick_market_types.__name__ = prefix + '_quick_market_types'
+    scoped_callback(app, page, Output(prefix+'-quick-market-types','children'),
+                    Output(prefix+'-quick-market-sport','data'),
+                    Input('sport','value'), State(prefix+'-quick-market-sport','data'))(quick_market_types)
+
     def start(options, **settings):
         return '''function(sport,previous){
             const no=window.dash_clientside.no_update;
@@ -65,12 +86,30 @@ def scope(prefix,sport,game_id):
     return json.dumps([prefix,sport,str(game_id)],separators=(',',':'))
 
 
+def market_scope(prefix,sport):
+    return scope(prefix,sport,'')
+
+
+def pattern_fields(prefix):
+    return (dict(type=prefix+'-quick-prompt-method',scope=ALL,prompt=ALL),
+            dict(type=prefix+'-quick-prompt-threshold',scope=ALL,prompt=ALL,metric=ALL))
+
+
 def prompt_key(row):
     key=row['market_key'].removesuffix('_alternate')
     if key=='alternate_spreads':key='winner' if row.get('line')==0 else 'spread'
     elif key=='alternate_totals':key='total'
     subject=row.get('subject','') if key.startswith('player_') or key in {'winner','spread','team_totals'} else ''
     return json.dumps([key,subject],ensure_ascii=False,separators=(',',':'))
+
+
+def market_key(prompt):
+    kind,_=json.loads(prompt)
+    if kind in NBA_COMBO_ORDER:
+        kind='player_combos'
+    kind={'h2h':'winner','moneyline':'winner','spreads':'spread','totals':'total',
+          'alternate_team_totals':'team_totals'}.get(kind,kind)
+    return json.dumps([kind,None],separators=(',',':'))
 
 
 def catalog(rows):
@@ -85,36 +124,81 @@ def catalog(rows):
     return dict(sorted(prompts.items(),key=lambda item:(item[1]['player'],item[1]['label'].casefold())))
 
 
+def market_controls(prefix,sport):
+    game=['winner','spread','total','team_totals']
+    player_keys=(NBA_MARKETS if sport=='NBA' else NFL_MARKETS)
+    players=dict.fromkeys(market_key(prompt_key(dict(market_key=key))) for key in player_keys if key.startswith('player_'))
+    prompts={json.dumps([kind,None],separators=(',',':')):dict(label=MARKET_TYPES[kind],player=False) for kind in game}
+    for key in players:
+        kind,_=json.loads(key)
+        label=MARKET_TYPES.get(kind) or MARKET_NAMES.get(kind+'_alternate',MARKET_NAMES.get(kind,(kind,kind)))[1]
+        prompts[key]=dict(label=label,player=True)
+    return prompt_controls(prefix,prompts,market_scope(prefix,sport),inherit='Use default methods')
+
+
 def controls(prefix,rows,current_scope):
     prompts=catalog(rows)
     if not prompts:return html.P('No saved prompts are available for this game.',className='saved-market-empty')
+    return prompt_controls(prefix,prompts,current_scope,inherit='Use market methods')
+
+
+def prompt_controls(prefix,prompts,current_scope,*,inherit):
     sport=json.loads(current_scope)[1]
-    return html.Div([html.Div([
-        html.Label(prompt['label']),
-        dcc.Dropdown(id=dict(type=prefix+'-quick-prompt-method',scope=current_scope,prompt=key),
-            options=[dict(label='Use default methods',value=INHERIT),
-                     *(player_options(sport) if prompt['player'] else game_options(sport))],
-            value=[INHERIT],multi=True,clearable=True,placeholder='Skipped — choose methods to include',
-            persistence=True,persistence_type='session'),
-    ],className='field quick-prompt-method') for key,prompt in prompts.items()],className='quick-prompt-grid')
+
+    def field(label,control):
+        return html.Div([html.Label(label,htmlFor=json.dumps(control.id,sort_keys=True,ensure_ascii=False,
+                       separators=(',',':'))),control],className='field')
+
+    def card(key,prompt):
+        identity=dict(scope=current_scope,prompt=key)
+        methods=dcc.Dropdown(id=dict(type=prefix+'-quick-prompt-method',**identity),
+            options=[dict(label=inherit,value=INHERIT),*(player_options(sport) if prompt['player'] else game_options(sport))],
+            value=[INHERIT],multi=True,clearable=True,placeholder='Skipped',persistence=True,persistence_type='session')
+        return html.Fieldset([html.Legend(prompt['label']),field('Methods',methods),threshold_fields(identity)],
+                             className='quick-prompt-method')
+
+    def threshold_fields(identity):
+        return html.Div([field(label,dcc.Input(id=dict(type=prefix+'-quick-prompt-threshold',metric=metric,**identity),
+            type='number',step='any',placeholder='Inherit',
+            persistence=True,persistence_type='session')) for metric,(label,_,_) in METRICS.items()],
+            className='quick-prompt-thresholds')
+
+    return html.Div([card(key,prompt) for key,prompt in prompts.items()],className='quick-prompt-grid')
+
+
+def market_panel(prefix):
+    return html.Details([html.Summary('Settings by market type'),
+        html.P('Specific methods replace the defaults for that market. Blank thresholds inherit the defaults below. '
+               'Clear a method list to skip that market type.',
+               className='ppp-comparison-note'),
+        dcc.Store(id=prefix+'-quick-market-sport'),
+        html.Div(id=prefix+'-quick-market-types')],className='quick-prompt-panel')
+
+
+def prompt_inputs(values,identities,current_scope,*,ignore_stale):
+    if values is None and identities is None:return
+    if not isinstance(values,list) or not isinstance(identities,list) or len(values)!=len(identities):
+        raise ValueError('Wait for the prompt settings to finish loading.')
+    prefix,sport,_=json.loads(current_scope)
+    global_scope=market_scope(prefix,sport)
+    for value,identity in zip(values,identities):
+        if not isinstance(identity,dict):raise ValueError('Choose a valid game or player prompt.')
+        key=identity.get('prompt')
+        try:kind,subject=json.loads(key)
+        except (ValueError,TypeError):raise ValueError('Choose a valid game or player prompt.') from None
+        if not isinstance(kind,str) or (subject is not None and not isinstance(subject,str)):
+            raise ValueError('Choose a valid game or player prompt.')
+        if identity.get('scope')!=(global_scope if subject is None else current_scope):
+            if ignore_stale and subject is not None:continue
+            raise ValueError('Prompt settings belong to another game or sport. Wait for this view to finish loading.')
+        yield key,kind,identity,value
 
 
 def choices(values,identities,current_scope,*,ignore_stale=False):
-    if values is None and identities is None:return {}
-    if not isinstance(values,list) or not isinstance(identities,list) or len(values)!=len(identities):
-        raise ValueError('Wait for the prompt method choices to finish loading.')
     result={}
     sport=json.loads(current_scope)[1]
-    games=game_methods(sport)
-    for value,identity in zip(values,identities):
-        if identity.get('scope')!=current_scope:
-            if ignore_stale:continue
-            raise ValueError('Prompt choices belong to another game. Wait for this game to finish loading.')
-        key=identity['prompt']
-        try:kind,subject=json.loads(key)
-        except (ValueError,TypeError):raise ValueError('Choose a valid game or player prompt.') from None
-        if not isinstance(kind,str) or not isinstance(subject,str):raise ValueError('Choose a valid game or player prompt.')
-        supported=player_methods(sport) if kind.startswith('player_') else games
+    for key,kind,_,value in prompt_inputs(values,identities,current_scope,ignore_stale=ignore_stale):
+        supported=player_methods(sport) if kind.startswith('player_') else game_methods(sport)
         if not isinstance(value,list) or any(method not in (*supported,INHERIT) for method in value):
             raise ValueError('Choose supported methods for each game or player prompt.')
         methods=[method for method in supported if method in value]
@@ -122,8 +206,38 @@ def choices(values,identities,current_scope,*,ignore_stale=False):
     return dict(sorted(result.items()))
 
 
+def settings(values,identities,thresholds,threshold_ids,use_defaults,current_scope,*,ignore_stale=False):
+    if 'all' in (use_defaults or ()):return {}
+    methods=choices(values,identities,current_scope,ignore_stale=ignore_stale)
+    criteria={}
+    for key,_,identity,value in prompt_inputs(thresholds,threshold_ids,current_scope,ignore_stale=ignore_stale):
+        if value is None:continue
+        metric=identity.get('metric')
+        if metric not in METRICS or not valid_threshold(metric,value):
+            raise ValueError('Enter prompt probabilities from 0 to 100 and edge thresholds from -100 to 100.')
+        criteria.setdefault(key,{})[metric]=value/100
+    return {key:value for key,value in (('prompt_methods',methods),('prompt_criteria',criteria)) if value}
+
+
+def valid_threshold(metric,value):
+    _,low,high=METRICS[metric]
+    return (isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value) and low<=value<=high)
+
+
+def methods_for(prompt,defaults,overrides):
+    return overrides.get(prompt,overrides.get(market_key(prompt),defaults))
+
+
+def criteria_for(prompt,default,overrides):
+    return {**default,**overrides.get(market_key(prompt),{}),**overrides.get(prompt,{})}
+
+
+def referenced_methods(games,players,overrides):
+    return list(dict.fromkeys([*games,*players,*(method for values in overrides.values() for method in values)]))
+
+
 def plan(rows,game_methods,player_methods,overrides=None):
-    return {key:list((overrides or {}).get(key,player_methods if entry['player'] else game_methods))
+    return {key:list(methods_for(key,player_methods if entry['player'] else game_methods,overrides or {}))
             for key,entry in catalog(rows).items()}
 
 
@@ -134,19 +248,19 @@ def reduces_methods(methods,players,overrides,previous_methods,previous_players,
     selections=list(zip(defaults,previous_defaults))
     for prompt in overrides.keys() | previous_overrides.keys():
         is_player=json.loads(prompt)[0].startswith('player_')
-        selections.append((set(overrides.get(prompt,defaults[is_player])),
-                           set(previous_overrides.get(prompt,previous_defaults[is_player]))))
+        selections.append((set(methods_for(prompt,defaults[is_player],overrides)),
+                           set(methods_for(prompt,previous_defaults[is_player],previous_overrides))))
     return all(current <= previous for current,previous in selections) and any(
         current < previous for current,previous in selections)
 
 
-def consensus(rankings,assignments,rows,criteria,selection_key,combine,*,prompt=prompt_key,sides=1):
+def consensus(rankings,assignments,rows,criteria,selection_key,combine,*,prompt=prompt_key,sides=1,prompt_criteria=None):
     """Reuse each fitted method; intersect only the methods assigned to each prompt."""
     counts=Counter(prompt(row) for row in rows)
     indexed={method:{} for method in rankings}
     for method,ranked in rankings.items():
         for item in ranked['matches']:indexed[method].setdefault(prompt(item['row']),[]).append(item)
-    groups=[];excluded=0
+    groups=defaultdict(list);excluded=0
     for key,methods in assignments.items():
         total=counts[key]*sides
         if not methods:excluded+=total;continue
@@ -154,5 +268,13 @@ def consensus(rankings,assignments,rows,criteria,selection_key,combine,*,prompt=
         for method in methods:
             matches=indexed.get(method,{}).get(key,[])
             group.append((method,dict(matches=matches,evaluated=len(matches),unavailable=max(0,total-len(matches)))))
-        groups.append(group)
-    return {**combine(groups,criteria,selection_key),'excluded':excluded}
+        active=criteria_for(key,criteria,prompt_criteria or {})
+        groups[active['probability'],active['edge']].append(group)
+    result=dict(matches=[],evaluated=0,unavailable=0,consensus=True,excluded=excluded,
+                custom_criteria=any(key!=(criteria['probability'],criteria['edge']) for key in groups))
+    for (probability,edge),group in groups.items():
+        record=combine(group,dict(probability=probability,edge=edge),selection_key)
+        result['matches'].extend(record['matches'])
+        for key in ('evaluated','unavailable'):result[key]+=record[key]
+    result['matches'].sort(key=lambda item:(-item['edge'],-item['probability'],selection_key(item)))
+    return result

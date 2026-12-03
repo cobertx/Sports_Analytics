@@ -1,14 +1,20 @@
 """Shared dashboard chart styling."""
 
 import plotly.graph_objects as go
-from app.components.presentation import chart_style
+from app.components.presentation import TEMPLATE, chart_style
+
+
+# Empty charts need the theme's layout, but do not use any trace defaults.
+EMPTY_TEMPLATE = {'layout': TEMPLATE.layout.to_plotly_json()}
 
 
 def empty_figure(message="Load historical data to explore a team or player"):
     figure = go.Figure()
     figure.add_annotation(text=message, x=0.5, y=0.5, xref="paper", yref="paper", showarrow=False,
                           font={"color": "#9caec5", "size": 14})
-    return style_figure(figure)
+    style_figure(figure)
+    figure.layout.template = EMPTY_TEMPLATE
+    return figure
 
 
 def style_figure(figure):

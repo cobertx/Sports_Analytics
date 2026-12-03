@@ -20,15 +20,29 @@ import check_kalshi_analysis as kalshi
 
 
 def fields(prefix,sport,game_id,overrides):
-    ids=[dict(type=prefix+'-quick-prompt-method',scope=qm.scope(prefix,sport,game_id),prompt=key) for key in overrides]
+    ids=[dict(type=prefix+'-quick-prompt-method',scope=qm.scope(prefix,sport,'' if json.loads(key)[1] is None else game_id),
+              prompt=key) for key in overrides]
     return list(overrides.values()),ids
+
+
+def thresholds(prefix,sport,game_id,overrides):
+    values=[];ids=[]
+    for prompt,criteria in overrides.items():
+        for metric,value in criteria.items():
+            ids.append(dict(type=prefix+'-quick-prompt-threshold',metric=metric,prompt=prompt,
+                            scope=qm.scope(prefix,sport,'' if json.loads(prompt)[1] is None else game_id)))
+            values.append(value)
+    return values,ids
 
 
 def invoke(app,name,values,prompt_values,prompt_ids,trigger=None):
     key,meta=next((key,meta) for key,meta in app.callback_map.items()
                   if meta.get('callback') and meta['callback'].__wrapped__.__name__==name)
     def value(item):
-        if item['id'].startswith('{'):return prompt_values if item['property']=='value' else prompt_ids
+        if item['id'].startswith('{'):
+            if json.loads(item['id'])['type'].endswith('prompt-method'):
+                return prompt_values if item['property']=='value' else prompt_ids
+            return values.get('_threshold_values' if item['property']=='value' else '_threshold_ids',[])
         return wire_value(item,values)
     outputs=meta['output']
     result=app.server.test_client().post('/_dash-update-component',json=dict(output=key,
@@ -86,6 +100,101 @@ class PromptMethodChecks(TestCase):
         with self.assertRaisesRegex(ValueError,'another game'):
             qm.choices([['WHP']],ids,qm.scope('market','NBA','other'))
         with self.assertRaises(ValueError):qm.choices([],ids,scope)
+
+    def test_market_type_controls_and_threshold_inheritance(self):
+        rendered=qm.market_controls('market','NBA')
+        labels={c.children for c in fanduel.components(rendered) if c.__class__.__name__=='Legend'}
+        self.assertTrue({'Game winner','Spreads','Total points','Points','Rebounds','Combos'}<=labels)
+        inputs=[c for c in fanduel.components(rendered) if c.__class__.__name__=='Input']
+        self.assertEqual(len(inputs),2*len(labels))
+        self.assertTrue(all(c.persistence_type=='session' for c in inputs))
+        points=qm.prompt_key(dict(market_key='player_points_alternate',subject='Player A'))
+        group=qm.market_key(points)
+        tv,ti=thresholds('market','NBA','123',{group:{'probability':70,'edge':0},points:{'probability':80}})
+        scope=qm.scope('market','NBA','123')
+        settings=qm.settings([],[],tv,ti,[],scope)
+        self.assertEqual(qm.criteria_for(points,dict(probability=.75,edge=.05),settings['prompt_criteria']),
+                         dict(probability=.8,edge=0))
+        self.assertEqual(qm.settings([],[],tv,ti,['all'],scope),{})
+        with self.assertRaisesRegex(ValueError,'0 to 100'):
+            qm.settings([],[],[101,*tv[1:]],ti,[],scope)
+        with self.assertRaisesRegex(ValueError,'another game or sport'):
+            qm.settings([],[],tv,ti,[],qm.scope('market','NFL','123'),ignore_stale=True)
+
+    def test_fanduel_market_thresholds_apply_to_all_players_and_single_prompts_can_override(self):
+        f=self.fixture(fanduel.MispricingChecks)
+        first=dict(f.saved['rows'][0],group='Points',market='Points',market_key='player_points_alternate')
+        second=dict(first,subject='Player 1')
+        combo=dict(first,market='Points + Rebounds',market_key='player_points_rebounds_alternate')
+        spread,total=f.saved['rows'][-2:]
+        f.saved.update(sport='NBA',rows=[first,second,combo,spread,total])
+        for method in ('UO','OAM'):
+            f.player_services[method].forecast.return_value=SimpleNamespace(forecasts={},selection=lambda _:MarketProbability(.9,.1,0))
+        points_key=qm.prompt_key(first);points=qm.market_key(points_key)
+        combos=qm.market_key(qm.prompt_key(combo))
+        methods={points:['UO'],combos:['OAM']}
+        pv,pi=fields('market','NBA','123',methods)
+        tv,ti=thresholds('market','NBA','123',{points:{'probability':90},points_key:{'probability':80},
+            qm.market_key(qm.prompt_key(spread)):{'edge':40},qm.market_key(qm.prompt_key(total)):{'probability':79}})
+        values={'sport':'NBA','market-quick-filter':1,'market-quick-probability':85,'market-quick-edge':5,
+                'market-quick-game-methods':['PPP'],'market-quick-player-methods':['WHP'],'market-url':'#nba-game-123',
+                'market-snapshot':f.saved['pulled_at'],'market-category':FILTER_CATEGORY,'workspace-page':'market',
+                '_threshold_values':tv,'_threshold_ids':ti}
+        response=invoke(f.app,'request_quick_filter',values,pv,pi)
+        request=response['mispricing-request']['data'];values['mispricing-request']=request
+        self.assertEqual(request['prompt_criteria'][points],{'probability':.9})
+        output=invoke(f.app,'quick_filter_markets',values,pv,pi)
+        self.assertIn('3 qualifying selections',str(output))
+        self.assertIn('Custom thresholds apply',str(output))
+        with sqlite3.connect(f.source.path.with_name('filtered_results.sqlite3')) as db:
+            saved=json.loads(db.execute('SELECT payload FROM quick_runs').fetchone()[0])
+        self.assertEqual(saved['request']['prompt_criteria'],request['prompt_criteria'])
+        self.assertEqual({row['method'] for row in saved['matches']},{'UO','OAM','PPP'})
+        self.assertFalse(any(row['selection'].startswith('Player 1') for row in saved['matches']))
+        self.assertIn('Click Quick Filtering',str(invoke(f.app,'quick_filter_markets',
+            {**values,'_threshold_values':[99,*tv[1:]]},pv,pi,json.dumps(ti[0],sort_keys=True,separators=(',',':'))+'.value')))
+        global_values={**values,'market-quick-filter':2,'market-quick-all-defaults':['all']}
+        uniform=invoke(f.app,'request_quick_filter',global_values,pv,pi)['mispricing-request']['data']
+        self.assertFalse({'prompt_methods','prompt_criteria'} & uniform.keys())
+        uniform_results=invoke(f.app,'quick_filter_markets',{**global_values,'mispricing-request':uniform},pv,pi)
+        self.assertIn('1 qualifying selections',str(uniform_results))
+
+    def test_kalshi_market_thresholds_apply_to_both_contract_sides(self):
+        f=self.fixture(kalshi.KalshiFilterCallbacks)
+        f.snapshot['rows'].append(dict(f.snapshot['rows'][0],ticker='KXNFLPASSYDS-PLAYER',
+            event_ticker='KXNFLPASSYDS-26OCT25PITNO',event_title='Test Quarterback: Yards',line=20,
+            category='Passing Props',strike_type='greater_or_equal'))
+        targets=prompt_targets(f.game,f.snapshot)
+        totals=qm.market_key(qm.prompt_key(next(iter(targets.values()))))
+        passing=qm.market_key(qm.prompt_key(targets['KXNFLPASSYDS-PLAYER']))
+        f.players['UO'].forecast.return_value=SimpleNamespace(forecasts={},selection=lambda _:MarketProbability(.9,.1,0))
+        pv,pi=fields('kalshi','NFL',f.game['id'],{totals:['EPA'],passing:['UO']})
+        tv,ti=thresholds('kalshi','NFL',f.game['id'],{totals:{'probability':100},passing:{'probability':80}})
+        scan,_=quick_scan(f,kalshi.quick_request(),0,-100,['PPP'],['WHP'],f.game,None,pv,pi,tv,ti)
+        self.assertEqual([(row['row']['ticker'],row['side'],row['method']) for row in scan['ranked']['matches']],
+                         [('KXNFLPASSYDS-PLAYER','yes','UO')])
+        self.assertTrue(scan['ranked']['custom_criteria'])
+        f.engines['EPA'].forecast.assert_called_once()
+        f.engines['PPP'].forecast.assert_not_called()
+
+    def test_market_summary_http_uses_market_types_for_different_providers(self):
+        import check_market_summary as summary
+        f=self.fixture(summary.SummaryCallbackChecks)
+        self.addCleanup(f.app._summary_quick_jobs.queue.shutdown)
+        total=qm.market_key(qm.prompt_key(dict(market_key='alternate_totals')))
+        passing=qm.market_key(qm.prompt_key(dict(market_key='player_pass_yds_alternate')))
+        pv,pi=fields('summary','NFL','123',{total:['EPA'],passing:['UO']})
+        tv,ti=thresholds('summary','NFL','123',{total:{'probability':100}})
+        values={'sport':'NFL','summary-quick-run':1,'summary-quick-game-methods':['PPP'],'summary-quick-player-methods':['WHP'],
+                'summary-quick-probability':50,'summary-quick-edge':0,'summary-quotes':f.data,'summary-game':'123',
+                'summary-category':'Quick Filtering','workspace-page':'market-summary','_threshold_values':tv,'_threshold_ids':ti}
+        response=invoke(f.app,'summary_quick_submit',values,pv,pi)
+        request=response['summary-quick-request']['data']
+        self.assertEqual(request['prompt_criteria'],{total:{'probability':1}})
+        ranked=f.app._summary_quick_jobs.wait(request['job'],10)
+        self.assertTrue(ranked['custom_criteria'])
+        self.assertEqual({r['method'] for r in ranked['matches']},{'PPP','UO'})
+        self.assertFalse(any(qm.market_key(qm.prompt_key(r['target']))==total for r in ranked['matches']))
 
     def test_fanduel_mixed_assignments_http_save_consensus_and_changed_choices(self):
         f=self.fixture(fanduel.MispricingChecks)

@@ -388,10 +388,12 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
         signature=[bundle['id'],method,player_method,category,analysis.POLICY_VERSION]
         if signature==previous:raise PreventUpdate
         rows=models['rows'] if ready else analysis.clean(analysis.entries(bundle))
-        return [html.P('Sportsbook probabilities exclude pushes. Exchange probabilities keep each binary contract’s equality outcome. '
+        note = ('Model estimates and edge use the selected DraftKings snapshot. A dash indicates an unavailable estimate.'
+                if bundle.get('mode')=='draftkings' else
+                'Sportsbook probabilities exclude pushes. Exchange probabilities keep each binary contract’s equality outcome. '
                        'Different settlement rules can produce different estimates for similar-looking lines. The right-hand estimates use the quote '
-                       'with the highest calculated edge; its provider is named below the edge. Unsupported targets remain visible without estimates.',
-                       className='ppp-comparison-note'),*view.sections(bundle,rows,category)],signature
+                       'with the highest calculated edge; its provider is named below the edge. Unsupported targets remain visible without estimates.')
+        return [html.P(note,className='ppp-comparison-note'),*view.sections(bundle,rows,category)],signature
 
     app.clientside_callback('''function(bundle, category, selected, sport, method, player, models, rendered,hash){
         const mode=window.dash_clientside.market_transition.summary_mode(hash);
@@ -442,6 +444,7 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
             applied={}
         criteria=applied.get('criteria')
         quick_rows=quick_status=None
+        quick_custom_criteria=False
         highlight_scope=applied.get('applied_at')
         if (quick and quick.get('job') and (quick.get('sport'),quick.get('game_id'))==(sport,selected)
                 and quick.get('applied_at',0)>=(highlight_scope or 0)):
@@ -457,12 +460,14 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
                     quick_status='Quick Filtering highlights are unavailable. Run Quick Filtering again.'
                 else:
                     quick_rows=ranked['matches']
+                    quick_custom_criteria=ranked.get('custom_criteria',False)
             highlight_scope=[quick['job'],quick_status]
         scope=[bundle['id'],method,player_method,models.get('render_id') if ready else None,ready,waiting,highlight_scope]
         if scope==previous:raise PreventUpdate
         rows=models['rows'] if ready else analysis.entries(bundle)
         return summary_probability.panel(bundle,rows,method,waiting,criteria=criteria,quick_rows=quick_rows,
-                                         quick_status=quick_status,distributions=models.get('game_distributions') if ready else None),scope
+                                         quick_status=quick_status,distributions=models.get('game_distributions') if ready else None,
+                                         quick_custom_criteria=quick_custom_criteria),scope
 
     @app.callback(Output('summary-prop-result','children'),Input('summary-prop-request','data-selection'),
                   Input('summary-quotes','data'),Input('summary-models','data'),Input('summary-category','value'),
@@ -536,6 +541,7 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
                 row=lookup.get((provider,source_index,side))
                 if row:
                     values_by_row[json.dumps([provider,source_index,side],separators=(',',':'))]=[
-                        view.markup(view.metric_values(row,metric)) for metric in view.METRICS]
+                        view.markup(view.metric_values(row,metric,show_provider=bundle.get('mode')!='draftkings'))
+                        for metric in view.METRICS]
             values.append(json.dumps(values_by_row,separators=(',',':')))
         return values

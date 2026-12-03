@@ -13,7 +13,7 @@ from unittest.mock import Mock,patch
 import pandas as pd
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from scripts.callback_fixtures import callback_functions,wire_value
+from scripts.callback_fixtures import callback_functions,historical_choices,wire_value
 from sports_analytics.data import DataSourceError,Query,fetch
 from sports_analytics.historical_links import history_href
 from sports_analytics.nba_espn import load,identities,IDENTITIES
@@ -193,9 +193,7 @@ class PromptLandingChecks(TestCase):
             self.service._refresh.tasks.join()
             dataset=self.cb['load_data'](0,0,'NBA',SEASON-1,'team','postseason',None,5,'historical',None,self.href)[0]
         request.assert_called_once_with(Query('NBA',SEASON,'player'))
-        entity=self.cb['select_options'](dataset,ALL_TEAMS,None,self.href)[1]
-        category=self.cb['select_categories'](dataset,entity,ALL_TEAMS,None,None,self.href)[1]
-        metric=self.cb['select_metrics'](dataset,entity,ALL_TEAMS,category,None,self.href)[1]
+        _,entity,_,metric=historical_choices(self.cb,dataset,ALL_TEAMS,route=self.href)
         figure,cards,records,_=self.cb['analyze'](dataset,entity,metric,5,ALL_TEAMS,self.href,'historical')
         self.assertEqual((entity,metric),('201935','pts'))
         self.assertEqual(len(records),1);self.assertEqual(records[0]['pts'],16)

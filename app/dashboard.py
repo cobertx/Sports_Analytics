@@ -61,6 +61,7 @@ from app.sections.information.information_view import layout as information_layo
 from sports_analytics.game_information import GameInformationService
 from app.sections.information.game_information_view import register as register_game_information
 from sports_analytics.pnl import Ledger
+from sports_analytics.kalshi_pnl import KalshiPnlSync
 from app.sections.pnl.pnl_view import layout as pnl_layout,register as register_pnl
 from sports_analytics.usage_log import ApiUsageLog
 from sports_analytics.ppp_service import PPPMarketService
@@ -100,6 +101,7 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
     availability_service=availability_service or AvailabilityAdjuster(data=service)
     game_information_service=game_information_service or GameInformationService(information_service)
     ledger=ledger or Ledger()
+    kalshi_pnl_sync = KalshiPnlSync(ledger)
     in_game_service = in_game_service or InGameService(data=service)
     kalshi_service = kalshi_service or KalshiService(background=True)
     polymarket_service = polymarket_service or PolymarketService(background=True)
@@ -185,6 +187,8 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
         dcc.Store(id='historical-cache-pending',data=False),dcc.Interval(id='historical-cache-poll',interval=500,disabled=True),
         dcc.Store(id='historical-render-scope'),dcc.Store(id='career-job'),
         dcc.Interval(id='career-poll',interval=500,n_intervals=0,disabled=True),
+        dcc.Store(id='historical-all-job'),
+        dcc.Interval(id='historical-all-poll',interval=250,n_intervals=0,disabled=True),
         dcc.Store(id='nav-active'),*[dcc.Store(id='nav-'+page+suffix) for page in PAGES for suffix in ('','-active')],
         html.Div([dcc.Input(id='workspace-page',type='hidden',value='historical'),
                   dcc.Input(id='entity-type',type='hidden',value='team')],style={'display':'none'}),
@@ -264,7 +268,7 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
                         information_layout(),
                     ], id="sport-pages"),
                     odds_layout(),
-                    pnl_layout(),
+                    pnl_layout(kalshi_pnl_sync.configured),
                 ], className="page-content"),
             ], className="page-shell"),
             html.Footer("NBA / NFL / NCAAF · Displayed times in EDT (UTC−4)")
@@ -324,7 +328,7 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
     register_performance(app,backtesting_service)
     register_information(app,information_service)
     register_game_information(app,game_information_service)
-    register_pnl(app,ledger)
+    register_pnl(app,ledger,kalshi_pnl_sync,service,backtesting_service)
     register_structure(app,structure_service)
     register_comparison_callbacks(app,backtesting_service)
     register_in_game_callbacks(app,in_game_service)
@@ -340,6 +344,7 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
                             quick_jobs=filter_jobs.tasks,method_revision=method_revision)
     register_filtered_results(app,filtered_results_service)
     app._history_updates=history_updater
+    app._kalshi_pnl_sync=kalshi_pnl_sync
     game_data_monitor.register(app, GameDataStatus(service, history_updater.root/'data/modeling'))
 
     @app.server.get('/api/history-updates')

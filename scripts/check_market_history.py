@@ -10,7 +10,7 @@ import tempfile
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.callback_fixtures import callback_functions,wire_value
+from scripts.callback_fixtures import callback_functions,historical_choices,wire_value
 from app.dashboard import create_app
 from app.sections.historical.callbacks import ALL_TEAMS
 from sports_analytics.historical_links import history_href, history_target, target_entity, target_metric, market_metrics
@@ -168,18 +168,15 @@ class MarketHistoryChecks(TestCase):
         self.assertEqual(cb['historical_market_scope'](href)[0:2],(2026,'regular'))
         with patch('app.sections.historical.callbacks.ctx',SimpleNamespace(triggered_id='sport')):
             dataset=cb['load_data'](0,0,'NFL',2026,'player','regular','Michigan',None,'historical')[0]
-        self.assertEqual(cb['select_player_teams'](dataset,'DEN',href)[1],ALL_TEAMS)
-        entity=cb['select_options'](dataset,ALL_TEAMS,'a',href)[1]
-        self.assertEqual(entity,'j')
-        category=cb['select_categories'](dataset,entity,ALL_TEAMS,'passing','passing_yards',href)[1]
-        metric=cb['select_metrics'](dataset,entity,ALL_TEAMS,category,'receptions',href)[1]
+        team,entity,category,metric=historical_choices(cb,dataset,'DEN','a','passing','receptions',href)
+        self.assertEqual((team,entity),(ALL_TEAMS,'j'))
         self.assertEqual((category,metric),('receiving','receiving_yards'))
         chart,cards,records,columns=cb['analyze'](dataset,entity,metric,3,ALL_TEAMS)
         self.assertEqual(len(records),7)
         self.assertTrue(all(r['receiving_yards']<100 for r in records))
         self.assertTrue(chart.data)
         missing=history_href('NFL','player','Unknown Player','player_reception_yds_alternate')
-        self.assertIsNone(cb['select_options'](dataset,ALL_TEAMS,'a',missing)[1])
+        self.assertIsNone(historical_choices(cb,dataset,ALL_TEAMS,'a',route=missing)[1])
         self.assertIn('No unique match',cb['historical_market_status'](dataset,None,None,missing))
 
     def test_exact_combination_stats_team_margins_totals_and_missing_components(self):
@@ -209,8 +206,7 @@ class MarketHistoryChecks(TestCase):
         self.assertEqual(cb['statistics_modes']('NCAAF',href,'team'),'player')
         dataset=cb['load_data'](0,0,'NCAAF',2026,'player','regular','Michigan',None,'historical')[0]
         self.service.load.assert_not_called()
-        self.assertEqual(cb['select_options'](dataset,ALL_TEAMS,None,href)[1],'j')
-        self.assertEqual(cb['select_categories'](dataset,'j',ALL_TEAMS,None,None,href)[1],'receiving')
+        self.assertEqual(historical_choices(cb,dataset,ALL_TEAMS,route=href)[1:3],('j','receiving'))
         self.assertEqual(len(cb['analyze'](dataset,'j','receiving_yards',3,ALL_TEAMS)[2]),7)
         self.assertEqual(cb['prepare_college_selection'](dataset,'j',0,'historical'),'')
         team=history_href('NCAAF','team','Michigan Wolverines','alternate_spreads')
@@ -223,21 +219,24 @@ class MarketHistoryChecks(TestCase):
                 'metric-group':'receiving','metric':'receptions'}
         with self.app.server.test_client() as client:
             self.assertEqual(client.get('/_dash-layout').status_code,200)
-            for name in ['select_options','select_categories','select_metrics']:
-                key,meta=next((k,m) for k,m in self.app.callback_map.items()
-                    if m.get('callback') and m['callback'].__wrapped__.__name__==name)
-                output=meta['output']
+            key,meta=next((k,m) for k,m in self.app.callback_map.items()
+                if m.get('callback') and m['callback'].__wrapped__.__name__=='historical_selectors')
+            def choose(trigger):
                 response=client.post('/_dash-update-component',json=dict(output=key,
-                    outputs=[dict(id=o.component_id,property=o.component_property) for o in output],
+                    outputs=[dict(id=o.component_id,property=o.component_property) for o in meta['output']],
                     inputs=[dict(**item,value=wire_value(item,values)) for item in meta['inputs']],
                     state=[dict(**item,value=wire_value(item,values)) for item in meta['state']],
-                    changedPropIds=['market-url.hash']))
+                    changedPropIds=[trigger]))
                 self.assertEqual(response.status_code,200,response.get_data(as_text=True))
-                data=response.get_json()['response']
-                if name=='select_options':
-                    values['entity']=data['entity']['value'];self.assertEqual(values['entity'],'j')
-                elif name=='select_categories':self.assertEqual(data['metric-group']['value'],'receiving')
-                else:self.assertEqual(data['metric']['value'],'receiving_yards')
+                return response.get_json()['response']
+            data=choose('nav-historical.data')
+            self.assertEqual(data['entity']['value'],'j')
+            self.assertEqual(data['metric-group']['value'],'receiving')
+            self.assertEqual(data['metric']['value'],'receiving_yards')
+            values.update({'entity':'j','metric-group':'passing'})
+            data=choose('metric-group.value')
+            self.assertNotIn('entity',data)
+            self.assertNotIn('metric-group',data)
 
 
 if __name__=='__main__':main()

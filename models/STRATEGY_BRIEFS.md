@@ -1,0 +1,211 @@
+# Sports Analytics strategy briefs
+
+Each supported method and sport has a strategy brief and a sport-specific implementation overview. The PDF build adds the detailed implementation notes from the method and sport documentation.
+
+## WHP NBA
+
+Use Weighted Historical Performance as a transparent benchmark for NBA player props. It estimates the player's recent level with recency and season weights, shrinks sparse estimates toward prior history, and turns forecast uncertainty into probabilities at a saved line. Assess calibration across markets and sample sizes on held-forward appearances, especially after a sustained role change.
+
+### Implementation
+
+Prepare NBA player-game box scores, resolve player and team identity, and restrict records to those available before the saved quote cutoff. The shared WHP engine fits weighted production or workload estimates and uses earlier forecast errors for uncertainty. The prediction service records probabilities, fair odds, edge, inputs, and the saved snapshot identity.
+
+## WHP NFL
+
+Use Weighted Historical Performance as a baseline for football volume, yardage, receptions and other supported player markets. Recent comparable workloads are particularly important in an NFL sample with few games and frequent role shifts. Evaluate results by position and market using chronological replay and include eligible games in which the target statistic was zero.
+
+### Implementation
+
+The NFL history adapter supplies saved player boxes and workload fields. WHP uses expected workload where the market supports it and a weighted direct estimate where applicable. The pricing layer uses observed forecast errors and separates pushes from wins and losses at an integer line. Verify source availability and sample eligibility before interpreting a missing estimate.
+
+## WHP NCAAF
+
+Use Weighted Historical Performance to benchmark player props for the selected college teams. Inspect school and player coverage at the quote date and pay particular attention to transfers and new-season roles. Evaluate position-appropriate workloads, eligible zero-stat appearances, and sample size by market.
+
+### Implementation
+
+Prepare the selected schools' saved CFBD boxes and relevant transfer data. The college adapter supplies scoped player history to WHP and uses point-in-time eligibility. The saved-game prediction service prices supported props using the same WHP probability calculation as other sports while retaining college inputs and coverage checks.
+
+## UO NBA
+
+Usage & Opportunity separates team volume, player minutes and allocation, and conversion from opportunities to box-score production. Use it to diagnose whether a prop estimate changes because the expected role or conversion changes. Assess probability calibration and player workload accuracy across chronological NBA replays.
+
+### Implementation
+
+Build the NBA opportunity and efficiency inputs from saved team and player boxes. The model jointly samples team pools and player shares, allocates integer opportunities, and draws conversion and other rate uncertainty before settling simulated totals at the saved line. Shared scenarios preserve dependence across a player's component statistics.
+
+## UO NFL
+
+Usage & Opportunity models the path from team plays to pass or rush volume, player opportunities, and conversion or yards. Use the resulting distribution to compare players with different workload and efficiency profiles, especially where a high conversion rate rests on a small share of a team's offense. Check chronological calibration by position and market.
+
+### Implementation
+
+The NFL adapter prepares ordered team and player history. Team play and play-type scenarios feed position-appropriate carries, attempts, targets and receiving opportunities, then apply sampled efficiency and yardage. The saved-market service derives prop probabilities and fair odds from the simulated distribution at the recorded line.
+
+## UO NCAAF
+
+Use college Usage & Opportunity to separate team workload, a player's opportunity share, and conversion. The model is suitable for testing workload assumptions in selected-school samples. Review depth chart changes and coverage for transfers before comparing the output with WHP.
+
+### Implementation
+
+The college adapter bootstraps saved team workloads and player role shares with recency weights, then simulates conversion and yardage. Shared bootstrap quantiles couple the two teams' volume scenarios. Use the NCAAF saved-game preparation and forecast workflow for scoped CFBD player inputs.
+
+## OAM NBA
+
+Opponent-Adjusted Matchup estimates changes in opportunities and efficiency after accounting for the defenses a team has previously faced. Use it to test whether an upcoming opponent moves the estimate away from a context-neutral baseline. Monitor the strength of the fitted matchup evidence and compare against WHP and UO in chronological replays.
+
+### Implementation
+
+The NBA adapter supplies earlier team and player boxes to the schedule-adjusted defense and opportunity models. Actual-versus-expected component histories are constructed chronologically. Shrunk defensive effects adjust neutralized opportunities and conversion when generating simulated outcomes. The saved prediction service records the applied matchup information and final probabilities.
+
+## OAM NFL
+
+Opponent-Adjusted Matchup separates defensive effects on how many chances an offense gets from effects on what it gains from those chances. Use component and position profiles where there is support and inspect the degree of shrinkage when a matchup looks unusually strong. Evaluate against unadjusted player models out of sample.
+
+### Implementation
+
+Fit chronological schedule-adjusted actual-versus-expected football components from saved team and player data. Neutralize prior performance before applying the upcoming defense's shrunk effect once. The NFL implementation uses position-aware profiles where eligible and passes adjusted opportunity and efficiency distributions to prop pricing.
+
+## OAM NCAAF
+
+Use college Opponent-Adjusted Matchup to evaluate how the next defense changes a player's expected opportunities and conversion. The reference cohort comprises selected schools and their saved opponents. Treat sparse component profiles as limited evidence and compare the forecast with college UO on the same point-in-time sample.
+
+### Implementation
+
+The college path fits lagged actual-versus-expected defense components for pass share, completion, receiving and rushing efficiency, and interceptions. It neutralizes historical rates, then applies uncertain shrunk opponent effects using eligible defense games. Both upcoming defenses need usable profiles.
+
+## PGE NBA
+
+Pace & Game Environment estimates how expected possessions, game script and possible overtime alter NBA player opportunity. Use it for props sensitive to playing time and game volume. Check results against UO under the same quote cutoff and review calibration by projected pace and role.
+
+### Implementation
+
+Fit regulation volume using lagged NBA team and opponent data, with historical duration and possession inputs. Sample paired volume and score-script scenarios, then condition player opportunity and conversion on each scenario. The saved service uses the simulated distribution to price the quote and records the settings and input fingerprint.
+
+## PGE NFL
+
+Pace & Game Environment examines how team volume and lead or trail scenarios affect passing, rushing and player opportunities. Use it when the flow of the game may shift the prop distribution materially. Check which historical play source was available and evaluate model performance on chronological, point-in-time inputs.
+
+### Implementation
+
+The NFL path uses saved play-by-play to identify play types, sacks and scrambles when available, and labels the team box-score fallback. It fits regulation volume, samples paired opponent scenarios and allocates opportunities under the simulated game script. Prop probabilities come from the final seeded distribution.
+
+## PGE NCAAF
+
+Use college Pace & Game Environment to test how paired play volume and score scripts affect player opportunities. It requires a larger joint cohort than a simple recent-workload baseline. Inspect which schools contribute to calibration and compare the output with college UO under identical cutoffs.
+
+### Implementation
+
+Fit the lagged and partially pooled college pace model on paired full-game NCAA plays and score margins. Reuse held-forward paired residuals to simulate volume and game script before sampling player roles. The full-game source includes college overtime within the recorded volume.
+
+## PTR NBA
+
+Playing-Time Rotation treats a player's minutes and chance to appear as distinct drivers of NBA prop uncertainty. Compare projected minutes and conditional prop probabilities against observed appearances. Use the model as a rotation-sensitive alternative when recent team boxes support stable estimates of role.
+
+### Implementation
+
+Sample complete historical team rotations, normalize recorded overtime and reallocate the 240 regulation minutes under per-player caps. Scale each player's shares with sampled minutes and allocate integer team event pools. Report participation and conditional minutes separately from the prop's win, loss, and push probabilities.
+
+## ILA NBA
+
+Injury & Lineup Adjustment evaluates NBA player-prop sensitivity to teammates being available, absent or limited. Use timestamped evidence and review the weight of matching role samples. Compare alternative documented scenarios and inspect participation separately from conditional prop probabilities.
+
+### Implementation
+
+Resolve the latest eligible timestamped injury packet and an optional saved lineup scenario at the quote cutoff. Build feasible 240-minute rotations, infer role and shooting changes from historical teammate-presence cohorts, and shrink sparse evidence toward pooled rates. Save source timestamps, matched role weight, participation and minutes estimates for replay.
+
+## PPP NBA
+
+Forecast NBA matchups by combining scoring efficiency per possession with a common possession forecast. Inspect whether a projected total reflects pace, efficiency, or both. Evaluate score, margin and total calibration on earlier-held-out NBA games, including integer spread and total pushes.
+
+### Implementation
+
+The NBA PPP module estimates possessions from team boxes, fits the NBA-specific opponent-adjusted efficiency baseline and projects a shared pace. The saved NBA service calibrates score errors chronologically and returns moneyline, spread and total probabilities with sport-specific settlement rules.
+
+## PPP NFL
+
+Forecast NFL scoring by separating offensive scoring per play from the chances created by projected drives and plays. Use the offense, defense and volume components to understand which assumptions drive the spread or total. Evaluate on chronologically held-forward games with realistic spread and total pushes.
+
+### Implementation
+
+Prepare NFL play and drive observations and fit the joint log-link offensive and defensive scoring-per-play ratings. Estimate shared drive and play opportunities, account for eligible non-offensive scoring, and fit chronological score errors for margin and total probabilities. The saved-market service prices the actual quote and stores the input context.
+
+## PPP NCAAF
+
+Use college PPP to compare opponent-adjusted scoreboard scoring per play and projected pace for the selected schools. Validate within the scope of the available school cohort and monitor how early-season samples affect the estimates. Compare with college PPA and Elo on the same cutoffs.
+
+### Implementation
+
+The college PPP module fits regularized log-link scoring per play from saved CFBD team rows. Its play forecast averages own offensive plays and opposing defensive plays. The college calibration path fits score errors chronologically and prices football margins and totals with integer pushes.
+
+## EPA NBA
+
+Use event-based expected possession value to evaluate how on-court events change the expected scoring of a possession, then apply adjusted team efficiency and pace to a pregame forecast. Inspect data reconstruction readiness and held-forward calibration before interpreting apparent matchup advantages.
+
+### Implementation
+
+Reconcile saved public event feeds with scoreboard and box totals before reconstructing possession labels. Fit expected remaining possession value from pre-action state, derive signed team residual rates, and combine the resulting efficiencies with a shared-pacing model. The NBA EPA service uses distinct inputs, archives and chronological score-error calibration.
+
+## EPA NFL
+
+Expected Points Added measures changes in expected scoring across plays. Use separate passing and rushing components to explain matchup efficiency and the scoring bridge. Evaluate score and probability calibration at the saved quote rather than interpreting a raw EPA advantage as a spread on its own.
+
+### Implementation
+
+Aggregate signed NFL passing and rushing EPA with qualifying play exposures. Fit weighted ridge team effects and the EPA-specific scoring bridge, then combine projected play mix and volume. Earlier held-forward score errors determine uncertainty and support push-aware pricing of the saved line.
+
+## EPA NCAAF
+
+Use college PPA to translate signed provider play efficiency into pregame scoring estimates for a selected-school cohort. Monitor provider coverage and qualification rules before comparing teams. Validate college PPA independently from NFL EPA and NBA event-based EPV.
+
+### Implementation
+
+The NCAAF EPA module uses saved CFBD game PPA and provider-defined qualifying plays. It retains negative observations, estimates offense and opposing defense effects, and fits a nonnegative scoring-per-play bridge. Chronological college calibration produces probability estimates from the saved quotes.
+
+## ELO NBA
+
+Use Elo and power ratings as a transparent NBA team-strength benchmark. The rating and point-margin signals inform winners and spreads, while a related scoring and pace model supplies totals. Validate calibration across season transitions and on held-forward NBA box scores.
+
+### Implementation
+
+The NBA configuration updates sequential neutral ratings from prior results and fits weighted regularized point margins. A separate positive scoring and shared-pacing model supplies the score and total signal. Chronological calibration reconciles the first-stage forecasts and keeps NBA archives and settings scoped to the sport.
+
+## ELO NFL
+
+Use Elo to benchmark NFL win strength and compare how point-margin and per-opportunity scoring models respond to the same matchup. Examine season carryover and confidence in early-season ratings. Replay prior quotes with data available at the quoted time for a fair comparison with NFL PPP or EPA.
+
+### Implementation
+
+Run the NFL Elo configuration on saved results in chronological order with regularized power margins and a separate positive efficiency and drive-based scoring engine. Fit the reconciliation on earlier prediction errors. The NFL forecast service preserves season settings, archived inputs and push-aware outputs.
+
+## ELO NCAAF
+
+Use college-specific Elo and power margins as a selected-school rating baseline. Compare spreads and totals against college PPP and PPA on a consistent cohort and evaluate the contribution of previous seasons. Sparse or changing schedules require particular care when comparing teams.
+
+### Implementation
+
+The college Elo configuration applies its own seasonal carry, ridge scoring margins, and reconciliation. Positive scoring rates are measured per play through a shared scoring adapter. College CSV drive fields retain their original definitions and probabilities use the college chronological score errors.
+
+## PACE NBA
+
+Pace & Possession forecasts an NBA game's shared regulation pace and the two teams' scoring efficiencies. Use the joint score distribution to evaluate game totals, team totals, spreads and moneylines consistently. Inspect tradeoffs between pace uncertainty and scoring uncertainty in held-forward NBA games.
+
+### Implementation
+
+Prepare duration-aware team boxes and estimate possessions from shooting, rebounding and turnovers. Fit regularized team tempo and log-efficiency regressions, estimate held-forward pace errors and correlated scoring errors, then simulate seeded score pairs with time-scaled overtime. Store integer score and margin counts for probability, push and interval calculations.
+
+## AODE NBA
+
+Adjusted Offensive & Defensive Efficiency expresses offense and defense in points per 100 possessions around a league baseline. It is useful for explaining whether a matchup forecast comes from scoring production, defensive suppression, or volume. Compare it with NBA PACE and Four Factors using identical point-in-time replays.
+
+### Implementation
+
+Fit additive ridge offense, opposing defense and venue terms to duration-aware NBA observations. Use the shared PACE estimator for possessions and held-forward regulation games for paired scoring-rate calibration. Simulate score pairs, shared volume and time-scaled overtime, then archive rated inputs, settings and push-aware market outputs.
+
+## FF NBA
+
+Four Factors explains NBA scoring through shooting, turnovers, offensive rebounds and free-throw pressure. Use it when understanding the components of a matchup matters alongside the final price. Check each factor's held-forward errors and compare market calibration against AODE and PACE.
+
+### Implementation
+
+Fit factor-specific exposure-weighted regularized offense, defense and venue effects. Combine projected factors and free-throw accuracy with the box-score scoring and possession identities. Draw paired factor and pace errors from held-forward games, reconcile efficiency with shared pace, and simulate seeded full-game score pairs for pricing.

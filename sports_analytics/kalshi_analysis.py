@@ -290,7 +290,7 @@ def prompt_targets(game,snapshot):
 
 
 def quick_calculate(game, snapshot, selected, methods, player_methods, criteria, game_forecast, player_forecast,
-                    prompt_methods=None,report=None,*,evaluate_method=None):
+                    prompt_methods=None,report=None,*,evaluate_method=None,prompt_criteria=None):
     """Fit each selected method once, with the same quotes and historical cutoff."""
     try:
         source,mapped=prepare_targets(game,snapshot)
@@ -330,7 +330,7 @@ def quick_calculate(game, snapshot, selected, methods, player_methods, criteria,
     if report:report(85,'Applying thresholds and ranking selections')
     ranked=quick_methods.consensus({method:record[0] for method,record in forecasts.items()},assignments,
         snapshot['rows'],criteria,lambda item:(item['row']['ticker'],item['side']),consensus_rankings,
-        prompt=lambda row:prompts[row['ticker']],sides=2)
+        prompt=lambda row:prompts[row['ticker']],sides=2,prompt_criteria=prompt_criteria)
     ranked['player_lines']=[row for _,_,rows,_ in forecasts.values() for row in rows]
     ranked['player_fits']={method:record[3] for method,record in forecasts.items() if record[3]}
     errors=list(dict.fromkeys(error for _,messages,_,_ in forecasts.values() for error in messages))

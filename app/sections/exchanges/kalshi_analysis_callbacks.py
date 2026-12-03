@@ -15,7 +15,7 @@ from sports_analytics import market_summary as summary_analysis
 from app.sections.market_summary import summary_probability
 from app.sections.markets import quick_methods
 from app.sections.markets.market_view import probability_text
-from app.sections.markets.mispricing import criteria_values, selected_methods, method_details, quick_progress
+from app.sections.markets.mispricing import criteria_values, selected_methods, method_details, quick_progress, quick_threshold_text
 from app.sections.exchanges.kalshi_view import href,route,odds_text,comparison_rows,prop_lines,prop_outcome,table as quote_table
 from sports_analytics.kalshi_labels import selection,selection_rows
 from app.sections.market_structure.market_structure_link import line_actions
@@ -63,8 +63,7 @@ def results(snapshot, ranked, criteria, models):
         ],className='mispricing-table'),className='mispricing-table-scroll',tabIndex=0,role='region',
             **{'aria-label':f'Filtered selections starting at rank {start}'})
     return html.Div([
-        html.Div(f"{len(matches)} qualifying selections. Estimated probability > {100*criteria['probability']:g}% and "
-                 f"edge > {100*criteria['edge']:g} pp. {ranked['evaluated']} evaluated; "
+        html.Div(f"{len(matches)} qualifying selections. {quick_threshold_text(criteria,ranked)} {ranked['evaluated']} evaluated; "
                  f"{ranked['unavailable']} unavailable or inactive selections excluded."
                  +(f" {ranked['excluded']} selections skipped by prompt selection." if ranked.get('excluded') else ''),className='criteria-evaluation',role='status'),
         html.P('Quote snapshot fetched '+(format_eastern(snapshot['fetched_at']) if snapshot.get('fetched_at') else 'timestamp unavailable')+
@@ -99,7 +98,7 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
              method_revision=None):
     jobs=jobs or FilterJobs()
     quick_methods.register_controls(app,'kalshi',single='kalshi-game-method',player_single='kalshi-player-method')
-    prompt_fields=dict(type='kalshi-quick-prompt-method',scope=ALL,prompt=ALL)
+    prompt_fields,threshold_fields=quick_methods.pattern_fields('kalshi')
 
     @scoped_callback(app,'kalshi',Output('kalshi-quick-prompts','children'),Input('kalshi-quick-prompts-panel','open'),
                   Input('kalshi-context','data'),Input('kalshi-snapshot','value'),Input('kalshi-category','value'),
@@ -330,9 +329,11 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
                   Input('kalshi-quick-request','data'),State('kalshi-quick-probability','value'),State('kalshi-quick-edge','value'),
                   State('kalshi-quick-game-methods','value'),State('kalshi-quick-player-methods','value'),
                   State('kalshi-context','data'),State('kalshi-games','data'),
-                  State(prompt_fields,'value'),State(prompt_fields,'id'),prevent_initial_call=True,
+                  State(prompt_fields,'value'),State(prompt_fields,'id'),State(threshold_fields,'value'),State(threshold_fields,'id'),
+                  State('kalshi-quick-all-defaults','value'),prevent_initial_call=True,
                   running=[(Output('kalshi-starting-quick-progress','hidden'),False,True)])
-    def kalshi_quick_scan(request,probability,edge,methods,player_methods,game,catalog=None,prompt_values=None,prompt_ids=None):
+    def kalshi_quick_scan(request,probability,edge,methods,player_methods,game,catalog=None,prompt_values=None,prompt_ids=None,
+                          prompt_thresholds=None,threshold_ids=None,use_defaults=None):
         if not request:raise PreventUpdate
         clicks,location_hash,selected=request['sequence'],request['location'],request['selection']
         target=route(location_hash)
@@ -348,7 +349,9 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
             if not game:raise ValueError('This game is still loading. Try Quick Filtering again when the game opens.')
             criteria=criteria_values(probability,edge)
             methods,player_methods=selected_methods(methods,player_methods,sport)
-            overrides=quick_methods.choices(prompt_values,prompt_ids,quick_methods.scope('kalshi',sport,game_id),ignore_stale=True)
+            settings=quick_methods.settings(prompt_values,prompt_ids,prompt_thresholds,threshold_ids,use_defaults,
+                quick_methods.scope('kalshi',sport,game_id),ignore_stale=True)
+            overrides=settings.get('prompt_methods',{})
             game=deepcopy(game)
             owner=quick_filter_monitor.owner()
             scope=('kalshi',location_hash,selected)
@@ -360,7 +363,7 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
                 if prior:
                     _,_,_,prior_methods,prior_players=prior['scope']
                     prior_overrides=prior.get('prompt_methods',{})
-                    if prior['criteria']!=criteria:
+                    if prior['criteria']!=criteria or prior.get('prompt_criteria',{})!=settings.get('prompt_criteria',{}):
                         reuse_settings=(methods,player_methods,overrides)==(prior_methods,prior_players,prior_overrides)
                     else:
                         reuse_settings=quick_methods.reduces_methods(methods,player_methods,overrides,
@@ -385,12 +388,12 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
                     method_key=request_key(['kalshi-method',quote_key,method_revision(sport,method),context[7]])
                     return jobs.tasks.evaluate_method(method_key,price,reusable)
                 ranked,errors=quick_calculate(game,snapshot,selected,methods,player_methods,criteria,game_forecast,player_forecast,
-                    overrides,report,evaluate_method=evaluate if method_revision else None)
+                    overrides,report,evaluate_method=evaluate if method_revision else None,prompt_criteria=settings.get('prompt_criteria'))
                 if filtered_results is not None:
                     report(95,'Saving filtered selections')
                     try:
                         filtered_results.save(snapshot,ranked,criteria,provider='Kalshi',game=game,
-                            request=dict(selection=selected,methods=methods,player_methods=player_methods,prompt_methods=overrides,sequence=clicks))
+                            request=dict(selection=selected,methods=methods,player_methods=player_methods,sequence=clicks,**settings))
                     except (DataSourceError,OSError,ValueError) as exc:
                         errors=[*errors,'Quick Filtering completed, but its report was not saved: '+str(exc)]
                 refilter_until=0
@@ -402,14 +405,14 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
                     refilter_until=monotonic()+LIVE_REFILTER_SECONDS
                 return dict(snapshot=snapshot,game=game,ranked=ranked,errors=errors,status=status,
                             game_key=game_key,refilter_until=refilter_until,reused_quotes=bool(reuse))
-            key=request_key([owner,context,criteria,overrides])
+            key=request_key([owner,context,criteria,settings])
             _,_,error=jobs.tasks.scan(key,calculate_scan,refresh=True,force=True)
             if error:raise DataSourceError(error)
             scan = dict(context=context,scope=quick_scope(game,selected,methods,player_methods),
-                        criteria=criteria,prompt_methods=overrides,job=key,sequence=clicks)
+                        criteria=criteria,job=key,sequence=clicks,**settings)
             scan = jobs.tasks.track(owner,key,scope,scan,
                              provider='Kalshi',sport=sport,matchup=game.get('title') or game_id,
-                             methods=[*methods,*player_methods])
+                             methods=quick_methods.referenced_methods(methods,player_methods,overrides))
             return scan, submission(quick_progress(jobs.tasks.progress(key),'kalshi-submitted',job=key,run=scan.get('run')))
 
         except (DataSourceError,OSError,ValueError,TypeError) as exc:
@@ -421,8 +424,10 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
                   Input('kalshi-category','value'),Input('workspace-page','value'),
                   Input(prompt_fields,'value'),State(prompt_fields,'id'),Input('kalshi-quick-poll','n_intervals'),
                   State('kalshi-quick-state','data'),State('kalshi-quick-request','data'),
-                  Input('market-url','hash'),Input('quick-monitor-completions','data'),prevent_initial_call=True)
-    def kalshi_quick_results(scan,game,methods,player_methods,probability,edge,selected,category,page,prompt_values=None,prompt_ids=None,_tick=None,previous=None,request=None,location_hash=None,_completed=None):
+                  Input('market-url','hash'),Input('quick-monitor-completions','data'),Input(threshold_fields,'value'),
+                  State(threshold_fields,'id'),Input('kalshi-quick-all-defaults','value'),prevent_initial_call=True)
+    def kalshi_quick_results(scan,game,methods,player_methods,probability,edge,selected,category,page,prompt_values=None,prompt_ids=None,_tick=None,previous=None,request=None,location_hash=None,_completed=None,
+                             prompt_thresholds=None,threshold_ids=None,use_defaults=None):
         if page!='kalshi' or category!=FILTER:raise PreventUpdate
         selected=selected if selected is not None else 'live'
         location=location_hash if location_hash is not None else href(game['sport'],game['id']) if game else None
@@ -466,10 +471,12 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
             try:
                 methods,player_methods=selected_methods(methods,player_methods,sport)
                 criteria=criteria_values(probability,edge)
-                overrides=quick_methods.choices(prompt_values,prompt_ids,quick_methods.scope('kalshi',sport,game_id),ignore_stale=True)
+                settings=quick_methods.settings(prompt_values,prompt_ids,prompt_thresholds,threshold_ids,use_defaults,
+                    quick_methods.scope('kalshi',sport,game_id),ignore_stale=True)
             except ValueError as exc:return changed_selection(str(exc))
             if (scope!=[sport,game_id,selected,methods,player_methods]
-                    or scan['criteria']!=criteria or scan.get('prompt_methods',{})!=overrides):return changed_selection()
+                    or scan['criteria']!=criteria or any(scan.get(key,{})!=settings.get(key,{})
+                        for key in ('prompt_methods','prompt_criteria'))):return changed_selection()
         def pending_view(progress):
             state('pending','',progress['percent'])
             return in_scope(quick_progress(progress,'kalshi',job=scan['job'],run=scan.get('run')))

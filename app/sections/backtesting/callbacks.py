@@ -67,7 +67,7 @@ def register(app, backtesting_service):
                 {'display':'block' if player else 'none'},{'display':'none' if player else 'block'},note)
 
     @app.callback(Output('backtest-statistic','options'),Output('backtest-statistic','value'),
-                  Input('backtest-context','data'),Input('backtest-entity','value'),State('backtest-statistic','value'))
+                  Input('backtest-context','data'),Input('backtest-entity','value'),State('backtest-statistic','value'), prevent_initial_call=True)
     def backtest_statistics(context,entity,previous):
         if not context or context['group']!='player-stats' or entity is None:return [],None
         try:
@@ -75,13 +75,13 @@ def register(app, backtesting_service):
         except (DataSourceError,OSError,ValueError,TypeError):return [],None
         return options,previous if previous in {o['value'] for o in options} else options[0]['value'] if options else None
 
-    @app.callback(Output('backtest-limit','value'),Input('backtest-context','data'),Input('backtest-entity','value'))
+    @app.callback(Output('backtest-limit','value'),Input('backtest-context','data'),Input('backtest-entity','value'), prevent_initial_call=True)
     def backtest_sample_default(context,entity):
         if not context or context['sport'] not in {'NBA','NFL','NCAAF'}:return no_update
         return 'All'
 
     @app.callback(Output('backtest-lookback','value'),Output('backtest-lookback-note','children'),
-                  Input('backtest-context','data'))
+                  Input('backtest-context','data'), prevent_initial_call=True)
     def backtest_lookback_default(context):
         if not context:return 'All available (Model Default)',''
         if context.get('workspace')=='research':return 'Model Default','Use the configured model windows above. Enter a whole number to additionally cap eligible input histories.'
@@ -89,7 +89,7 @@ def register(app, backtesting_service):
 
     @app.callback(Output('backtest-available','children'),Input('backtest-context','data'),Input('backtest-entity','value'),
                   Input('backtest-statistic','value'),Input('backtest-start','date'),Input('backtest-end','date'),
-                  Input('backtest-playoffs','value'),Input('backtest-result','modified_timestamp'))
+                  Input('backtest-playoffs','value'),Input('backtest-result','modified_timestamp'), prevent_initial_call=True)
     def backtest_available(context,entity,market,start,end,playoffs,_updated=None):
         if not context or entity is None:return 'Select a team or player to count saved games.'
         try:
@@ -108,6 +108,9 @@ def register(app, backtesting_service):
         except (DataSourceError,OSError,ValueError,TypeError) as exc:return str(exc)
 
     job_controls=dict(type='backtest-control',job=ALL,action=ALL)
+    app.clientside_callback("""function(jobs) {
+        return jobs?.some(job => job.state !== 'paused') ? 1000 : 5000;
+    }""",Output('backtest-monitor-timer','interval'),Input('backtest-monitor-jobs','data'))
     @app.callback(Output('backtest-monitor-jobs','data'),Input('backtest-monitor-timer','n_intervals'),
                   Input('backtest-job','data'),State('backtest-monitor-jobs','data'),
                   Input(job_controls,'n_clicks'),State(job_controls,'id'))
@@ -121,7 +124,7 @@ def register(app, backtesting_service):
         return jobs
 
     @app.callback(Output('backtest-monitor-body','children'),Output('backtest-monitor-count','children'),
-                  Input('backtest-monitor-jobs','data'))
+                  Input('backtest-monitor-jobs','data'), prevent_initial_call=True)
     def render_backtest_monitor(jobs):
         jobs=jobs or []
         return backtesting_monitor_contents(jobs),str(len(jobs))
@@ -129,7 +132,7 @@ def register(app, backtesting_service):
     @app.callback(Output('backtest-history','options'),Output('backtest-history','value'),
                   Output('backtest-history-status','children'),Output('backtest-history-location','children'),
                   Input('backtest-context','data'),Input('backtest-history-panel','open'),
-                  Input('backtest-result','modified_timestamp'),State('backtest-history','value'))
+                  Input('backtest-result','modified_timestamp'),State('backtest-history','value'), prevent_initial_call=True)
     def previous_simulations(context,opened,_updated,selected):
         if not context:return [],None,'Choose a backtesting method to see its saved simulations.',''
         location=str(backtesting_service.root/context['sport'].lower()/context['group']/context['model'])
@@ -149,7 +152,7 @@ def register(app, backtesting_service):
                  if options else 'No completed simulations saved for this sport and method yet.')
         return options,value,message,location
 
-    @app.callback(Output('backtest-history-open','disabled'),Input('backtest-history','value'))
+    @app.callback(Output('backtest-history-open','disabled'),Input('backtest-history','value'), prevent_initial_call=True)
     def enable_previous_simulation(run_id):
         return not bool(run_id)
 
@@ -164,7 +167,7 @@ def register(app, backtesting_service):
                   State('backtest-playoffs','value'),State('backtest-lookback','value'),State('backtest-job','data'),
                   State('backtest-entity','options'),State('backtest-pages','data'),
                   Input('backtest-history-open','n_clicks'),State('backtest-history','value'),
-                  State({'type':'research-parameter','path':ALL},'value'),State({'type':'research-parameter','path':ALL},'id'))
+                  State({'type':'research-parameter','path':ALL},'value'),State({'type':'research-parameter','path':ALL},'id'), prevent_initial_call=True)
     def run_backtest(clicks,context,tick,entity,market,start,end,limit,tolerance,line,playoffs,lookback,job_id,entity_options=None,pages=None,history_clicks=None,history_run=None,parameter_values=None,parameter_ids=None):
         if not context:return None,'',None,True,0,'Ready',False,'Run backtest',no_update
         previous=pages or {};pages=dict(previous)

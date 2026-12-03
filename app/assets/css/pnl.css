@@ -5,6 +5,65 @@
 .pnl-toolbar .field { flex: 1; min-width: 220px; }
 .pnl-kpis { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; }
 .pnl-kpis .kpi small { color: var(--muted); font-size: 10px; }
+.pnl-kpis .pnl-total-pnl { border-color: var(--accent); }
+.pnl-page [data-sign='positive'], .pnl-bet-result[data-result='won'] { color: var(--positive); }
+.pnl-page [data-sign='negative'], .pnl-bet-result[data-result='lost'] { color: var(--negative); }
 .pnl-form > summary { cursor: pointer; font-weight: 600; }
 .pnl-form[open] > summary { margin-bottom: 18px; }
+.pnl-timestamp,.pnl-timestamp-field { grid-column: span 2; }
+.pnl-timestamp { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
+.pnl-timestamp > .field { flex: 1 1 8rem; min-width: 0; }
+.pnl-table { min-width: 0; }
+.pnl-table h3 { margin: 0 0 16px; }
+.pnl-bets-membership, .pnl-bets-selection-actions, .pnl-bets-views { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.pnl-bets-membership { justify-content: space-between; margin-bottom: 14px; }
+.pnl-bets-views label { display: inline-flex; align-items: center; gap: 6px; }
+.pnl-bets-views input, .pnl-bet-select input { accent-color: var(--accent); }
+.pnl-bets-selection-actions { color: var(--muted); font-size: 13px; }
+.pnl-bets-action:not(:disabled) { border-color: var(--accent); }
+.pnl-bets-action-status:empty { display: none; }
+.pnl-bet-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.pnl-bets-controls { display: grid; grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)); gap: 12px; }
+.pnl-bets-controls input[type='search'] { width: 100%; min-height: 38px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
+.pnl-bets-controls input[type='search']:focus-visible { outline: 2px solid var(--probability); outline-offset: 2px; }
+.pnl-bets-pagination { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 14px 0; color: var(--muted); font-size: 13px; }
+.pnl-bets-page-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.pnl-bets-grid { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
+.pnl-bet-col-select { width: 60px; }
+.pnl-bet-col-date { width: 14%; }
+.pnl-bet-col-result, .pnl-bet-col-pnl { width: 12%; }
+.pnl-bet-col-return { width: 11%; }
+.pnl-bet-col-stake { width: 10%; }
+.pnl-bets-grid th, .pnl-bets-grid td { padding: 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.pnl-bets-grid th { background: var(--raised); color: var(--muted); font-weight: 600; }
+.pnl-bets-grid tbody tr:hover { background: var(--raised); }
+.pnl-bets-grid tbody tr.pnl-bet-selected { background: var(--raised); }
+.pnl-bet-select label { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; cursor: pointer; }
+.pnl-bets-grid .pnl-bet-numeric { text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.pnl-bet-date { color: var(--muted); font-variant-numeric: tabular-nums; }
+.pnl-bet-description { display: block; overflow-wrap: anywhere; line-height: 1.4; }
+.pnl-bet-meta { display: block; margin: 4px 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.pnl-bet-result { display: inline-block; border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; overflow-wrap: anywhere; }
+.pnl-bet-summary { width: fit-content; color: var(--probability); font-size: 12px; cursor: pointer; }
+.pnl-bet-summary:focus-visible, .pnl-bets-pagination button:focus-visible { outline: 2px solid var(--probability); outline-offset: 3px; }
+.pnl-bet-details { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 6px 12px; padding: 10px; margin: 8px 0 0; background: var(--bg); border-radius: 6px; }
+.pnl-bet-details dt, .pnl-bet-note { color: var(--muted); }
+.pnl-bet-details dd { margin: 0; font-variant-numeric: tabular-nums; }
+.pnl-bet-details dd, .pnl-bet-details dt, .pnl-bet-note { overflow-wrap: anywhere; }
+.pnl-bet-note { margin: 8px 0 0; font-size: 12px; }
+.pnl-bet-mobile-label { display: none; }
 @media(max-width:700px) { .pnl-kpis { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+@media(max-width:670px) {
+  .pnl-table { padding: 14px; }
+  .pnl-bets-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pnl-bets-controls .field:first-child { grid-column: 1 / -1; }
+  .pnl-bets-grid, .pnl-bets-grid tbody { display: block; }
+  .pnl-bets-grid colgroup { display: none; }
+  .pnl-bets-grid thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .pnl-bets-grid tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+  .pnl-bets-grid tbody td, .pnl-bets-grid td.pnl-bet-numeric { padding: 0; border: 0; text-align: left; min-width: 0; }
+  .pnl-bet-date { justify-self: end; }
+  .pnl-bet-ticket { grid-column: 1 / -1; }
+  .pnl-bet-mobile-label { display: block; margin-bottom: 3px; color: var(--muted); font-size: 12px; }
+}
+@media(max-width:500px) { .pnl-timestamp,.pnl-timestamp-field { grid-column: 1 / -1; } }

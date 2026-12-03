@@ -39,7 +39,7 @@ def register(app,backtesting):
 
     @app.callback(Output('comparison-entity','options'),Output('comparison-entity','value'),
                   Output('comparison-team','options'),Output('comparison-team','value'),Output('comparison-input-status','children'),
-                  Input('comparison-context','data'),State('comparison-entity','value'),State('comparison-team','value'))
+                  Input('comparison-context','data'),State('comparison-entity','value'),State('comparison-team','value'), prevent_initial_call=True)
     def comparison_entities(context,previous,previous_team):
         all_teams=[dict(label='All teams',value='__all__')]
         if not context:return [],None,all_teams,'__all__',''
@@ -64,7 +64,7 @@ def register(app,backtesting):
 
     @app.callback(Output('comparison-statistic','options'),Output('comparison-statistic','value'),
                   Input('comparison-context','data'),Input('comparison-methods','value'),Input('comparison-entity','value'),
-                  State('comparison-statistic','value'))
+                  State('comparison-statistic','value'), prevent_initial_call=True)
     def comparison_statistics(context,keys,entity,previous):
         if not context or context['group']!='player-stats' or entity is None:return [],None
         try:
@@ -77,7 +77,7 @@ def register(app,backtesting):
 
     @app.callback(Output('comparison-saved-selectors','children'),Input('comparison-context','data'),
                   Input('comparison-methods','value'),Input('comparison-history-panel','open'),
-                  State({'type':'comparison-saved-run','method':ALL},'id'),State({'type':'comparison-saved-run','method':ALL},'value'))
+                  State({'type':'comparison-saved-run','method':ALL},'id'),State({'type':'comparison-saved-run','method':ALL},'value'), prevent_initial_call=True)
     def comparison_saved_selectors(context,keys,opened,identities,values):
         if not context or not opened:return []
         previous={item['method']:value for item,value in zip(identities or [],values or [])}
@@ -95,7 +95,7 @@ def register(app,backtesting):
         return controls
 
     @app.callback(Output('comparison-history','options'),Output('comparison-history','value'),Input('comparison-context','data'),
-                  Input('comparison-history-panel','open'),Input('comparison-state','data'),State('comparison-history','value'))
+                  Input('comparison-history-panel','open'),Input('comparison-state','data'),State('comparison-history','value'), prevent_initial_call=True)
     def previous_comparisons(context,opened,_state,previous):
         if not context or not opened:return [],None
         options=[dict(label=f"{format_eastern(m['created_at'])} · {', '.join(k.upper() for k in m['entries'])} · {m['source']}",value=m['id'])
@@ -110,7 +110,7 @@ def register(app,backtesting):
                   State('comparison-limit','value'),State('comparison-playoffs','value'),State('comparison-lookback','value'),
                   State('comparison-tolerance','value'),State('comparison-line','value'),State('comparison-state','data'),
                   State('comparison-pages','data'),State('comparison-history','value'),
-                  State({'type':'comparison-saved-run','method':ALL},'id'),State({'type':'comparison-saved-run','method':ALL},'value'))
+                  State({'type':'comparison-saved-run','method':ALL},'id'),State({'type':'comparison-saved-run','method':ALL},'value'), prevent_initial_call=True)
     def run_comparison(clicks,context,tick,history_clicks,saved_clicks,keys,entity,team,market,start,end,limit,playoffs,lookback,
                        tolerance,line,current,pages,history_id,saved_ids,saved_values):
         if not context:return None,'',no_update,True
@@ -149,7 +149,7 @@ def register(app,backtesting):
         except (ValueError,TypeError,OSError,DataSourceError) as exc:
             return no_update,'Check comparison settings: '+str(exc),no_update,no_update
 
-    @app.callback(Output('comparison-progress','children'),Input('comparison-state','data'))
+    @app.callback(Output('comparison-progress','children'),Input('comparison-state','data'), prevent_initial_call=True)
     def comparison_progress(manifest):
         if not manifest:return []
         return [html.Div([html.Strong(key.upper()),html.Progress(value=entry.get('percent',100 if entry['state']=='completed' else 0),max=100),

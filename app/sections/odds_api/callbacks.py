@@ -1,11 +1,12 @@
 """Odds API credit usage callbacks."""
 
 import csv
-from dash import Input, Output, ctx, html
+from dash import Input, Output, State, ctx, html, no_update
 from dash.exceptions import PreventUpdate
 import plotly.graph_objects as go
 from sports_analytics.data import DataSourceError
 from sports_analytics.odds_api import OddsApiService
+from sports_analytics.page_cache import PageTasks
 from sports_analytics.nfl_markets import NflMarketService
 from app.shell.navigation import scoped_callback
 from sports_analytics.display_time import format_eastern
@@ -58,28 +59,52 @@ def usage_figures(summary):
 
 
 def register(app, odds_service, api_usage_log, market_services, *, additional_markets=()):
+    tasks = PageTasks(capacity=4, workers=2)
+    log_sources = tuple(m for m in (*market_services.values(), *additional_markets) if isinstance(m, NflMarketService))
+    app.clientside_callback("function(sport){return sport==='ODDS_API'?-1:0;}",
+        Output('odds-load-poll','max_intervals'),Input('sport','value'))
+    app.clientside_callback("""function(sport, quota, log) { return sport !== 'ODDS_API' || !(quota || log); }""",
+        Output('odds-load-poll','disabled'), Input('sport','value'), Input('odds-usage-pending','data'),
+        Input('odds-log-pending','data'))
+    app.clientside_callback("function(pending){return !!pending;}",
+        Output('odds-refresh','disabled'),Input('odds-usage-pending','data'))
+
+    def import_legacy():
+        for markets in log_sources:
+            markets.export_existing()
+        return True
+
     @scoped_callback(app,'odds',Output("odds-composition", "figure"), Output("odds-sport-summary", "children"),
                   Output("odds-history-chart", "figure"), Output("odds-history-table", "data"),
-                  Output("odds-log-status", "children"),
+                  Output("odds-log-status", "children"), Output('odds-log-pending','data'),
                   Input("sport", "value"), Input("odds-refresh", "n_clicks"), Input("odds-timer", "n_intervals"),
-                  Input("market-refresh-signal", "data"))
-    def logged_usage(sport, _refresh, _timer, _market_pull):
+                  Input("market-refresh-signal", "data"), Input('odds-load-poll','n_intervals'),
+                  State('odds-log-pending','data'))
+    def logged_usage(sport, _refresh, _timer, _market_pull, _poll=None, was_pending=False):
         if sport != "ODDS_API":
             raise PreventUpdate
+        trigger = ctx.triggered_id
+        if trigger == 'odds-load-poll' and not was_pending:
+            raise PreventUpdate
+        pending, legacy_error = False, None
+        legacy_key = None
         try:
             account = odds_service.account_id()
             if not isinstance(account, str):
                 raise DataSourceError("Connect your account to view its recorded credit history.")
-            # Import older saved pulls once; reading stored snapshots never requests odds.
-            for markets in (*market_services.values(), *additional_markets):
-                if isinstance(markets, NflMarketService):
-                    markets.export_existing()
             labels = odds_service.account_labels() if isinstance(odds_service,OddsApiService) else {account:'Primary'}
+            if log_sources:
+                legacy_key = ('legacy', tuple(labels))
+                if trigger == 'odds-load-poll':
+                    state = tasks.queue.state(legacy_key)
+                    pending, legacy_error = state['pending'], state['error']
+                    if pending:
+                        raise PreventUpdate
             summary = usage_summary(api_usage_log.records(list(labels)), account_labels=labels)
         except (DataSourceError, OSError, ValueError, csv.Error) as exc:
             return (empty_figure("Credit history unavailable"),
                     [kpi(sport + " CREDITS THIS MONTH", "—", "History unavailable") for sport in USAGE_SPORTS],
-                    empty_figure("Credit history unavailable"), [], f"Credit history unavailable. {exc}")
+                    empty_figure("Credit history unavailable"), [], f"Credit history unavailable. {exc}", pending)
         composition, daily = usage_figures(summary)
         metrics = []
         for sport in USAGE_SPORTS:
@@ -92,20 +117,45 @@ def register(app, odds_service, api_usage_log, market_services, *, additional_ma
                 "Saved in data/API Log/api_credit_usage.csv. Totals include reported charges only.")
         if summary["unknown"]:
             note += f" {summary['unknown']:,} requests have unreported charges."
-        return composition, metrics, daily, summary["history"], note
+        if legacy_key is not None and trigger != 'odds-load-poll':
+            force = trigger == 'odds-refresh'
+            _, pending, legacy_error = tasks.read(legacy_key, import_legacy, refresh=force, force=force)
+        if pending:
+            note += ' Checking for older saved pulls in the background.'
+        elif legacy_error:
+            note += f' Older saved pulls could not be checked. {legacy_error}'
+        return composition, metrics, daily, summary["history"], note, pending
 
     @scoped_callback(app,'odds',Output("odds-usage", "figure"), Output("odds-summary", "children"), Output("odds-status", "children"),
+                  Output('odds-usage-pending','data'),
                   Input("sport", "value"), Input("odds-refresh", "n_clicks"), Input("odds-timer", "n_intervals"),
-                  running=[(Output("odds-refresh", "disabled"), True, False)])
-    def odds_usage(sport, _refresh, _timer):
+                  Input('odds-load-poll','n_intervals'),State('odds-usage-pending','data'))
+    def odds_usage(sport, _refresh, _timer, _poll=None, was_pending=False):
         if sport != "ODDS_API":
             raise PreventUpdate
+        trigger = ctx.triggered_id
+        if trigger == 'odds-load-poll' and not was_pending:
+            raise PreventUpdate
         try:
-            usage = odds_service.usage(refresh=ctx.triggered_id == "odds-refresh")
+            account = odds_service.account_id()
+            labels = odds_service.account_labels() if isinstance(odds_service,OddsApiService) else {account:'Primary'}
+            key = ('quota', tuple(labels))
+            if trigger == 'odds-load-poll':
+                state = tasks.queue.state(key)
+                if state['pending']:
+                    raise PreventUpdate
+                usage, pending, error = tasks.peek(key), False, state['error']
+            else:
+                force = trigger == 'odds-refresh'
+                usage, pending, error = tasks.read(key, lambda:odds_service.usage(refresh=force), refresh=True, force=force)
+            if pending:
+                return no_update, no_update, 'Checking credit balances…', True
+            if usage is None:
+                raise DataSourceError(error or 'Credit usage is unavailable. Refresh usage to retry.')
         except DataSourceError as exc:
             return empty_figure("Connect to The Odds API to view monthly credits"), [
                 kpi("CREDITS USED", "—", "Awaiting connection"), kpi("CREDITS UNUSED", "—", "Awaiting connection"),
-                kpi("TOTAL CREDITS", "—", "Awaiting connection")], str(exc)
+                kpi("TOTAL CREDITS", "—", "Awaiting connection")], str(exc), False
         status = ("Saved usage snapshot" if usage.stale else "Connected to The Odds API") + f" · Last checked {format_eastern(usage.checked_at)}."
         if usage.notice:
             status += " " + usage.notice
@@ -130,4 +180,6 @@ def register(app, odds_service, api_usage_log, market_services, *, additional_ma
                             html.Tbody([account_row(a) for a in usage.accounts])],className='mispricing-table'),
                 html.P('Combined totals sum the reported counters from these connections. Each subscription may have a different reset date.',className='chart-note'),
             ],className='panel mispricing-table-scroll',style={'gridColumn':'1 / -1'}))
-        return credit_figure(usage), metrics, status
+        if error:
+            status += f' Could not refresh usage. {error}'
+        return credit_figure(usage), metrics, status, False

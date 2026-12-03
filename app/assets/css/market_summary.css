@@ -31,6 +31,13 @@
 @media(max-width:800px) { .summary-source-pulls { grid-template-columns:1fr; } }
 .summary-table { width: 100%; min-width: 1380px; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 12px; }
 .summary-table--single-source { min-width: 700px; }
+.sportsbook-market.draftkings-market:has(.market-line-comparison) { overflow: hidden; }
+.draftkings-market-table, .draftkings-market-table :is(thead,tbody) { display: block; width: 100%; }
+.draftkings-market-table :is(th,td) { min-width: 0; font-weight: 400; text-align: left; }
+.draftkings-market-table .market-prompt { overflow-wrap: anywhere; }
+.draftkings-market-table .market-prompt > small { display: block; color: var(--muted); }
+.draftkings-market-table tbody tr + tr { border-top: 1px solid var(--line); }
+.draftkings-market-table .market-line-actions { flex-wrap: wrap; }
 .summary-table-caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .summary-table thead th { padding: 18px 14px; background: #132434; border-bottom: 1px solid #304355; text-align: center; }
 .summary-table thead tr:first-child > th:first-child { width: 220px; text-align: left; }

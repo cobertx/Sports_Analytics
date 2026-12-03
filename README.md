@@ -21,34 +21,42 @@ participation separately from prop settlement probabilities. [Model notes](model
 **Injury & Lineup Adjustment (ILA)** conditions NBA player forecasts on archived
 pregame injury statuses and optional timestamped lineup scenarios. [Model notes](models/Player_Stats/Injury_Lineup_Adjusted/README.md)
 
-**P&L History** is the top-level tab after **Strategy & Research** (`#pnl-history`). It
-tracks real, locally recorded USD bets and account cash flows. No sportsbook/exchange
-account is connected, and bet-slip selections are not treated as placed bets.
-Use **Import sportsbook / exchange CSV statements** to upload a bet-history or
-closed-position summary, map its columns and preview the normalized rows before saving.
-Common column names are suggested; confirm their meaning against your statement.
-Choose whether returns include the stake, contain profit before fees, or contain profit
-after fees. The importer handles explicit negative-debit conventions, common U.S. date
-formats and ISO timestamps. Individual exchange fills must first be grouped into position
-summaries with total cost and settlement receipts. Other currencies require conversion
-before import. Each imported row needs a stable external ID and placement date; closed
-bets also need their settlement date. Repeated identical imports are skipped; conflicting
-IDs or invalid rows reject the entire import without partially writing it.
+**P&L History** is the top-level tab after **Strategy & Research** (`#pnl-history`).
+Use **Manual Bet Entries** to select a platform, market type, team or player, and
+market. Record actual execution and settlement timestamps for past bets. Winning
+returns default to the stake plus the profit calculated from American odds.
+Add account funding under **Opening balances, deposits and withdrawals**. The balance chart
+shows FanDuel, Kalshi, and their combined portfolio total. Hover over the chart
+for cumulative trading P&L. The account filter scopes the cards and Bet History.
+Search or filter bets and open **Details** on any row for timestamps, odds, and fees.
+Select rows and click **Exclude selected** to remove them from the portfolio's history and totals.
+Use **Excluded bets** to review and restore saved exclusions.
+The manual ledger remains exportable as CSV.
 
-The page shows bet history, an account-filtered cash ledger, cash/bankroll and realized
-P&L charts, open stakes, ROI and win rate. Add an opening balance per account and all
-deposits/withdrawals for a reconciled recorded cash balance. Stakes debit cash when placed;
-gross returns less settlement fees credit cash at settlement. Placement/fill fees debit
-cash and realized P&L when placed; the import settings distinguish these from settlement
-fees. Deposits/withdrawals/adjustments do
-not count as betting profit. Open stakes are valued at cost; no mark-to-market equity is
-inferred. ROI divides closed-bet net P&L by settled stakes;
-win rate uses only Won/Lost bets. Manual records and settlement corrections are also
-available. Corrections replace the previous settlement and retain its audit history.
-Export history and a blank CSV template from the page. The private ledger and audit
-trail persist in ignored `data/pnl/history.sqlite3`. Display times use America/Indianapolis;
-ambiguous DST timestamps require an explicit UTC offset. Run `python scripts/check_pnl.py`
-for offline accounting, import/preview, persistence, duplicate protection and UI checks.
+To enable Kalshi sync, set `KALSHI_API_KEY_ID` and `KALSHI_PRIVATE_KEY_PATH` in the
+ignored `.env` file using a production key with the `read` scope. Keep the PEM
+outside the project folder. The dashboard syncs at startup and every five minutes
+while running. **Sync Kalshi now** queues an immediate refresh.
+[Kalshi authentication](https://docs.kalshi.com/getting_started/quick_start_authenticated_requests)
+
+Kalshi history for the primary Predictions account uses paginated live and archived
+fills, settlements, applied deposits and withdrawals, and credits. For older
+settlements it uses the published market settlement time and the archived
+position's realized P&L. When a published time is unavailable, the ledger labels
+the position update time. The latest reported cash and position totals anchor
+the current cards. Differences from reconstructed activity appear as a dated
+API reconciliation. **Kalshi (manual)** can still show previous manual entries.
+[Kalshi historical data](https://docs.kalshi.com/getting_started/historical_data)
+
+Portfolio total is recorded cash plus open stakes at cost. Placement fees reduce
+cash and P&L at placement. Settlements credit the gross return less settlement
+fees and remove the open stake. Funding changes cash without changing trading
+P&L. ROI and win rate use manually recorded bets. Settlement corrections replace
+the previous result and retain its audit history.
+
+The private ledger persists in ignored `data/pnl/history.sqlite3`. Times display
+in America/Indianapolis. Ambiguous daylight-saving timestamps require an explicit
+offset. Run `python scripts/check_pnl.py` for local accounting, sync, and UI checks.
 
 **Information Variable** appears in the NBA and NFL side menus. NBA has **Injury News**
 and **Roster News**; NFL has **Injury & Roster News** and **Weather News**. The primary
@@ -115,8 +123,10 @@ Reports must match the scope, statistic/reference line, postseason setting, Mode
 lookback and current default parameters. Summaries persist under `data/backtesting/performance/`;
 method JSON/CSV results remain in the normal sport/method folders. Accuracy metrics use
 every evaluated observation per model by default, matching each model's saved backtest.
+NBA Game Outcome prefers a saved comparison whose methods, including PACE and AODE,
+attempted the same game IDs and forecast cutoffs. The table shows each model's compared dates.
 The sample selector can instead compare identical observations shared by completed models.
-The accuracy trend shows rolling coverage over the last up to ten observations, with an
+The accuracy trend shows rolling coverage over the displayed trailing evaluation window, with an
 80% calibration target and dates plus valid range hit counts in the hover details.
 Opening results retains the selected margin/total target, error tolerance and exact comparison
 cohort; common-sample views include a link to the complete original run. The table shows sample and skip
@@ -144,8 +154,9 @@ NCAAF. **Pull DraftKings** requests moneyline, spreads, totals, and available
 standard and alternate player props using the existing Odds API connection.
 The pull displays its credit estimate and saves a separate CSV archive under
 `data/market_data/draftkings/`. Use the **Saved snapshot** selector to
-reopen saved prices. Game and player models, charts, and Quick Filtering use
-the selected snapshot.
+reopen saved prices. Selected games show collapsible markets with the same odds
+and model columns as FanDuel and Kalshi. Game and player models, charts, and
+Quick Filtering use the selected snapshot.
 
 **BetMGM** in **Market Data** supports NBA, NFL and NCAAF. **Pull BetMGM** uses the
 configured Odds API keys to fetch moneyline, spread, total and available player
@@ -196,9 +207,10 @@ show 0 Odds API credits. A source without a matching event is disabled until the
 list is refreshed and a match is found. Failed individual pulls retain saved quotes.
 **Recalculate estimates** reruns the selected methods without
 pulling odds. Each method runs once for the combined game rather than once per provider.
-The parallel **Quick Filtering** tab accepts multiple game and player methods, a
-calculated-probability threshold and an edge threshold. Only **Run Quick Filtering**
-starts a scan; editing controls retains the last applied result. Every selected method
+The parallel **Quick Filtering** tab accepts separate methods, probability and edge
+thresholds for each market type, with shared defaults at the bottom. Choose **Use defaults
+for every prompt** to apply those settings across the whole scan. Only **Run Quick Filtering**
+starts a scan; editing controls retains the last applied result. Every assigned method
 for a quote's market type must strictly exceed both thresholds. Missing estimates from
 any selected method exclude the quote. Results show the top three edges and all remaining
 matches, loaded in bounded batches. Ranking uses the lowest edge across methods; displayed
@@ -276,15 +288,16 @@ to that player's exact market. The return location is retained per sport for the
 browser tab's session. **Back to upcoming games** still opens the schedule.
 
 Each saved game also has a **Mispricing Filter** tab beside Game Lines and the player-prop tabs.
-**Apply Criteria** keeps its single Game Outcome and Player Forecast selectors and probability/edge
-thresholds for highlighting market tabs. **Quick Filtering** has independent thresholds and
-multi-select default method dropdowns. Expand **Methods by prompt** to select methods separately for
-each team's winner/spread, the game total, and each player's individual statistic (including combo props).
-For example, use PPP + EPA for a spread, ELO for totals, and WHP + UO for one player's points.
-**Use default methods** inherits the defaults; choosing specific methods overrides them, and clearing
-a prompt skips it. All alternate lines and sides within a prompt share its method choices. Select at least
-one default method of each type. Each selection must pass both thresholds under every method assigned
-to its prompt. A missing estimate from any required method excludes that selection. Each method's
+**Apply Criteria** has its own Game Outcome and Player Forecast selectors and probability and edge
+thresholds for highlighting market tabs. In **Quick Filtering**, expand **Settings by market type** to set
+methods and thresholds for game totals, spreads, Points, Rebounds, Combos and other available markets.
+For example, use PPP + EPA on spreads, ELO on game totals, and WHP + UO on player points.
+**Settings for individual prompts** can override those settings for a particular player or team.
+Each blank threshold inherits independently from the broader setting. Clear a method list to skip
+that market or prompt. All lines and sides of a prompt use the same settings. Choose **Use defaults for
+every prompt** in the bottom section to run with the same default methods and thresholds across markets.
+Each selection must exceed both thresholds under every assigned method. Missing estimates exclude the
+selection. Each method's
 probability and edge are displayed, and ranking uses the lowest edge across the required methods.
 The first table shows up to three selections with the highest qualifying edge; the next
 table shows all remaining matches in descending edge order. Both thresholds must be exceeded.
@@ -407,9 +420,9 @@ preserving open market groups. Missing or slow model history does not hide marke
 
 Each game's **Mispricing Filter** tab offers PPP/EPA/ELO game methods and
 WHP/UO/OAM/PGE player methods. **Apply Criteria** retains its single-method selectors and
-thresholds. **Quick Filtering** has independent thresholds, default method dropdowns and a
-**Methods by prompt** section with separate choices for each team outcome or player statistic.
-Clear a prompt's methods to skip it. Both thresholds must pass under every method assigned to that prompt. Both sections
+thresholds. **Quick Filtering** supports methods and thresholds by market type and by individual player
+or team prompt, plus the bottom **Defaults for all prompts** section. Clear a method list to skip that
+market or prompt. Both thresholds must pass under every assigned method. Both sections
 scan all linked live categories, show the
 top three qualifying selections by edge, then the remaining matches. Applied
 criteria also highlight matching rows in the category tabs. Quick Filtering shows each method's

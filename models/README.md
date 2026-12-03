@@ -22,6 +22,12 @@ Model implementations are grouped by prediction target. [Game_Outcome](Game_Outc
 
 Rebuild the manuals from their READMEs with `python -m pip install -r requirements/requirements-docs.txt`, then `python scripts/build_model_docs.py`. Use `--methods ELO` to build just that guide. Copies are also written under `output/pdf`. This documentation build makes no data or odds requests and does not change model calculations.
 
+## Sport-specific guides and Google Drive
+
+`python scripts/publish_model_docs.py` builds a **Strategy Guide** and **Implementation Guide** for each supported method and sport under `output/pdf/Strategies`. The strategy guides cover the forecasting approach, uses, and evaluation. The implementation guides include the sport's workflow and detailed extracts from the model README, input schema, or league-specific notes. Update the relevant section of [Strategy briefs](STRATEGY_BRIEFS.md) and the model's technical notes when making changes.
+
+`python scripts/publish_model_docs.py --drive` also copies the results to the mounted `G:/My Drive/Sports Analytics/Strategies` folder under **Player Stats** or **Game Outcome**, then method and sport. It also mirrors the existing shared implementation PDFs at the method level. Copies with matching bytes are skipped. The Windows task `SportsAnalyticsStrategyDocsSync` runs at sign-in and every 15 minutes while the user is signed in. Google Drive for desktop supplies the mount. The latest run is recorded in `output/pdf/strategy-docs-sync.log`. To register the task on a new Windows installation, run `scripts/install_model_docs_sync.ps1` after installing the PDF dependencies in the project environment.
+
 ```text
 models/
   Game_Outcome/

@@ -326,7 +326,7 @@ class AsyncScanChecks(TestCase):
                        client=client)['response']
         completion = monitor['quick-monitor-completions']['data']
         self.assertIn([request['job'], 'complete', request['run']], completion)
-        self.assertEqual(monitor['quick-monitor-timer']['interval'],1000)
+        self.assertEqual(monitor['quick-monitor-timer']['interval'],5000)
         values['quick-monitor-completions'] = [['another-job', 'complete']]
         trigger = 'quick-monitor-completions.data'
         self.assertFalse(post(f.app, 'quick_filter_markets', values, trigger, client=client).get('response'))

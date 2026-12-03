@@ -14,6 +14,11 @@ def callback_functions(app):
     return result
 
 
+def historical_choices(callbacks, dataset, team=None, entity=None, category=None, metric=None, route=None):
+    controls = callbacks['historical_selectors'](dataset, team, entity, category, metric, route)
+    return controls[1::4]
+
+
 def wire_value(item,values):
     identity=item['id']
     prop=f"{identity}.{item['property']}"

@@ -8,11 +8,14 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest import TestCase, main
 from unittest.mock import Mock, patch
 
 import requests
+from dash.exceptions import PreventUpdate
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from scripts.callback_fixtures import callback_functions
@@ -296,21 +299,52 @@ class OddsAccountsChecks(TestCase):
         saved = markets.pull(game, 'page')
         self.assertEqual(saved['api_account_id'], sha256(SECOND_BACKUP.encode()).hexdigest())
         self.assertEqual(self.keys_sent(), [PRIMARY, PRIMARY, BACKUP, SECOND_BACKUP])
-        self.session.get.side_effect = [response(used=500, remaining=0), response(used=500, remaining=0),
-                                        response(used=17, remaining=483)]
+        entered, release = Event(), Event()
+        replies = iter([response(used=500, remaining=0), response(used=500, remaining=0),
+                        response(used=17, remaining=483)])
+        def check_quota(*args, **kwargs):
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError('Fixture quota check was not released')
+            return next(replies)
+        self.session.get.side_effect = check_quota
         app=create_app(service=Mock(path=self.root/'data.sqlite3'),odds_service=self.api,nfl_market_service=markets,
                        nba_market_service=Mock(),ncaaf_market_service=Mock(),api_usage_log=markets.usage_log,
                        schedule_service=Mock(),kalshi_service=Mock(),polymarket_service=Mock())
         callbacks=callback_functions(app)
         from dash import _callback_context
-        with patch.object(_callback_context.CallbackContext,'triggered_id',new_callable=lambda:property(lambda _: 'odds-refresh')):
-            graph,metrics,status=callbacks['odds_usage']('ODDS_API',1,0)
+        context = _callback_context.CallbackContext
+        def trigger(name):
+            return patch.object(context, 'triggered_id', property(lambda _: name))
+        try:
+            with trigger('odds-refresh'):
+                _, _, status, pending = callbacks['odds_usage']('ODDS_API', 1, 0)
+            self.assertTrue(pending)
+            self.assertIn('Checking credit balances', status)
+            self.assertTrue(entered.wait(2))
+            with trigger('nav-odds-active'):
+                _, _, _, history, _, log_pending = callbacks['logged_usage']('ODDS_API', 0, 0, None)
+            self.assertEqual(sum(r['credits'] for r in history), 17)
+        finally:
+            release.set()
+        def poll(name, was_pending, *args):
+            deadline = monotonic() + 5
+            with trigger('odds-load-poll'):
+                while monotonic() < deadline:
+                    try:
+                        return callbacks[name](*args, 1, was_pending)
+                    except PreventUpdate:
+                        sleep(.01)
+            self.fail(f'{name} did not finish')
+        graph, metrics, status, pending = poll('odds_usage', True, 'ODDS_API', 1, 0)
+        self.assertFalse(pending)
+        if log_pending:
+            _, _, _, history, _, _ = poll('logged_usage', True, 'ODDS_API', 0, 0, None)
         self.assertEqual(list(graph.data[0].values),[1017,483])
         from dash._utils import to_json as dash_json
         rendered=dash_json(metrics)
         for label in ('Primary (ODDS_API_KEY)', 'Backup (ODDS_API_KEY_2)', 'Second backup (ODDS_API_KEY_3)'):
             self.assertIn(label, rendered)
-        *_,history,status=callbacks['logged_usage']('ODDS_API',0,0,None)
         self.assertEqual(sum(r['credits'] for r in history),17)
         self.assertEqual([row['account'] for row in history if row['credits']], ['Second backup (ODDS_API_KEY_3)'])
         with app.server.test_client() as client:

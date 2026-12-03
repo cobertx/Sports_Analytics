@@ -15,8 +15,10 @@ from zoneinfo import ZoneInfo
 ROOT=Path(__file__).resolve().parents[1]
 ZONE=ZoneInfo('America/Indianapolis')
 STATUSES=('open','won','lost','push','void','cashed_out','settled')
+MARKET_TYPES=('Game Outcome','Player Props')
+KALSHI_API_ACCOUNT='__kalshi_api__'
 FIELDS=['record_type','external_id','account','currency','placed_at','sport','description','market','stake','american_odds',
-        'status','settled_at','gross_return','fees','placement_fees','amount','notes']
+        'status','settled_at','gross_return','fees','placement_fees','amount','notes','market_type','selection','portfolio_excluded']
 
 
 def money(value,*,signed=False):
@@ -83,7 +85,7 @@ def record(values,*,importing=False):
     kind=text(values.get('record_type'),'Record type',True)
     if kind not in {'bet','opening','deposit','withdrawal','adjustment'}:raise ValueError('Record type must be bet, opening, deposit, withdrawal or adjustment.')
     account=text(values.get('account'),'Account',True,100)
-    if ' '.join(account.casefold().split())=='__all__':raise ValueError('Choose a named account.')
+    if ' '.join(account.casefold().split()) in {'__all__',KALSHI_API_ACCOUNT}:raise ValueError('Choose a named account.')
     if str(values.get('currency') or 'USD').strip().upper()!='USD':raise ValueError('This ledger records USD only; convert other currencies before importing.')
     result=dict(record_type=kind,account=account,account_key=' '.join(account.casefold().split()),currency='USD',
         external_id=text(values.get('external_id'),'External ID',importing,200) or None,
@@ -103,6 +105,18 @@ def record(values,*,importing=False):
                   placement_fees=money(values.get('placement_fees') or 0),
                   sport=text(values.get('sport') or 'Other','Sport',True,30),description=text(values.get('description'),'Bet description',True),
                   market=text(values.get('market'),'Market',maximum=200))
+    market_type=text(values.get('market_type'),'Market type',maximum=30)
+    if market_type and market_type not in MARKET_TYPES:
+        raise ValueError('Choose Game Outcome or Player Props.')
+    if market_type:
+        result['market_type']=market_type
+    if selection:=text(values.get('selection'),'Selection',maximum=200):
+        result['selection']=selection
+    excluded = values.get('portfolio_excluded')
+    if excluded in (True, 'true', 'True'):
+        result['portfolio_excluded'] = True
+    elif excluded not in (None, False, '', 'false', 'False'):
+        raise ValueError('The portfolio exclusion must be true or false.')
     return result
 
 
@@ -118,6 +132,11 @@ class Ledger:
                 db.execute('CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY, kind TEXT, account_key TEXT, external_id TEXT, payload TEXT, UNIQUE(account_key,external_id))')
                 db.execute('CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, result TEXT)')
                 db.execute('CREATE TABLE IF NOT EXISTS revisions(id INTEGER PRIMARY KEY, record_id TEXT, changed_at TEXT, before_json TEXT, after_json TEXT)')
+                db.execute('''CREATE TABLE IF NOT EXISTS kalshi_snapshots(
+                    observed_at TEXT PRIMARY KEY, confirmed_at TEXT NOT NULL,
+                    cash INTEGER NOT NULL, open_stake INTEGER NOT NULL, realized INTEGER NOT NULL)''')
+                db.execute('''CREATE TABLE IF NOT EXISTS kalshi_backfill(
+                    id INTEGER PRIMARY KEY CHECK(id=1), observed_at TEXT NOT NULL, payload TEXT NOT NULL)''')
                 yield db
         finally:db.close()
 
@@ -139,9 +158,10 @@ class Ledger:
                 at=stamp(values.get('settled_at')) if status!='open' else None
                 if at and at<before['placed_at']:raise ValueError('Settlement cannot precede placement.')
                 after.update(status=status,settled_at=at,gross_return=returned,fees=fee)
-                db.execute('UPDATE records SET payload=? WHERE id=?',(json.dumps(after),after['id']))
-                db.execute('INSERT INTO revisions(record_id,changed_at,before_json,after_json) VALUES(?,?,?,?)',(after['id'],stamp(),json.dumps(before),json.dumps(after)))
+                self._revise(db, before, after)
                 result=dict(added=0,skipped=0,message='Settlement saved.')
+            elif operation == 'set_portfolio_exclusion':
+                result = self._set_portfolio_exclusion(db, values)
             else:
                 raw=values if operation=='import' else [values]
                 if operation not in {'import','add'} or not isinstance(raw,list) or not raw or len(raw)>10000:raise ValueError('Import 1–10,000 rows at a time.')
@@ -155,7 +175,11 @@ class Ledger:
                         if original['record_type']=='bet':original.setdefault('placement_fees',0)
                         if original['external_id'] is None and item['external_id']==original['id']:item['external_id']=None
                         original.pop('id',None)
-                        if original!=item:raise ValueError('An external ID already exists with different data. Correct its settlement through the page; imports do not overwrite history.')
+                        # Membership changes belong to this portfolio. Reimporting a
+                        # ticket or backup cannot overwrite a newer selection.
+                        original.pop('portfolio_excluded', None)
+                        if original != {key: value for key, value in item.items() if key != 'portfolio_excluded'}:
+                            raise ValueError('An external ID already exists with different data. Correct its settlement through the page; imports do not overwrite history.')
                         skipped+=1;continue
                     if item['record_type']=='opening' and db.execute('SELECT 1 FROM records WHERE account_key=? AND kind=?',(item['account_key'],'opening')).fetchone():
                         raise ValueError('This account already has an opening balance. Use a deposit, withdrawal or adjustment.')
@@ -167,12 +191,134 @@ class Ledger:
             db.execute('INSERT INTO requests VALUES(?,?)',(request_id,json.dumps({**result,'_request_hash':request_hash})))
             return result
 
+    @staticmethod
+    def _revise(db, before, after):
+        payload = json.dumps(after)
+        db.execute('UPDATE records SET payload=? WHERE id=?', (payload, after['id']))
+        db.execute('INSERT INTO revisions(record_id,changed_at,before_json,after_json) VALUES(?,?,?,?)',
+                   (after['id'], stamp(), json.dumps(before), payload))
+
+    def _set_portfolio_exclusion(self, db, values):
+        ids, excluded, account = values.get('ids'), values.get('excluded'), values.get('account')
+        if (not isinstance(ids, list) or not ids or any(not isinstance(identity, str) for identity in ids)
+                or type(excluded) is not bool or not isinstance(account, str)):
+            raise ValueError('Select bets in the current account.')
+        updated = 0
+        for identity in dict.fromkeys(ids):
+            row = db.execute('SELECT payload FROM records WHERE id=? AND kind=?', (identity, 'bet')).fetchone()
+            if row is None:
+                raise ValueError('A selected bet could not be found. Refresh Bet History and select it again.')
+            before = json.loads(row[0])
+            if account != '__all__' and before['account_key'] != account:
+                raise ValueError('Select bets in the current account.')
+            if bool(before.get('portfolio_excluded')) == excluded:
+                continue
+            after = dict(before)
+            if excluded:
+                after['portfolio_excluded'] = True
+            else:
+                after.pop('portfolio_excluded', None)
+            self._revise(db, before, after)
+            updated += 1
+        if updated:
+            action = 'excluded from' if excluded else 'restored to'
+            message = f'{updated} {"bet" if updated == 1 else "bets"} {action} the portfolio.'
+        else:
+            state = 'excluded' if excluded else 'included'
+            message = f'The selected bets are already {state}.'
+        return dict(updated=updated, message=message)
+
     def records(self):
         with self.connect() as db:return [json.loads(row[0]) for row in db.execute('SELECT payload FROM records ORDER BY rowid')]
 
+    def save_kalshi_snapshot(self, observed_at, cash, open_stake, realized, *, backfill=None):
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            latest = db.execute('''SELECT observed_at, confirmed_at, cash, open_stake, realized
+                                   FROM kalshi_snapshots ORDER BY observed_at DESC LIMIT 1''').fetchone()
+            if latest and latest[1] >= observed_at:
+                return
+            if latest and latest[2:] == (cash, open_stake, realized):
+                db.execute('UPDATE kalshi_snapshots SET confirmed_at=? WHERE observed_at=?', (observed_at, latest[0]))
+            else:
+                db.execute('INSERT INTO kalshi_snapshots VALUES(?,?,?,?,?)',
+                           (observed_at, observed_at, cash, open_stake, realized))
+            if backfill is not None:
+                db.execute('INSERT OR REPLACE INTO kalshi_backfill VALUES(1,?,?)',
+                           (observed_at, json.dumps(backfill)))
 
-def history(records,account='__all__'):
+    def kalshi_snapshots(self, *, latest_only=False):
+        with self.connect() as db:
+            db.row_factory = sqlite3.Row
+            if latest_only:
+                row = db.execute('''SELECT s.*, (SELECT MIN(observed_at) FROM kalshi_snapshots) AS first_observed_at,
+                                           b.id IS NOT NULL AS history_ready,
+                                           json_extract(b.payload, '$.first_fill_at') AS first_fill_at
+                                    FROM kalshi_snapshots s LEFT JOIN kalshi_backfill b ON b.id=1
+                                    ORDER BY s.observed_at DESC LIMIT 1''').fetchone()
+                return dict(row) if row else None
+            return [dict(row) for row in db.execute('SELECT * FROM kalshi_snapshots ORDER BY observed_at')]
+
+    def kalshi_history(self):
+        with self.connect() as db:
+            db.execute('BEGIN')
+            db.row_factory = sqlite3.Row
+            snapshots = [dict(row) for row in db.execute('SELECT * FROM kalshi_snapshots ORDER BY observed_at')]
+            row = db.execute('SELECT observed_at, payload FROM kalshi_backfill WHERE id=1').fetchone()
+        return snapshots, dict(json.loads(row[1]), observed_at=row[0]) if row else None
+
+
+def kalshi_events(records, snapshots, backfill):
+    opening = next((r for r in records if r['account_key'] == 'kalshi' and r['record_type'] == 'opening'), None)
+    anchor = opening['placed_at'] if opening else ''
+    cash, exposure, profit = 0, 0, 0
+    events = []
+    covered = ''
+    realized_before_anchor = 0
+    exposure_before_anchor = 0
+    if backfill is not None:
+        covered = backfill['observed_at']
+        for event in backfill['events']:
+            if event['at'] < anchor:
+                exposure_before_anchor += event['open']
+                realized_before_anchor += event['pnl']
+                continue
+            events.append(event)
+            cash += event['cash']
+            exposure += event['open']
+            profit += event['pnl']
+    if opening:
+        events.append(dict(at=anchor, order=0, account='Kalshi', type='opening',
+                           description=opening.get('notes', ''), cash=opening['amount'],
+                           open=exposure_before_anchor, pnl=0))
+        cash += opening['amount']
+        exposure += exposure_before_anchor
+
+    # Current totals are authoritative. Any difference from past transactions is dated
+    # to the observation, rather than attributed to a guessed historical transaction.
+    checkpoints = [s for s in snapshots if s['confirmed_at'] >= covered and s['confirmed_at'] >= anchor]
+    for snapshot in checkpoints:
+        observed = max(snapshot['observed_at'], covered)
+        cash_now, open_now = snapshot['cash'], snapshot['open_stake']
+        profit_now = snapshot['realized'] - realized_before_anchor
+        deltas = cash_now-cash, open_now-exposure, profit_now-profit
+        if any(deltas) or not events:
+            events.append(dict(at=observed, order=9, account='Kalshi',
+                               type='API reconciliation' if backfill is not None else 'API sync',
+                               description='Difference from reported Kalshi totals' if backfill is not None else 'Reported Kalshi totals',
+                               cash=deltas[0], open=deltas[1], pnl=deltas[2]))
+        cash, exposure, profit = cash_now, open_now, profit_now
+    return events
+
+
+def history(records,account='__all__',kalshi_snapshots=(),kalshi_backfill=None):
     chosen=[r for r in records if account=='__all__' or r['account_key']==account]
+    synced = bool(kalshi_snapshots and account in {'__all__',KALSHI_API_ACCOUNT})
+    if synced:
+        # An API snapshot already covers the Kalshi trades in the manual account.
+        chosen = [r for r in chosen if r['account_key'] != 'kalshi']
+    excluded_bets = [r for r in chosen if r['record_type'] == 'bet' and r.get('portfolio_excluded')]
+    chosen = [r for r in chosen if r['record_type'] != 'bet' or not r.get('portfolio_excluded')]
     bets=[r for r in chosen if r['record_type']=='bet'];closed=[r for r in bets if r['status']!='open']
     events=[]
     for r in chosen:
@@ -184,14 +330,17 @@ def history(records,account='__all__'):
             if r['status']!='open':
                 events.append(dict(at=r['settled_at'],order=2,account=r['account'],type=r['status'],description=r['description'],
                     cash=r['gross_return']-r['fees'],open=-r['stake'],pnl=r['gross_return']-r['fees']-r['stake']))
+    if synced:
+        events.extend(kalshi_events(records, kalshi_snapshots, kalshi_backfill))
     cash=exposure=profit=0;timeline=[]
     for event in sorted(events,key=lambda e:(e['at'],e['order'])):
         cash+=event['cash'];exposure+=event['open'];profit+=event['pnl']
         timeline.append({**event,'cash_balance':cash,'open_stake':exposure,'bankroll':cash+exposure,'cumulative_pnl':profit})
     risk=sum(r['stake'] for r in closed);wins=sum(r['status']=='won' for r in closed);losses=sum(r['status']=='lost' for r in closed)
     closed_profit=sum(r['gross_return']-r['fees']-r['stake']-r.get('placement_fees',0) for r in closed)
-    return dict(records=chosen,bets=bets,timeline=timeline,cash=cash,open_stake=exposure,bankroll=cash+exposure,pnl=profit,
-                roi=closed_profit/risk if risk else None,win_rate=wins/(wins+losses) if wins+losses else None,settled=len(closed))
+    return dict(records=chosen,bets=bets,excluded_bets=excluded_bets,timeline=timeline,cash=cash,open_stake=exposure,bankroll=cash+exposure,pnl=profit,
+                roi=closed_profit/risk if risk else None,win_rate=wins/(wins+losses) if wins+losses else None,settled=len(closed),
+                kalshi_synced=synced)
 
 
 def parse_csv(value):
@@ -216,7 +365,8 @@ ALIASES={
     'gross_return':['grossreturn','payout','totalpayout','return','winnings','netprofit','profit','netpnl','pnl'],
     'american_odds':['americanodds','odds'], 'fees':['fees','fee','commission','totalfees'], 'placement_fees':['placementfees','entryfees','tradefees','fillfees'],
     'status':['status','outcome','result','betstatus'], 'amount':['amount','transactionamount'],
-    'sport':['sport','league'], 'market':['market','bettype'], 'currency':['currency'], 'notes':['notes','note']}
+    'sport':['sport','league'], 'market':['market','bettype'], 'currency':['currency'], 'notes':['notes','note'],
+    'market_type':['markettype'], 'selection':['selectionname'], 'portfolio_excluded':['portfolioexcluded']}
 
 
 def statement_rows(value):

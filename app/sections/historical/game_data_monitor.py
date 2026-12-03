@@ -45,7 +45,7 @@ def layout(asset_url):
         ], className='backtest-monitor-toggle'),
         html.Div(html.Ul(_rows(asset_url), id='game-data-rows', className='game-data-rows'),
                  className='game-data-body'),
-        dcc.Interval(id='game-data-poll', interval=500, disabled=True),
+        dcc.Interval(id='game-data-poll', interval=1500, disabled=True,n_intervals=0),
     ], open=True), id='game-data-monitor', className='game-data-monitor',
        **{'aria-label': 'Latest saved game data'})
 

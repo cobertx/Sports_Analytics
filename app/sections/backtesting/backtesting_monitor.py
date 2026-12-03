@@ -7,7 +7,7 @@ from sports_analytics.backtesting_service import default_evaluation_games
 def layout():
     return html.Aside([
         dcc.Store(id='backtest-monitor-jobs',data=[]),
-        dcc.Interval(id='backtest-monitor-timer',interval=1000),
+        dcc.Interval(id='backtest-monitor-timer',interval=5000,n_intervals=0),
         html.Details([
             html.Summary([
                 html.Span('Backtests',className='backtest-monitor-heading'),

@@ -12,7 +12,7 @@ import pandas as pd
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from dash._utils import to_json
 from dash.exceptions import PreventUpdate
-from scripts.callback_fixtures import wire_value
+from scripts.callback_fixtures import historical_choices,wire_value
 from sports_analytics.historical_links import history_target,target_metric
 from app.sections.markets.prompt_history import button,fanduel_target,exchange_target,outcomes,prior_history
 from app.sections.markets.market_view import market_sections
@@ -173,9 +173,7 @@ class PromptChartChecks(TestCase):
 
     def test_button_to_chart_hit_rate_line_colors_table_and_return_route(self):
         dataset=self.dataset;cb=self.cb
-        entity=cb['select_options'](dataset,ALL_TEAMS,None,self.href)[1]
-        category=cb['select_categories'](dataset,entity,ALL_TEAMS,None,None,self.href)[1]
-        metric=cb['select_metrics'](dataset,entity,ALL_TEAMS,category,None,self.href)[1]
+        _,entity,_,metric=historical_choices(cb,dataset,ALL_TEAMS,route=self.href)
         figure,cards,records,columns=cb['analyze'](dataset,entity,metric,3,ALL_TEAMS,self.href)
         self.assertEqual(metric,'receiving_yards')
         self.assertEqual(len(records),7)
@@ -245,9 +243,7 @@ class PromptChartChecks(TestCase):
                                                ('alternate_totals','Under',44,'game_total',2)]:
             r=dict(row(),market_key=key,subject='Cleveland Browns',selection=selection,line=line)
             href=button(snapshot(),r).href
-            entity=self.cb['select_options'](dataset,ALL_TEAMS,None,href)[1]
-            category=self.cb['select_categories'](dataset,entity,ALL_TEAMS,None,None,href)[1]
-            selected=self.cb['select_metrics'](dataset,entity,ALL_TEAMS,category,None,href)[1]
+            _,entity,_,selected=historical_choices(self.cb,dataset,ALL_TEAMS,route=href)
             self.assertEqual(selected,metric)
             figure,_,records,_=self.cb['analyze'](dataset,entity,selected,3,ALL_TEAMS,href)
             self.assertEqual(sum(r['prompt_result']=='Hit' for r in records),hits)
@@ -301,7 +297,7 @@ class PromptChartChecks(TestCase):
         self.assertEqual(figure.layout.shapes[0].y0,52)
         self.assertIn('4/7 historical hits',str(figure.layout.annotations))
         self.assertIn('PROMPT HIT RATE',str(cards))
-        self.assertEqual(self.cb['select_options'](self.dataset,'DEN','a',self.href)[1],'j')
+        self.assertEqual(historical_choices(self.cb,self.dataset,'DEN','a',route=self.href)[1],'j')
 
     def test_college_team_alias_and_paired_game_history_are_selected(self):
         self.fixture.frame=pd.DataFrame([dict(sport='NCAAF',entity_id=name,entity_name=name,team=name,opponent=opponent,
@@ -311,7 +307,7 @@ class PromptChartChecks(TestCase):
         s=dict(snapshot(),sport='NCAAF',home_team='Michigan Wolverines',away_team='Alabama Crimson Tide')
         r=dict(row(),market_key='alternate_totals',subject='Over',selection='Over',line=50)
         href=button(s,r).href;dataset=dict(self.dataset,sport='NCAAF',kind='team')
-        entity=self.cb['select_options'](dataset,ALL_TEAMS,None,href)[1]
+        entity=historical_choices(self.cb,dataset,ALL_TEAMS,route=href)[1]
         self.assertEqual(entity,'Michigan')
         figure,_,records,_=self.cb['analyze'](dataset,entity,'game_total',3,ALL_TEAMS,href)
         self.assertEqual(len(records),2);self.assertIn('1/2 historical hits',str(figure.layout.annotations))

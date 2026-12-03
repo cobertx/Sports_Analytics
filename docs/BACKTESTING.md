@@ -30,6 +30,17 @@ Earlier event archives are downloaded and reconciled only when needed.
 The core `BacktestingService.run` remains offline by default; use
 `prepare_history=True` for the same automatic NBA preparation outside the dashboard.
 
+NBA PACE and AODE use the same paired scoreboard games as evaluation targets.
+Their training uses earlier duration-verified box scores. Each cutoff requires
+at least 100 earlier training games, eight earlier appearances per matchup
+team, and 80 valid held-forward regulation calibration games under default
+settings. The Performance Summary prefers saved runs with identical attempted
+game IDs and forecast cutoffs for these comparisons. A skipped prediction is
+still part of the attempted sample. Use **Common evaluated observations** to
+compare only successful predictions shared by the displayed methods. For NBA
+comparisons with PACE or AODE, a game with different forecast cutoffs is outside
+that common sample.
+
 ### Evaluation and estimation controls
 
 Changing sport or team/player scope resets **Backtest Data Games** to **All**.

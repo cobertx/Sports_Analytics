@@ -68,6 +68,7 @@ def layout():
                     kpi("BACKTEST MAE", "—", "Mean absolute error on past games")]),
                 html.Div([html.Div([html.H2("Performance over time"), html.Span("GAME HISTORY", className="eyebrow")],
                                    className="panel-heading"),
+                          html.P(id='historical-range-status',className='chart-note',role='status'),
                           dcc.Graph(id="trend", figure=empty_figure(), config={"displaylogo": False}),
                           html.P("Hover over a game to see its date, matchup and recorded statistic.",
                                  className="chart-note")], id='historical-performance-panel',className="panel chart-panel"),

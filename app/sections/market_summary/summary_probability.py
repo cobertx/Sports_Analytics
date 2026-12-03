@@ -95,7 +95,8 @@ def comparison_figure(points, method, axis_title, matches=None, match_label='Mee
     return figure
 
 
-def panel(bundle, rows, method, waiting=False, *, criteria=None, quick_rows=None, quick_status=None, distributions=None):
+def panel(bundle, rows, method, waiting=False, *, criteria=None, quick_rows=None, quick_status=None, distributions=None,
+          quick_custom_criteria=False):
     groups = game_line_quotes(rows)
     quick = quick_rows is not None
     candidates = quick_rows if quick else (
@@ -132,7 +133,8 @@ def panel(bundle, rows, method, waiting=False, *, criteria=None, quick_rows=None
     status = quick_status
     if criteria and status is None:
         source = 'Quick Filtering' if quick else 'Apply Criteria'
-        rule = f"{source} · Probability > {100*criteria['probability']:g}% and edge > {100*criteria['edge']:g} pp"
+        rule = ('Quick Filtering · Thresholds vary by market' if quick and quick_custom_criteria else
+                f"{source} · Probability > {100*criteria['probability']:g}% and edge > {100*criteria['edge']:g} pp")
         if quick or has_forecast:
             status = rule+f' · {matched:,} qualifying '+('line' if matched==1 else 'lines')+'.'
         else:

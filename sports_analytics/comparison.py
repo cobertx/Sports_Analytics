@@ -14,6 +14,7 @@ from app.sections.backtesting.backtesting_view import CATALOG, GROUPS
 from models.Player_Stats.Weighted_Historical_Performance.historical_data import atomic_json
 
 PENDING_STATES=ACTIVE_STATES|{'queued'}
+NBA_PACE_METHODS=frozenset({'pace','aode'})
 
 
 def methods(group,sport=None):
@@ -176,6 +177,11 @@ def record_identity(record,group):
     return (str(record['game_id']),record.get('label','') if group=='player-stats' else '')
 
 
+def game_forecast_cutoff(record):
+    stamp=record.get('date')
+    return stamp[:-1]+'+00:00' if isinstance(stamp,str) and stamp.endswith('Z') else stamp
+
+
 def compare_reports(context,reports,target='margin',basis='common',tolerance=5):
     Comparisons.validate_reports(context,reports)
     if target not in {'margin','total'} or basis not in {'common','all'}:raise ValueError('Choose a valid target and comparison sample.')
@@ -193,6 +199,11 @@ def compare_reports(context,reports,target='margin',basis='common',tolerance=5):
     # Data revisions must not turn a common game into different actual outcomes.
     inconsistent={identity for identity in common if len({rows[identity]['actual'] for rows in by_method.values()})!=1}
     common-=inconsistent
+    cutoff_mismatches=set()
+    if context['sport']=='NBA' and context['group']=='game-outcome' and NBA_PACE_METHODS & by_method.keys():
+        cutoff_mismatches={identity for identity in common
+                           if len({game_forecast_cutoff(rows[identity]) for rows in by_method.values()})!=1}
+        common-=cutoff_mismatches
     output={};summary=[]
     for model in methods(context['group'],context['sport']):
         if model.key not in by_method:continue
@@ -205,4 +216,5 @@ def compare_reports(context,reports,target='margin',basis='common',tolerance=5):
         summary.append(dict(method=key.upper(),label=model.label,evaluated=len(available),compared=len(rows),
             excluded=len(available)-len(rows),skipped=len(reports[key].get('skipped',[])),interval_level=levels[0] if len(levels)==1 else None,
             run_id=reports[key]['run_id'],**metric))
-    return dict(summary=summary,records=output,common=len(common),conflicting_actuals=len(inconsistent),basis=basis)
+    return dict(summary=summary,records=output,common=len(common),conflicting_actuals=len(inconsistent),
+                conflicting_cutoffs=len(cutoff_mismatches),basis=basis)

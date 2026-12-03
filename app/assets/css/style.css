@@ -265,4 +265,10 @@ footer { color: var(--muted); font-size: 10px; margin-top: 30px; border-top: 1px
 .quick-prompt-panel { margin: 18px 0; padding: 14px; border: 1px solid var(--line); border-radius: 6px; }
 .quick-prompt-panel summary { cursor: pointer; font-weight: 600; }
 .quick-prompt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px; }
-.quick-prompt-method { min-width: 0; }
+.quick-prompt-method { min-width: 0; margin: 0; padding: 10px 12px 12px; border: 1px solid var(--line); border-radius: 6px; }
+.quick-prompt-method legend { padding: 0 5px; font-weight: 600; }
+.quick-prompt-thresholds { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; margin-top: 10px; }
+.quick-prompt-thresholds input { width: 100%; box-sizing: border-box; }
+.quick-defaults h4 { margin-bottom: 12px; }
+.quick-default-actions { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; margin-top: 14px; }
+.quick-default-actions label { display: flex; align-items: center; gap: 7px; }

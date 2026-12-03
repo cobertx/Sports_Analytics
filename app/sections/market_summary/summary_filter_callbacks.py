@@ -7,7 +7,7 @@ from dash.exceptions import PreventUpdate
 
 from app.shell.navigation import scoped_callback
 from app.sections.markets.mispricing import criteria_values,quick_progress,selected_methods
-from app.sections.markets import quick_filter_monitor, quick_visibility
+from app.sections.markets import quick_filter_monitor, quick_methods, quick_visibility
 from sports_analytics.filter_jobs import QuickScanTasks,request_key
 from sports_analytics.summary_filtering import calculate_filter
 from sports_analytics.availability import revision as availability_revision
@@ -19,13 +19,18 @@ from sports_analytics.nfl_markets import DEDICATED_SPORTSBOOKS
 def register(app,quotes,game_forecast,player_forecast,source_revision,jobs=None,*,method_revision=None):
     jobs=jobs if jobs is not None else QuickScanTasks(capacity=8)
     app._summary_quick_jobs=jobs
-    def revision(sport,methods,players):
+    prompt_fields,threshold_fields=quick_methods.pattern_fields('summary')
+
+    def revision(sport,methods,players,overrides=None):
+        referenced=quick_methods.referenced_methods(methods,players,overrides or {})
+        methods=[method for method in referenced if method in quick_methods.game_methods(sport)]
+        players=[method for method in referenced if method in quick_methods.player_methods(sport)]
         return request_key([source_revision(dict(sport=sport),method,player) for method,player in
             [(m,players[0]) for m in methods]+[(methods[0],p) for p in players[1:]]]) if source_revision else ''
 
     def ranked_result(request,sport):
         ranked=jobs.peek(request['job'])
-        current=[revision(sport,request['methods'],request['players']),availability_revision(sport)]
+        current=[revision(sport,request['methods'],request['players'],request.get('prompt_methods')),availability_revision(sport)]
         if ranked and ranked.get('input_revision',[request.get('source_revision',''),request['availability']])!=current:
             return None,'changed'
         return ranked,'complete' if ranked is not None else 'error'
@@ -56,8 +61,11 @@ def register(app,quotes,game_forecast,player_forecast,source_revision,jobs=None,
     @app.callback(Output('summary-quick-request','data'),Input('summary-quick-run','n_clicks'),
         State('summary-quick-game-methods','value'),State('summary-quick-player-methods','value'),
         State('summary-quick-probability','value'),State('summary-quick-edge','value'),State('summary-quotes','data'),
-        State('summary-game','value'),State('summary-category','value'),State('workspace-page','value'),State('sport','value'),prevent_initial_call=True)
-    def summary_quick_submit(clicks,methods,players,probability,edge,bundle,selected,category,page,sport):
+        State('summary-game','value'),State('summary-category','value'),State('workspace-page','value'),State('sport','value'),
+        State(prompt_fields,'value'),State(prompt_fields,'id'),State(threshold_fields,'value'),State(threshold_fields,'id'),
+        State('summary-quick-all-defaults','value'),prevent_initial_call=True)
+    def summary_quick_submit(clicks,methods,players,probability,edge,bundle,selected,category,page,sport,
+                             prompt_values=None,prompt_ids=None,prompt_thresholds=None,threshold_ids=None,use_defaults=None):
         if not clicks or page!='market-summary' or category!=view.QUICK:raise PreventUpdate
         location=quick_visibility.summary_location(bundle,sport)
         bundle=quotes.resolve(bundle)
@@ -68,8 +76,11 @@ def register(app,quotes,game_forecast,player_forecast,source_revision,jobs=None,
             if not any((r.get('snapshot') or {}).get('rows') for r in bundle['providers'].values()):
                 raise ValueError('No source quotes are available yet. Load a source before running Quick Filtering.')
             methods,players=selected_methods(methods,players,sport);criteria=criteria_values(probability,edge)
-            source=revision(sport,methods,players)
-            key=request_key(['summary-quick-v1',bundle['id'],methods,players,criteria,POLICY_VERSION,availability_revision(sport),source,token])
+            settings=quick_methods.settings(prompt_values,prompt_ids,prompt_thresholds,threshold_ids,use_defaults,
+                quick_methods.scope('summary',sport,selected))
+            overrides=settings.get('prompt_methods',{})
+            source=revision(sport,methods,players,overrides)
+            key=request_key(['summary-quick-v1',bundle['id'],methods,players,criteria,settings,POLICY_VERSION,availability_revision(sport),source,token])
             def compute(report):
                 report(5,'Preparing source quotes and forecast methods')
                 # The first forecast may prepare newly completed games. Refit
@@ -79,13 +90,13 @@ def register(app,quotes,game_forecast,player_forecast,source_revision,jobs=None,
 
                 for progress in (report,report_retry):
                     availability=availability_revision(sport)
-                    before=[revision(sport,methods,players),availability]
+                    before=[revision(sport,methods,players,overrides),availability]
                     def evaluate(method,price,reusable):
                         method_key=request_key(['summary-method',bundle['id'],method_revision(sport,method),availability])
                         return jobs.evaluate_method(method_key,price,reusable)
                     ranked=calculate_filter(bundle,methods,players,criteria,game_forecast,player_forecast,progress,
-                                            evaluate_method=evaluate if method_revision else None)
-                    after=[revision(sport,methods,players),availability_revision(sport)]
+                                            evaluate_method=evaluate if method_revision else None,**settings)
+                    after=[revision(sport,methods,players,overrides),availability_revision(sport)]
                     if before==after:
                         report(97,'Publishing filtered selections')
                         return {**ranked,'input_revision':after,'quick_bundle':bundle}
@@ -94,12 +105,12 @@ def register(app,quotes,game_forecast,player_forecast,source_revision,jobs=None,
             if error:raise ValueError(error)
             packet = dict(job=key,bundle_id=bundle['id'],game_id=selected,sport=sport,methods=methods,players=players,applied_at=time(),
                 criteria=criteria,policy=POLICY_VERSION,availability=availability_revision(sport),source_revision=source,
-                partial=bool(bundle.get('updating')),sequence=clicks,location=location)
+                partial=bool(bundle.get('updating')),sequence=clicks,location=location,**settings)
             game = bundle['game']
             matchup = game['away']['name']+' at '+game['home']['name']
             return jobs.track(quick_filter_monitor.owner(),key,('summary',location,selected),packet,
                        provider=DEDICATED_SPORTSBOOKS.get(bundle.get('mode'), 'Market Summary'),
-                       sport=sport,matchup=matchup,methods=[*methods,*players])
+                       sport=sport,matchup=matchup,methods=quick_methods.referenced_methods(methods,players,overrides))
         except (ValueError,TypeError) as exc:return dict(error=str(exc),token=token,location=location,game_id=selected,sequence=clicks)
 
     @scoped_callback(app,'market-summary',Output('summary-quick-results','children'),Output('summary-quick-status','children'),

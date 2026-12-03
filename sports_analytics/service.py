@@ -202,15 +202,18 @@ class DataService:
     def _read(self, key, revision=None):
         return self.cached(key)
 
-    def _local_cached(self, key):
-        # Local imports and SQLite WAL writes must invalidate previously read frames.
+    def cache_revision(self):
+        """Identify the current local inputs, including external SQLite writes."""
         revision=[]
         for path in (self.path, self.path.with_name(self.path.name+'-wal')):
             try:
                 stamp=path.stat()
                 revision.append((stamp.st_size,stamp.st_mtime_ns,stamp.st_ctime_ns,stamp.st_ino))
             except FileNotFoundError:revision.append(None)
-        return self._read(key, tuple(revision))
+        return tuple(revision)
+
+    def _local_cached(self, key):
+        return self._read(key, self.cache_revision())
 
     def read(self, key):
         dataset = self._local_cached(key)

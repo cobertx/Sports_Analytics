@@ -20,7 +20,8 @@ from sports_analytics.backtesting_service import BacktestingService,PLAYER_COHOR
 from app.sections.backtesting.backtesting_view import GROUPS,available_models,model_config,navigation,page,PERFORMANCE_ROUTE,summary_route
 from app.dashboard import create_app
 from sports_analytics.data import DataSourceError
-from app.sections.backtesting.performance_summary import PerformanceSummaries,settings,render,range_accuracy,comparison_charts
+from app.sections.backtesting.performance_summary import (PerformanceSummaries,settings,render,range_accuracy,
+    comparison_charts,nba_report_sample)
 from check_backtesting import saved_game_report
 from check_kalshi import components
 
@@ -44,7 +45,7 @@ class PerformanceSummaryChecks(TestCase):
         network=patch('requests.sessions.Session.request',side_effect=AssertionError('Performance summaries must not pull APIs'))
         network.start();self.addCleanup(network.stop)
 
-    def seed(self,key,request=None,context=None,identity=None,config=None,created=None):
+    def seed(self,key,request=None,context=None,identity=None,config=None,created=None,folds=None,skip=None):
         context=context or self.context;request=request or self.request
         identity=identity or sha256(json.dumps([context,key,request,config],sort_keys=True).encode()).hexdigest()
         report=saved_game_report(identity)
@@ -53,6 +54,12 @@ class PerformanceSummaryChecks(TestCase):
         if context['group']=='player-stats':report['context']['player_cohort']=PLAYER_COHORTS[context['sport']]
         model=next(m for m in available_models(context['sport'],context['group']) if m.key==key)
         report['config']=model_config(model,context['sport']) if config is None else config
+        if folds is not None:
+            example=report['records'][0]
+            report['records']=[dict(example,game_id=game,date=cutoff) for game,cutoff in folds if game!=skip]
+            report['skipped']=[dict(game_id=game,date=cutoff,reason='Insufficient calibration history')
+                               for game,cutoff in folds if game==skip]
+            report['attempted']=len(folds)
         if context['group']=='player-stats':
             for row in report['records']:
                 row.update(actual=22,predicted=21,baseline=20,lower=10,upper=30,interval_level=.8,
@@ -179,6 +186,60 @@ class PerformanceSummaryChecks(TestCase):
             self.assertEqual(self.manager.latest(context,'total','__all__')['id'],manifest['id'])
             self.assertIsNone(self.manager.latest(context,'margin','NYK'))
             self.assertFalse(self.manager.root.exists(),'Reading individual history should not write comparison manifests')
+
+    def test_automatic_nba_summary_reuses_the_matched_pace_and_aode_history(self):
+        old=[(f'old-{i}',f'2024-11-0{i+1}T23:00:00Z') for i in range(4)]
+        recent=[('new-1','2025-11-01T23:00:00Z'),('new-2','2025-11-02T23:00:00Z')]
+        old_request={**self.request,'limit':4}
+        old_runs={key:self.seed(key,old_request,folds=old,skip='old-0' if key=='aode' else None) for key in NBA_GAME_KEYS}
+        for key in ('pace','aode','ff'):
+            self.seed(key,{**self.request,'limit':2},folds=recent,created='2026-10-25T12:00:00Z')
+        app,_=self.app()
+        values={'performance-load':0,'performance-context':self.context,'performance-poll':0,'performance-market':'total',
+                'performance-team':'__all__','performance-limit':'All','performance-start':None,'performance-end':None,
+                'performance-playoffs':'include','performance-line':None,'performance-state':None,'performance-pages':{},
+                'performance-tolerance':5,'performance-rendered':None,'performance-basis':'common'}
+        with patch.object(self.backend,'start',side_effect=AssertionError('Browsing must reuse saved folds')):
+            payload=self.post_callback(app,'performance_load',values,'performance-context.data')
+            manifest=values['performance-state']
+            self.assertTrue(manifest['matched_nba_sample'])
+            self.assertIn('same evaluation games',payload['performance-status']['children'])
+            self.assertEqual(values['performance-limit'],4)
+            self.assertEqual(values['performance-playoffs'],'exclude')
+            self.assertEqual({key:entry['run_id'] for key,entry in manifest['entries'].items()},
+                             {key:report['run_id'] for key,report in old_runs.items()})
+            rendered=self.post_callback(app,'performance_results',values,'performance-state.data')
+        self.assertIn('Shared sample (3)',str(rendered))
+        reports=self.manager.reports(manifest)
+        self.assertEqual(len({nba_report_sample(report) for report in reports.values()}),1)
+        self.assertEqual(len(reports['aode']['records']),3)
+        self.assertEqual(len(reports['aode']['skipped']),1)
+
+    def test_same_requested_count_with_different_cutoffs_requires_a_matching_replay(self):
+        scope={**self.request,'limit':2}
+        current=[('x','2025-11-01T23:00:00+00:00'),('y','2025-11-02T23:00:00+00:00')]
+        shifted=[current[0],('y','2025-11-02T23:30:00+00:00')]
+        original=self.seed('pace',scope,folds=current)
+        self.seed('pace',scope,identity='a'*64,folds=shifted,created='2026-10-24T12:00:00Z')
+        self.seed('aode',scope,folds=shifted)
+        ppp=self.seed('ppp',scope,folds=current)
+        before=self.manager.latest(self.context,'margin','__all__')
+        self.assertFalse(before['matched_nba_sample'])
+        self.assertIn('different game sets or forecast cutoffs',str(render(self.manager,before,'margin',5)))
+        common=render(self.manager,before,'margin',5,'common')
+        self.assertIn('Shared sample (1)',str(common))
+        self.assertIn('games with different forecast cutoffs excluded',str(common))
+        frame=pd.DataFrame([dict(game_id=game,event_date=pd.Timestamp(cutoff),
+                                 available_at=pd.Timestamp(cutoff)+pd.Timedelta(hours=5),is_home=home,
+                                 team=team,season_type='regular') for game,cutoff in current
+                            for home,team in ((1,'A'),(0,'B'))])
+        with patch.object(self.backend,'game_inputs',return_value=(frame,None)), \
+                patch.object(self.backend,'start',side_effect=lambda **kwargs:kwargs['key']) as start:
+            manifest=self.manager.ensure(self.context,scope,'__all__')
+        self.assertEqual(manifest['entries']['pace']['run_id'],original['run_id'])
+        self.assertEqual(manifest['entries']['ppp']['run_id'],ppp['run_id'])
+        self.assertEqual(manifest['entries']['aode']['state'],'running')
+        self.assertEqual({c.kwargs['key'] for c in start.call_args_list},{'aode','epa','elo','ff'})
 
     def test_latest_player_history_keeps_stat_team_and_reference_line_comparable(self):
         context=dict(sport='NBA',group='player-stats')
@@ -423,10 +484,12 @@ class PerformanceSummaryChecks(TestCase):
 
     def test_total_metrics_do_not_mislabel_winner_probabilities_and_common_sample_is_exact(self):
         reports={key:self.seed(key) for key in NBA_GAME_KEYS}
-        changed=reports['epa'];changed['records']=changed['records'][1:]
+        changed=reports['epa'];unavailable=changed['records'].pop(0)
+        changed['skipped'].append({k:unavailable[k] for k in ('game_id','date')}|{'reason':'Insufficient history'})
         path=self.backend.root/'nba/game-outcome/epa'/(changed['run_id']+'.json')
         path.write_text(json.dumps(dict(result=changed)),encoding='utf-8')
-        manifest=self.manager.ensure(self.context,self.request,'__all__')
+        with patch.object(self.backend,'start',side_effect=AssertionError('Same attempted sample can be reused')):
+            manifest=self.manager.ensure(self.context,self.request,'__all__')
         content=render(self.manager,manifest,'total',5,'common')
         self.assertIn('Shared sample (1)',str(content));self.assertIn('MAE',str(content))
         self.assertNotIn('Winner accuracy',str(content));self.assertNotIn('Brier score',str(next(c for c in components(content) if c.__class__.__name__=='Thead')))

@@ -45,13 +45,13 @@ def register(app, service):
             return {**scope, 'games': []}, f'Game list unavailable: {exc} Use Refresh game list to retry.'
 
     @app.callback(Output('in-game-team', 'options'), Output('in-game-team', 'value'),
-                  Input('in-game-catalog', 'data'), State('in-game-team', 'value'))
+                  Input('in-game-catalog', 'data'), State('in-game-team', 'value'), prevent_initial_call=True)
     def in_game_teams(catalog, previous):
         teams = sorted({team for game in (catalog or {}).get('games', []) for team in game['teams']})
         return [dict(label='All teams', value=view.ALL)] + [dict(label=t, value=t) for t in teams], previous if previous in teams else view.ALL
 
     @app.callback(Output('in-game-game', 'options'), Output('in-game-game', 'value'),
-                  Input('in-game-catalog', 'data'), Input('in-game-team', 'value'), State('in-game-game', 'value'))
+                  Input('in-game-catalog', 'data'), Input('in-game-team', 'value'), State('in-game-game', 'value'), prevent_initial_call=True)
     def in_game_games(catalog, team, previous):
         games = [g for g in (catalog or {}).get('games', []) if team == view.ALL or team in g['teams']]
         options = [dict(label=f"{g['date']} · {g['matchup']}" + (f" · Week {g['week']}" if g.get('week') else ''), value=g['id']) for g in games]
@@ -89,7 +89,7 @@ def register(app, service):
 
     @app.callback(Output('in-game-offense', 'options'), Output('in-game-offense', 'value'),
                   Output('in-game-period', 'options'), Output('in-game-period', 'value'),
-                  Input('in-game-events', 'data'), State('in-game-offense', 'value'), State('in-game-period', 'value'))
+                  Input('in-game-events', 'data'), State('in-game-offense', 'value'), State('in-game-period', 'value'), prevent_initial_call=True)
     def in_game_event_options(data, previous_team, previous_period):
         events = (data or {}).get('events', [])
         teams = sorted({r['team'] for r in events if r['team']})
@@ -102,7 +102,7 @@ def register(app, service):
     @app.callback(Output('in-game-player', 'options'), Output('in-game-player', 'value'),
                   Output('in-game-drive', 'options'), Output('in-game-drive', 'value'),
                   Input('in-game-events', 'data'), Input('in-game-offense', 'value'),
-                  State('in-game-player', 'value'), State('in-game-drive', 'value'))
+                  State('in-game-player', 'value'), State('in-game-drive', 'value'), prevent_initial_call=True)
     def in_game_player_options(data, offense, previous_player, previous_drive):
         sport = (data or {}).get('sport', 'NBA')
         events = [r for r in (data or {}).get('events', []) if offense == view.ALL or r['team'] == offense]
@@ -151,7 +151,7 @@ def register(app, service):
     @app.callback(Output('in-game-event-select', 'options'), Output('in-game-event-select', 'value'),
                   Input('in-game-events', 'data'), Input('in-game-offense', 'value'), Input('in-game-player', 'value'),
                   Input('in-game-period', 'value'), Input('in-game-result', 'value'), Input('in-game-kind', 'value'),
-                  Input('in-game-drive', 'value'), State('in-game-event-select', 'value'))
+                  Input('in-game-drive', 'value'), State('in-game-event-select', 'value'), prevent_initial_call=True)
     def in_game_event_choices(data, offense, player, period, result, kind, drive, previous):
         options = [dict(label='All filtered events', value=view.ALL)]
         if not data:

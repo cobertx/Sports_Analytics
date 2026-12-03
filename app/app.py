@@ -43,8 +43,9 @@ class ExclusiveDashboardServer(ThreadedWSGIServer):
 
 
 @server.before_request
-def start_history_updates():
+def start_background_updates():
     app._history_updates.start()
+    app._kalshi_pnl_sync.start()
 
 
 def main(argv=None):
@@ -69,12 +70,12 @@ def main(argv=None):
                 debugger = DebuggedApplication(server, evalex=True)
                 debugger.trusted_hosts.append(args.host)
                 dashboard.app = debugger
-            app._history_updates.start()
+            start_background_updates()
             dashboard.log_startup()
             print(f"Dashboard PID {os.getpid()}. Press Ctrl+C to stop.", flush=True)
             dashboard.serve_forever()
     else:
-        app._history_updates.start()
+        start_background_updates()
         app.run(host=args.host, port=args.port, debug=args.debug)
 
     print(f"Dashboard PID {os.getpid()} stopped.", flush=True)

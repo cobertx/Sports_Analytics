@@ -6,7 +6,7 @@ import hashlib
 import json
 from uuid import uuid4
 from time import time
-from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
+from dash import Input, Output, State, ctx, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 from flask import has_request_context
 from sports_analytics.data import DataSourceError
@@ -208,7 +208,7 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
         return criteria, (
             f"Applied to all calculated selections: estimated probability > {probability:g}% and Edge > {edge:g} percentage points. Player tabs and Game Lines use their selected forecast methods."), no_update if category else FILTER_CATEGORY
 
-    prompt_fields=dict(type='market-quick-prompt-method',scope=ALL,prompt=ALL)
+    prompt_fields,threshold_fields=quick_methods.pattern_fields('market')
 
     @scoped_callback(app,'market',Output('market-quick-prompts','children'),Input('market-quick-prompts-panel','open'),
                   Input('market-url','hash'),Input('market-snapshot','value'),Input('market-category','value'),
@@ -224,19 +224,20 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
                   Input('market-quick-filter','n_clicks'),State('market-quick-probability','value'),State('market-quick-edge','value'),
                   State('market-quick-game-methods','value'),State('market-quick-player-methods','value'),
                   State('market-url','hash'),State('market-snapshot','value'),
-                  State(prompt_fields,'value'),State(prompt_fields,'id'),State('mispricing-forecast-history','data'),prevent_initial_call=True)
+                  State(prompt_fields,'value'),State(prompt_fields,'id'),State('mispricing-forecast-history','data'),
+                  State(threshold_fields,'value'),State(threshold_fields,'id'),State('market-quick-all-defaults','value'),
+                  prevent_initial_call=True)
     def request_quick_filter(clicks,probability,edge,methods,player_methods,location_hash,selection,prompt_values=None,prompt_ids=None,
-                             previous_history=None):
+                             previous_history=None,prompt_thresholds=None,threshold_ids=None,use_defaults=None):
         if not clicks:raise PreventUpdate
         try:
             criteria=criteria_values(probability,edge)
             methods,player_methods=selected_methods(methods,player_methods,market_game_sport(location_hash))
             if not market_game_id(location_hash) or not selection:
                 raise ValueError('Choose a saved game snapshot before using Quick Filtering.')
-            overrides=quick_methods.choices(prompt_values,prompt_ids,quick_methods.scope(
-                'market',market_game_sport(location_hash),market_game_id(location_hash)))
-            request={**filter_context(location_hash,selection,methods,player_methods,criteria),'sequence':clicks}
-            if overrides:request['prompt_methods']=overrides
+            overrides=quick_methods.settings(prompt_values,prompt_ids,prompt_thresholds,threshold_ids,use_defaults,
+                quick_methods.scope('market',market_game_sport(location_hash),market_game_id(location_hash)))
+            request={**filter_context(location_hash,selection,methods,player_methods,criteria),**overrides,'sequence':clicks}
             if has_request_context():
                 snapshot = filtering_snapshot(location_hash, selection)
                 owner = quick_filter_monitor.owner()
@@ -246,7 +247,7 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
                 request = {**request, 'job':job}
                 request = filter_jobs.tasks.track(owner,job,('market',location_hash,selection),request,
                     provider='FanDuel',sport=snapshot['sport'],matchup=snapshot['away_team']+' at '+snapshot['home_team'],
-                    methods=[*methods,*player_methods])
+                    methods=quick_methods.referenced_methods(methods,player_methods,overrides.get('prompt_methods',{})))
             return request, ''
         except (DataSourceError,OSError,ValueError) as exc:
             return no_update,quick_visibility.status(str(exc),location_hash,selection,clicks)
@@ -427,7 +428,8 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
         rankings={method:result[0] for method,result in evaluated.items()}
         forecasts={method:result[1] for method,result in evaluated.items()}
         ranked=quick_methods.consensus(rankings,assignments,snapshot['rows'],criteria,
-            lambda item:(item['row']['market_key'],item['row']['subject'],item['row']['selection'],str(item['row']['line'])),consensus_rankings)
+            lambda item:(item['row']['market_key'],item['row']['subject'],item['row']['selection'],str(item['row']['line'])),
+            consensus_rankings,prompt_criteria=request.get('prompt_criteria'))
         context=[location_hash,selection]
         previous=previous_history if previous_history and previous_history.get('context')==context else {}
         history=dict(context=context,filter_key=request,game=dict(previous.get('game',{})),player=dict(previous.get('player',{})),weighting_policy=POLICY_VERSION)
@@ -456,12 +458,12 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
     def start_filter(snapshot, request, previous_history, *, refresh, owner=None):
         environment=forecast_environment(snapshot['sport'])
         snapshot_keys={game:forecast_snapshot_key(snapshot,game) for game in (False,True)}
-        identities=[forecast_identity(snapshot,method,environment=environment,snapshot_keys=snapshot_keys)
-                    for method in [*request['game_method'],*request['player_method']]]
+        methods=quick_methods.referenced_methods(request['game_method'],request['player_method'],request.get('prompt_methods',{}))
+        identities=[forecast_identity(snapshot,method,environment=environment,snapshot_keys=snapshot_keys) for method in methods]
         job=request_key([owner,{key:value for key,value in request.items() if key!='sequence'},identities])
         prior=filter_jobs.tasks.latest(owner,('market',request['location'],request['snapshot']))
         previous_scan=None
-        if prior and prior['criteria']!=request['criteria'] and all(
+        if prior and any(prior.get(key)!=request.get(key) for key in ('criteria','prompt_criteria')) and all(
             prior.get(key)==request.get(key) for key in ('game_method','player_method','prompt_methods')
         ):
             state=filter_jobs.tasks.queue.state(prior['job'])
@@ -479,9 +481,11 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
                   Input('market-quick-probability','value'),Input('market-quick-edge','value'),
                   State('mispricing-forecast-history','data'),State('workspace-page','value'),
                   Input(prompt_fields,'value'),State(prompt_fields,'id'),Input('market-quick-poll','n_intervals'),
-                  Input('quick-monitor-completions','data'),prevent_initial_call=True)
+                  Input('quick-monitor-completions','data'),Input(threshold_fields,'value'),State(threshold_fields,'id'),
+                  Input('market-quick-all-defaults','value'),prevent_initial_call=True)
     def quick_filter_markets(request,category,location_hash,selection,methods,player_methods,probability,edge,previous_history,
-                             page=None,prompt_values=None,prompt_ids=None,_quick_tick=None,completions=None):
+                             page=None,prompt_values=None,prompt_ids=None,_quick_tick=None,completions=None,
+                             prompt_thresholds=None,threshold_ids=None,use_defaults=None):
         if (page is not None and page!='market') or not market_game_id(location_hash):raise PreventUpdate
         triggered = set(getattr(ctx, 'triggered_prop_ids', {})) if page is not None else set()
         monitor_only = triggered == {'quick-monitor-completions.data'}
@@ -513,12 +517,12 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
             try:
                 methods,player_methods=selected_methods(methods,player_methods,market_game_sport(location_hash))
                 criteria=criteria_values(probability,edge)
-                overrides=quick_methods.choices(prompt_values,prompt_ids,quick_methods.scope(
-                    'market',market_game_sport(location_hash),market_game_id(location_hash)))
+                overrides=quick_methods.settings(prompt_values,prompt_ids,prompt_thresholds,threshold_ids,use_defaults,
+                    quick_methods.scope('market',market_game_sport(location_hash),market_game_id(location_hash)))
             except ValueError:return changed_selection()
             expected=filter_context(location_hash,selection,methods,player_methods,criteria)
-            if overrides:expected['prompt_methods']=overrides
-            elif request and request.get('prompt_methods'):return changed_selection()
+            if any((request or {}).get(key,{})!=overrides.get(key,{}) for key in ('prompt_methods','prompt_criteria')):
+                return changed_selection()
             if not request or any(request.get(key)!=value for key,value in expected.items()):return changed_selection()
         if (page is not None and ctx.triggered_id in {'market-url','nav-market'} and previous_history
                 and previous_history.get('context')==[location_hash,selection] and previous_history.get('filter_key')==request):

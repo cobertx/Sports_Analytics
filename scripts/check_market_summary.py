@@ -674,8 +674,29 @@ class SummaryCallbackChecks(TestCase):
                 self.assertIn(archived, [option['value'] for option in options])
                 rows = entries(record)
                 self.assertEqual({row['category'] for row in rows}, {'Game Lines', 'Player Props'})
-                table = native_dom(sections(record, rows, 'Game Lines')).find('table')[0]
-                self.assertIn('summary-table--single-source', table.attrs['class'])
+                rendered = sections(record, rows, 'Game Lines')
+                table = native_dom(rendered).find('table')[0]
+                if mode == 'draftkings':
+                    self.assertEqual(table.attrs['class'], 'draftkings-market-table')
+                    self.assertTrue(table.find('tr','market-comparison-heading'))
+                    ladder = table.find('tr','market-outcome')
+                    self.assertTrue(ladder)
+                    self.assertTrue(all(len(row.children) == 6 for row in ladder))
+                    self.assertTrue(all(len(row.find('td','summary-model-values')) == 3 for row in ladder))
+                    self.assertTrue(table.find('span','market-price'))
+                    self.assertTrue(table.find('button','market-structure-button'))
+                    player = native_dom(sections(record, rows, 'Player Props'))
+                    self.assertTrue(player.find('table','draftkings-market-table'))
+                    self.assertTrue(player.find('a','market-history-button'))
+                    identities, visible = table_states(rendered)
+                    with patch('app.sections.market_summary.market_summary_callbacks.ctx',
+                               SimpleNamespace(triggered_id='summary-quotes')):
+                        models, _ = self.cb['summary_models'](record,'PPP','WHP',0,'market-summary','NFL','123',None)
+                    updates = self.cb['summary_model_cells'](models,'PPP','WHP',visible,'market-summary','NFL',record,'123',identities)
+                    self.assertIn('66.67%',str(updates))
+                    self.assertNotIn('<small>DraftKings</small>',str(updates))
+                else:
+                    self.assertIn('summary-table--single-source', table.attrs['class'])
                 self.assertIn(provider, str(table))
                 self.assertNotIn('FanDuel', str(table))
                 with patch('app.sections.market_summary.market_summary_callbacks.ctx',

@@ -6,6 +6,7 @@ from models.Game_Outcome.PPP.PPP import fair_american_odds
 from .filter_jobs import forecast_progress
 from .history_freshness import current_analysis_snapshot
 from .market_summary import calculate,prepare_forecast
+from app.sections.markets import quick_methods
 from app.sections.markets.market_view import criteria_match
 from app.sections.markets.mispricing import run_forecasts
 from app.sections.markets.prop_probability import stored_fit
@@ -14,10 +15,16 @@ from app.sections.markets.prop_probability import stored_fit
 def selection_key(row):return row['provider'],row['index'],row['side'] or ''
 
 
-def calculate_filter(bundle,methods,player_methods,criteria,game_forecast,player_forecast,report=None,*,evaluate_method=None):
+def calculate_filter(bundle,methods,player_methods,criteria,game_forecast,player_forecast,report=None,*,evaluate_method=None,
+                     prompt_methods=None,prompt_criteria=None):
     values={};errors=[]
     rows,source=prepare_forecast(bundle)
     source=current_analysis_snapshot(source)
+    assignments=quick_methods.plan((row['target'] for row in rows if row['target']),methods,player_methods,prompt_methods)
+    thresholds={prompt:quick_methods.criteria_for(prompt,criteria,prompt_criteria or {}) for prompt in assignments}
+    needed={method for selected in assignments.values() for method in selected}
+    games=[method for method in dict.fromkeys((*methods,*quick_methods.game_methods(bundle['sport']))) if method in needed]
+    players=[method for method in dict.fromkeys((*player_methods,*quick_methods.player_methods(bundle['sport']))) if method in needed]
     # The joint forecasts still receive the full source. Only row pricing and
     # copying are restricted to the market family each method evaluates.
     by_kind={'game':[],'player':[]}
@@ -26,7 +33,7 @@ def calculate_filter(bundle,methods,player_methods,criteria,game_forecast,player
         if target:
             kind='player' if target['market_key'].startswith('player_') else 'game'
             by_kind[kind].append(row)
-    total=len(methods)+len(player_methods)
+    total=len(games)+len(players)
     forecast_progress(report,0,total)
     progress_lock=Lock()
     completed=0
@@ -49,7 +56,7 @@ def calculate_filter(bundle,methods,player_methods,criteria,game_forecast,player
         return results
 
     # One pool level. Within each family, preserve the selected method order.
-    results=run_forecasts({'game':lambda:evaluate('game',methods),'player':lambda:evaluate('player',player_methods)},
+    results=run_forecasts({'game':lambda:evaluate('game',games),'player':lambda:evaluate('player',players)},
                           bundle['sport'],use_saved_history=True)
     player_fits={}
     for kind,ranked in results.items():
@@ -58,16 +65,25 @@ def calculate_filter(bundle,methods,player_methods,criteria,game_forecast,player
             values[kind,method]={selection_key(row):row for row in result['rows']}
             if result.get('player_fit'):player_fits[method]=result['player_fit']
     if report:report(85,'Applying thresholds and ranking selections')
-    matches=[];evaluated=unavailable=0
+    matches=[];evaluated=unavailable=excluded=0
+    custom_criteria=False
     for row in rows:
-        kind='player' if row['category']=='Player Props' else 'game'
-        selected=player_methods if kind=='player' else methods
+        target=row['target']
+        if target is None:
+            unavailable+=1;continue
+        prompt=quick_methods.prompt_key(target)
+        selected=assignments[prompt]
+        if not selected:
+            excluded+=1;continue
+        kind='player' if target['market_key'].startswith('player_') else 'game'
+        applied=thresholds[prompt]
+        custom_criteria=custom_criteria or applied!=criteria
         estimates=[values[kind,method].get(selection_key(row)) for method in selected]
-        if row['target'] is None or any(not value or any(not isinstance(value.get(key),(int,float)) or
+        if any(not value or any(not isinstance(value.get(key),(int,float)) or
                 not math.isfinite(value[key]) for key in ('probability','implied','edge')) for value in estimates):
             unavailable+=1;continue
         evaluated+=1
-        if not all(criteria_match(value['probability'],value['edge'],criteria) for value in estimates):continue
+        if not all(criteria_match(value['probability'],value['edge'],applied) for value in estimates):continue
         probability=min(value['probability'] for value in estimates)
         matches.append({**row,'probability':probability,'model_odds':fair_american_odds(probability),
             'edge':min(value['edge'] for value in estimates),'method':' / '.join(selected),
@@ -76,5 +92,6 @@ def calculate_filter(bundle,methods,player_methods,criteria,game_forecast,player
     matches.sort(key=lambda row:(-row['edge'],-row['probability'],selection_key(row)))
     player_lines=[row for (kind,_),indexed in values.items() if kind=='player' for row in indexed.values()
                   if row['category']=='Player Props' and row.get('comparison')]
-    return dict(matches=matches,evaluated=evaluated,unavailable=unavailable,errors=list(dict.fromkeys(errors)),
+    return dict(matches=matches,evaluated=evaluated,unavailable=unavailable,excluded=excluded,custom_criteria=custom_criteria,
+                errors=list(dict.fromkeys(errors)),
                 player_lines=player_lines,player_fits=player_fits)

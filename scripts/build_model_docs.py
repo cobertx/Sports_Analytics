@@ -89,11 +89,12 @@ def styles():
 
 
 class Guide(BaseDocTemplate):
-    def __init__(self, path, title, label):
+    def __init__(self, path, title, label, *, footer=None, invariant=False):
         super().__init__(str(path), pagesize=A4, leftMargin=MARGIN, rightMargin=MARGIN,
                          topMargin=51, bottomMargin=48, title=title, author="RX Sports Analytics",
-                         subject="Code implementation, lookback, season transitions and market probabilities")
+                         subject=title, invariant=invariant)
         self.label = label
+        self.footer = footer or "Implementation guide  |  Code reviewed 20 October 2026"
         self.addPageTemplates(PageTemplate(id="body", frames=[Frame(
             MARGIN, 48, CONTENT, HEIGHT-99, leftPadding=0, rightPadding=0,
             topPadding=0, bottomPadding=0)], onPage=self.decorate))
@@ -114,7 +115,7 @@ class Guide(BaseDocTemplate):
             canvas.line(MARGIN, 36, WIDTH-MARGIN, 36)
         canvas.setFont("Helvetica", 7.5)
         canvas.setFillColor(MUTED)
-        canvas.drawString(MARGIN, 23, "Implementation guide  |  Code reviewed 20 October 2026")
+        canvas.drawString(MARGIN, 23, self.footer)
         canvas.drawRightString(WIDTH-MARGIN, 23, str(doc.page))
         canvas.restoreState()
 
@@ -158,7 +159,7 @@ def markdown_table(lines, sheet):
     return [table, Spacer(1, 11)]
 
 
-def manuscript(markdown, sheet):
+def manuscript(markdown, sheet, *, keep_last_section=True):
     lines = markdown.splitlines()
     story, index = [], 0
     while index < len(lines):
@@ -212,8 +213,11 @@ def manuscript(markdown, sheet):
             story.append(Paragraph(text, sheet["body"]))
     # Keep the short closing validation/limitations section intact, avoiding a
     # two-line continuation on a page otherwise devoted to build provenance.
-    last_section = max(i for i, item in enumerate(story) if getattr(item, "toc_level", None) == 0)
-    return story[:last_section] + [KeepTogether(story[last_section:])]
+    if keep_last_section:
+        last_section = max((i for i, item in enumerate(story) if getattr(item, "toc_level", None) == 0), default=None)
+        if last_section is not None:
+            return story[:last_section] + [KeepTogether(story[last_section:])]
+    return story
 
 
 def build(method):

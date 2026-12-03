@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 from threading import Event
-from time import perf_counter
+from time import perf_counter, sleep
 from types import SimpleNamespace
 from unittest import TestCase,main
 from unittest.mock import Mock,patch
@@ -109,6 +109,49 @@ class LoadingSpeedChecks(TestCase):
             self.assertEqual(refreshed.status,'downloaded')
             self.assertNotIn('available_at',refreshed.frame)
         self.assertEqual(service.load(query,local_first=True).frame.pts.iloc[0],20)
+
+    def test_nba_shows_selected_season_while_older_saved_games_load(self):
+        service, query, frame = self.history()
+        frame = frame.assign(sport='NBA', season=2025, week=None)
+        older = Query('NBA', 2024, 'player')
+        old_frame = frame.assign(pts=10., season=2024, game_id='older', event_date=pd.to_datetime(['2024-10-20'],utc=True))
+        with patch('sports_analytics.service.fetch',side_effect=[frame, old_frame]):
+            selected = service.load(query,refresh=True)
+            archive = service.load(older,refresh=True)
+        entered, release = Event(), Event()
+        cached = service.cached
+        def held_archive(key):
+            if key == archive.key:
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError('Archive was not released')
+            return cached(key)
+
+        app = create_app(service=service)
+        values = {'workspace-page':'historical', 'sport':'NBA', 'market-url':'#historical-player',
+                  'dataset':dict(key=selected.key, revision=selected.revision, sport='NBA', kind='player',
+                                 season=2025, phase='regular'), 'entity':'1', 'metric':'pts',
+                  'window':5, 'historical-range':'all', 'historical-all-poll':0}
+        with patch.object(service,'cached',side_effect=held_archive):
+            try:
+                partial = post(app,'analyze',values,'nav-historical.data')
+                self.assertTrue(partial['sideUpdate']['historical-all-job']['data']['pending'])
+                self.assertEqual([r['pts'] for r in partial['response']['game-log']['data']], [25.])
+                self.assertIn('Showing the selected season',partial['response']['trend']['figure']['layout']['meta']['range_status'])
+                values['historical-all-job'] = partial['sideUpdate']['historical-all-job']['data']
+                self.assertEqual(post(app,'analyze',values,'historical-all-poll.n_intervals'), {})
+                self.assertTrue(entered.wait(2))
+            finally:
+                release.set()
+            deadline = perf_counter() + 5
+            while perf_counter() < deadline:
+                full = post(app,'analyze',values,'historical-all-poll.n_intervals')
+                if full.get('response'):
+                    break
+                sleep(.01)
+            self.assertFalse(full['sideUpdate']['historical-all-job']['data']['pending'])
+            self.assertEqual([r['pts'] for r in full['response']['game-log']['data']], [25., 10.])
+            self.assertEqual(full['response']['trend']['figure']['layout']['meta']['range_status'], '')
 
     def test_refresh_failure_preserves_original_timestamp_backs_off_and_manual_refresh_bypasses_it(self):
         service,query,frame=self.history()

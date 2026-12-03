@@ -24,9 +24,9 @@ def empty():
 
 def layout():
     return html.Aside([
-        dcc.Store(id='quick-monitor-state'),
+        dcc.Store(id='quick-monitor-state',data={'jobs':[],'completed':[]}),
         dcc.Store(id='quick-monitor-completions'),
-        dcc.Interval(id='quick-monitor-timer', interval=1000),
+        dcc.Interval(id='quick-monitor-timer', interval=5000,n_intervals=0),
         html.Details([
             html.Summary([
                 html.Span('Quick Filtering', className='backtest-monitor-heading'),
@@ -87,4 +87,4 @@ def register(app, tasks):
         if state == previous:
             return no_update, no_update, no_update, no_update, no_update
         return contents(jobs), str(active), state, (
-            no_update if previous and previous.get('completed') == completed else completed), 500 if active else 1000
+            no_update if previous and previous.get('completed') == completed else completed), 500 if active else 5000

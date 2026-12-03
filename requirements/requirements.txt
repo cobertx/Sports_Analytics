@@ -5,3 +5,4 @@ plotly>=6.0,<7
 requests>=2.32,<3
 python-dotenv>=1.0,<2
 tzdata>=2024.1
+cryptography>=44,<50

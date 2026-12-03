@@ -10,6 +10,9 @@ from app.components.controls import kpi
 
 def layout():
     return html.Section([
+        dcc.Store(id='odds-usage-pending',data=False),
+        dcc.Store(id='odds-log-pending',data=False),
+        dcc.Interval(id='odds-load-poll',interval=300,n_intervals=0,max_intervals=0,disabled=True),
         html.Div([
             html.Div([html.H2("API credit usage"),
                       html.P("Combined credits and individual balances for your configured API connections.")]),
@@ -39,7 +42,8 @@ def layout():
                 kpi("CREDITS UNUSED", "—", "Remaining before quota resets"),
                 kpi("TOTAL CREDITS", "—", "Used + unused credits"),
             ]),
-        ]), color="#57dbc4"),
+        ]), color="#57dbc4", delay_show=150, overlay_style={"visibility":"visible"},
+            target_components={"odds-usage":"figure"}),
         html.Div("Open Odds API to load your saved credit history.", id="odds-log-status", role="status",
                  className="chart-note usage-log-note"),
         html.Div(id="odds-sport-summary", className="kpi-grid", children=[

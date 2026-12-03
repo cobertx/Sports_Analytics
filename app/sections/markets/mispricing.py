@@ -10,7 +10,7 @@ from app.components.presentation import signed_state
 from models.season_weights import POLICY_VERSION
 
 from app.sections.markets.market_view import MARKET_NAMES, _line_values, criteria_match, player_probability_chart, probability_text, selection_text
-from app.sections.markets import prop_probability, quick_visibility
+from app.sections.markets import prop_probability, quick_methods, quick_visibility
 from app.sections.market_structure.market_structure_link import line_actions
 from app.sections.markets.quick_methods import GAME_METHODS,PLAYER_METHODS,game_methods as supported_game_methods,game_options,player_methods as supported_player_methods
 from app.sections.markets.lazy_markets import markets as lazy_markets
@@ -28,41 +28,46 @@ _college_preparation=Lock()
 
 
 def quick_controls(prefix, result_id):
-    def field(label, control):
-        return html.Div([html.Label(label, htmlFor=control.id), control], className='field')
-    starting = quick_start_progress(prefix)
     return html.Section([
         dcc.Interval(id=prefix+'-quick-poll',interval=500,disabled=True),
         html.H3('Quick Filtering'),
-        html.P('Choose default methods below or assign methods to individual prompts under Methods by prompt. '
-               'Each market must pass both thresholds under every method assigned to its prompt. '
-               'These inputs are independent of Apply Criteria.', className='ppp-comparison-note'),
-        html.Div([
-            field('Default Game Outcome methods', dcc.Dropdown(id=prefix+'-quick-game-methods', multi=True,
-                options=game_options(), value=list(GAME_METHODS), clearable=True)),
-            field('Default Player Forecast methods', dcc.Dropdown(id=prefix+'-quick-player-methods', multi=True,
-                options=[dict(label=label,value=value) for label,value in
-                         [('Weighted Historical Performance (WHP)','WHP'),('Usage & Opportunity (UO)','UO'),
-                          ('Opponent-Adjusted Matchup (OAM)','OAM'),('Pace & Game Environment (PGE)','PGE')]],
-                value=list(PLAYER_METHODS), clearable=True)),
-        ], className='forecast-methods'),
+        html.P('Each selection must pass both thresholds under every assigned method.',className='ppp-comparison-note'),
+        quick_methods.market_panel(prefix),
         html.Details([
-            html.Summary('Methods by prompt'),
-            html.P('Assign methods separately to each team market or player statistic. “Use default methods” inherits '
-                   'the selections above. Selecting specific methods overrides that default; clear a prompt to skip it. '
-                   'All lines and sides of a prompt use its assigned methods, and every assigned method must pass.',
-                   className='ppp-comparison-note'),
+            html.Summary('Settings for individual prompts'),
+            html.P('Override a market’s settings for a particular player or team. Blank thresholds inherit the market’s values. '
+                   'Clear a method list to skip that prompt.',className='ppp-comparison-note'),
             dcc.Loading(html.Div(id=prefix+'-quick-prompts'),delay_show=500,color='#57dbc4'),
         ],id=prefix+'-quick-prompts-panel',open=False,className='quick-prompt-panel'),
+        quick_defaults(prefix,prefix+'-quick-filter','Quick Filtering'),
+        quick_visibility.feedback(prefix,result_id,starting=quick_start_progress(prefix)),
+    ], className='quick-filter-section')
+
+
+def quick_defaults(prefix,button_id,button_text):
+    def field(label, control):
+        return html.Div([html.Label(label, htmlFor=control.id), control], className='field')
+    return html.Section([
+        html.H4('Defaults for all prompts'),
+        html.Div([
+            field('Game Outcome methods', dcc.Dropdown(id=prefix+'-quick-game-methods', multi=True,
+                options=game_options(), value=list(GAME_METHODS), clearable=True)),
+            field('Player Forecast methods', dcc.Dropdown(id=prefix+'-quick-player-methods', multi=True,
+                options=quick_methods.player_options(detailed=prefix!='summary'),
+                value=list(PLAYER_METHODS), clearable=True)),
+        ], className='forecast-methods'),
         html.Div([
             field('Estimated Probability (%)', dcc.Input(id=prefix+'-quick-probability', type='number',
                 value=QUICK_DEFAULT_PROBABILITY, min=0, max=100, step='any')),
             field('Edge (percentage points)', dcc.Input(id=prefix+'-quick-edge', type='number',
                 value=QUICK_DEFAULT_EDGE, min=-100, max=100, step='any')),
-            html.Button('Quick Filtering', id=prefix+'-quick-filter', n_clicks=0, className='apply-criteria-button quick-filter-button'),
         ], className='criteria-controls'),
-        quick_visibility.feedback(prefix,result_id,starting=starting),
-    ], className='quick-filter-section')
+        html.Div([
+            dcc.Checklist(id=prefix+'-quick-all-defaults',options=[dict(label='Use defaults for every prompt',value='all')],
+                          value=[],persistence=True,persistence_type='session'),
+            html.Button(button_text,id=button_id,n_clicks=0,className='apply-criteria-button quick-filter-button'),
+        ],className='quick-default-actions'),
+    ],className='quick-defaults')
 
 
 def selected_methods(game_methods, player_methods, sport=None):
@@ -152,10 +157,16 @@ def method_details(item):
 
 
 def criteria_values(probability, edge):
-    if (not all(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-                for value in (probability, edge)) or not 0 <= probability <= 100 or not -100 <= edge <= 100):
+    if not (quick_methods.valid_threshold('probability',probability) and quick_methods.valid_threshold('edge',edge)):
         raise ValueError('Enter an Estimated Probability from 0 to 100 and an Edge from -100 to 100. Previous criteria remain applied.')
     return dict(probability=probability / 100, edge=edge / 100)
+
+
+def quick_threshold_text(criteria,ranked):
+    if ranked.get('custom_criteria'):
+        return (f"Default thresholds are probability > {criteria['probability']*100:g}% and edge > {criteria['edge']*100:g} pp. "
+                'Custom thresholds apply to their market or prompt.')
+    return f"Estimated probability > {criteria['probability']*100:g}% and edge > {criteria['edge']*100:g} percentage points."
 
 
 def filter_context(location_hash, selection, method, player_method, criteria):
@@ -227,7 +238,7 @@ def results(snapshot, ranked, criteria, errors=(), *, player_forecasts=None):
     return html.Div([
         html.Div([
             html.Strong(f"Filtering complete. {len(matches)} qualifying selections across this game's saved markets."),
-            html.Span(f" Estimated probability > {criteria['probability']*100:g}% and edge > {criteria['edge']*100:g} percentage points. "
+            html.Span(f" {quick_threshold_text(criteria,ranked)} "
                       f"{ranked['evaluated']} quotes evaluated; {ranked['unavailable']} unavailable quotes excluded."
                       +(f" {ranked['excluded']} quotes skipped by prompt selection." if ranked.get('excluded') else '')),
         ],className='criteria-evaluation'+(' criteria-evaluation-no-match' if not matches else ''),role='status'),

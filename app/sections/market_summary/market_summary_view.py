@@ -7,8 +7,9 @@ from dash import dcc,html
 from sports_analytics.display_time import format_eastern
 from app.sections.markets.market_view import logo_badge,market_provider_heading,probability_text
 from app.shell.loading import market_loading
-from app.sections.markets.mispricing import GAME_METHODS,PLAYER_METHODS,QUICK_DEFAULT_PROBABILITY,QUICK_DEFAULT_EDGE,quick_start_progress
-from app.sections.markets import quick_visibility
+from app.sections.markets.mispricing import quick_defaults,quick_start_progress,quick_threshold_text
+from app.sections.markets import quick_methods, quick_visibility
+from app.sections.markets.quick_methods import GAME_METHODS,PLAYER_METHODS
 from app.sections.market_structure.market_structure_link import line_actions
 from sports_analytics.market_summary import PROVIDERS, providers_for
 from app.sections.markets.lazy_markets import markets as lazy_markets
@@ -35,22 +36,10 @@ def quick_controls():
     return html.Section([
         dcc.Store(id='summary-quick-request'),dcc.Store(id='summary-quick-completed'),dcc.Store(id='summary-quick-progress-state'),
         dcc.Interval(id='summary-quick-poll',interval=1000,n_intervals=0,disabled=True),
-        html.H3(QUICK),html.P('Choose methods and thresholds, then run Quick Filtering. Each quote must pass both thresholds '
-            'under every selected method for its market type. Qualifying game lines also appear in the probability charts.',
-            className='ppp-comparison-note'),
-        html.Div([
-            field('Game Outcome methods',dcc.Dropdown(id='summary-quick-game-methods',options=list(GAME_METHODS),
-                value=list(GAME_METHODS),multi=True)),
-            field('Player Forecast methods',dcc.Dropdown(id='summary-quick-player-methods',options=list(PLAYER_METHODS),
-                value=list(PLAYER_METHODS),multi=True)),
-        ],className='forecast-methods'),
-        html.Div([
-            field('Calculated probability above (%)',dcc.Input(id='summary-quick-probability',type='number',
-                value=QUICK_DEFAULT_PROBABILITY,min=0,max=100,step='any')),
-            field('Edge above (percentage points)',dcc.Input(id='summary-quick-edge',type='number',
-                value=QUICK_DEFAULT_EDGE,min=-100,max=100,step='any')),
-            html.Button('Run Quick Filtering',id='summary-quick-run',n_clicks=0,className='apply-criteria-button'),
-        ],className='criteria-controls'),
+        html.H3(QUICK),html.P('Each quote must pass both thresholds under every assigned method. '
+            'Qualifying game lines also appear in the probability charts.',className='ppp-comparison-note'),
+        quick_methods.market_panel('summary'),
+        quick_defaults('summary','summary-quick-run','Run Quick Filtering'),
         quick_visibility.feedback('summary','summary-quick-results',starting=quick_start_progress('summary')),
     ],id='summary-quick-panel',className='quick-filter-section')
 
@@ -195,12 +184,12 @@ def model_values(row):
     return values
 
 
-def metric_values(row,metric):
+def metric_values(row,metric,*,show_provider=True):
     value,title=model_value(row,metric)
     if metric=='edge':
         return html.Span([html.Span(value,className='summary-edge '+('positive' if row['edge'] is not None and row['edge']>0 else
                                                         'negative' if row['edge'] is not None and row['edge']<0 else '')),
-                          html.Small(row['edge_provider']) if row.get('edge_provider') else None],
+                          html.Small(row['edge_provider']) if show_provider and row.get('edge_provider') else None],
                          title='Calculated probability minus this provider’s implied probability, before fees.')
     return html.Span(value,title=title)
 
@@ -290,7 +279,48 @@ def quote_cell(bundle,row,snapshot,best,*,show_tools=True):
     return [price,html.Td(probability_text(row['implied']),className='summary-source-cell summary-implied-cell',**{'data-provider':row['provider']})]
 
 
+def native_table(bundle, category, title, content, anchors):
+    # Dash owns one native HTML boundary per group. Row actions are delegated.
+    return html.Div(
+        id=dict(type='summary-model-table',bundle=bundle['id'],category=category,group=title),
+        **{'data-rows':json.dumps(anchors,separators=(',',':')),'data-models':'','data-markup':markup(content)},
+        className='summary-native-table')
+
+
+def draftkings_table(bundle,items,title,snapshot,count):
+    anchors=[];rows=[]
+    for item in visible_comparisons(items,count):
+        quote=item['quotes']['DraftKings']
+        outcome=item['outcome']
+        anchor=['DraftKings',quote['index'],quote['side'] or '']
+        anchors.append(anchor)
+        selection,action=row_action(quote['selection'],player_line(outcome),'summary',bundle=bundle['id'])
+        tools=line_actions(snapshot,snapshot['rows'][quote['index']],'DraftKings',
+                           quote['side'] or 'yes',surface='summary',grouped=True)
+        rows.append(html.Tr([
+            html.Th([selection,html.Small(outcome['note']) if outcome['note'] else None,*tools],
+                    scope='row',role='rowheader',className='market-selection market-prompt'),
+            html.Td(html.Span(odds_text(quote['odds'],quote['implied']),className='market-price'),role='cell'),
+            html.Td(probability_text(quote['implied']),className='market-probability',role='cell'),
+            *[html.Td(metric_values(quote,metric,show_provider=False),role='cell',
+                      className='summary-model-values '+style,**{'data-metric':metric})
+              for metric,style in zip(METRICS,('ppp-probability','ppp-fair-odds','market-edge'))],
+        ],role='row',className='market-outcome market-line-comparison',
+            **{'data-summary-row':json.dumps(anchor,separators=(',',':')),**action}))
+    headings=['Selection','Market odds','Market implied','Calculated probability','Model fair odds','Edge']
+    content=html.Div(html.Table([
+        html.Caption(title+' — DraftKings',className='summary-table-caption'),
+        html.Thead(html.Tr([html.Th(label,scope='col',role='columnheader') for label in headings],
+                           role='row',className='market-comparison-heading market-line-comparison'),role='rowgroup'),
+        html.Tbody(rows,role='rowgroup'),
+    ],role='table',className='draftkings-market-table'),
+        className='summary-table-scroll',tabIndex=0,role='region',**{'aria-label':title+' DraftKings odds'})
+    return native_table(bundle,items[0]['outcome']['category'],title,content,anchors)
+
+
 def selection_table(bundle,items,title,snapshots,count):
+    if bundle.get('mode')=='draftkings':
+        return draftkings_table(bundle,items,title,snapshots['DraftKings'],count)
     content=[];anchors=[]
     providers = providers_for(bundle.get('mode'))
     for item in visible_comparisons(items,count):
@@ -328,11 +358,7 @@ def selection_table(bundle,items,title,snapshots,count):
         className='summary-table-scroll',tabIndex=0,role='region',**{'aria-label':title+' source comparison'}),
         html.P(f'Showing {min(count,len(items))} of {len(items)} selections'+
             (' · Includes prices from each available source. Show more to see additional lines.' if count<len(items) else ''),className='summary-row-count')]
-    # Native markup has no per-cell Redux subscriptions. Dash owns this one
-    # table boundary; read-only quote rows and delegated controls remain HTML.
-    return html.Div(
-        id=dict(type='summary-model-table',bundle=bundle['id'],category=items[0]['outcome']['category'],group=title),
-        **{'data-rows':json.dumps(anchors,separators=(',',':')),'data-models':'','data-markup':markup(content)},className='summary-native-table')
+    return native_table(bundle,items[0]['outcome']['category'],title,content,anchors)
 
 
 def sections(bundle,rows,category):
@@ -342,6 +368,7 @@ def sections(bundle,rows,category):
     # native collapsed details still mount every child unless we defer them.
     lazy=sum(len(items) for items in groups.values())>EAGER_SELECTIONS
     scope=lazy_markets.view() if lazy else None
+    draftkings=bundle.get('mode')=='draftkings'
     for (group,title),items in groups.items():
         def render(count,items=items,title=title):
             return selection_table(bundle,items,title,snapshots,count)
@@ -350,10 +377,12 @@ def sections(bundle,rows,category):
               if lazy else render(len(items)))
         key=player_line(items[0]['outcome'])
         table=html.Details([
-            html.Summary([html.Strong(title),html.Span(f'{len(items)} selections',className='market-chevron')],
+            html.Summary([html.Strong(title),html.Span('⌄',className='market-chevron',**{'aria-hidden':'true'}) if draftkings
+                          else html.Span(f'{len(items)} selections',className='market-chevron')],
                          **block_action(key,'summary',bundle=bundle['id'])),
             body,
-        ],open=index<2,key=group+'-'+title,className='sportsbook-market summary-market')
+        ],open=index<2,key=group+'-'+title,
+           className='sportsbook-market '+('draftkings-market' if draftkings else 'summary-market'))
         categories.setdefault(group,[]).append(table);index+=1
     return [html.Section([html.H3(group,className='summary-category-heading'),*categories[group]],className='summary-category')
             for group in ('Game Lines','Player Props','Other Markets') if group in categories] or html.P(
@@ -382,7 +411,8 @@ def quick_results(bundle,ranked,criteria,job=None):
     matches=ranked['matches']
     return html.Div([
         html.P(f"{len(matches)} qualifying quotes · {ranked['evaluated']} evaluated · {ranked['unavailable']} unavailable. "
-               f"Probability > {criteria['probability']*100:g}% and edge > {criteria['edge']*100:g} pp under every selected method.",
+               f"{quick_threshold_text(criteria,ranked)}"+
+               (f" {ranked['excluded']} quotes skipped by prompt selection." if ranked.get('excluded') else ''),
                className='criteria-evaluation',role='status'),
         *[html.P(error,className='mispricing-error',role='status') for error in ranked['errors']],
         html.H3('Top 3 by edge'),table(matches[:3],1),
