@@ -9,7 +9,7 @@ from sports_analytics import pnl
 
 
 def layout(statuses):
-    statuses = [dict(label='All results', value='all'), *statuses]
+    statuses = [dict(label='All results', value='all'), *statuses, dict(label='Sold', value='sold')]
     return html.Section([
         html.H3('Bet History', id='pnl-bets-heading'),
         dcc.Store(id='pnl-bet-data'),
@@ -67,9 +67,14 @@ def row(record):
     placement_fees = record.get('placement_fees', 0)
     returned = record['gross_return']
     net = returned - record['stake'] - record['fees'] - placement_fees if returned is not None else -placement_fees or None
+    if record.get('synced'):
+        net = record['pnl']
+    shown_return = (returned - record['stake']) if returned is not None and record['status'] == 'cashed_out' else returned
     return {
         **{key: record.get(key) for key in ('id', 'account', 'account_key', 'sport', 'description', 'market_type', 'market',
-                                          'american_odds', 'status', 'notes')},
+                                          'american_odds', 'status', 'notes', 'contracts', 'open_contracts', 'price_cents',
+                                          'fill_count')},
+        'synced': bool(record.get('synced')),
         'portfolio_excluded': bool(record.get('portfolio_excluded')),
         'execution_date': f'{executed:%b} {executed.day}, {executed:%Y}',
         'placed_at': record['placed_at'],
@@ -77,6 +82,8 @@ def row(record):
         'settlement_time': settled.strftime('%Y-%m-%d %H:%M:%S %Z') if settled else None,
         'stake': record['stake'] / 100,
         'gross_return': returned / 100 if returned is not None else None,
+        'return_amount': shown_return / 100 if shown_return is not None else None,
+        'legs': (record.get('legs') or '').splitlines(),
         'placement_fees': placement_fees / 100,
         'fees': record['fees'] / 100,
         'pnl': net / 100 if net is not None else None,

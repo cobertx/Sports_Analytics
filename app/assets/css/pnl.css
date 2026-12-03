@@ -42,6 +42,8 @@
 .pnl-bets-grid .pnl-bet-numeric { text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .pnl-bet-date { color: var(--muted); font-variant-numeric: tabular-nums; }
 .pnl-bet-description { display: block; overflow-wrap: anywhere; line-height: 1.4; }
+.pnl-bet-legs { margin: 6px 0; padding-left: 18px; overflow-wrap: anywhere; }
+.pnl-bet-legs li + li { margin-top: 3px; }
 .pnl-bet-meta { display: block; margin: 4px 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .pnl-bet-result { display: inline-block; border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; overflow-wrap: anywhere; }
 .pnl-bet-summary { width: fit-content; color: var(--probability); font-size: 12px; cursor: pointer; }
@@ -52,6 +54,19 @@
 .pnl-bet-details dd, .pnl-bet-details dt, .pnl-bet-note { overflow-wrap: anywhere; }
 .pnl-bet-note { margin: 8px 0 0; font-size: 12px; }
 .pnl-bet-mobile-label { display: none; }
+.pnl-screenshot-drop { padding: 14px; border: 1px dashed var(--accent); border-radius: 8px; background: var(--raised); cursor: pointer; }
+.pnl-screenshot-drop span { margin-left: 8px; color: var(--muted); }
+.pnl-screenshot-drop:focus-within, .pnl-screenshot-active { outline: 2px solid var(--probability); outline-offset: 2px; }
+.pnl-screenshot-disabled { opacity: .7; cursor: wait; }
+.pnl-screenshot-review { display: grid; gap: 10px; margin-bottom: 10px; }
+.pnl-screenshot-ticket { min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.pnl-screenshot-ticket legend { padding: 0 6px; font-weight: 600; }
+.pnl-screenshot-ticket label input { accent-color: var(--accent); margin-right: 5px; }
+.pnl-screenshot-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 220px),1fr)); gap: 10px; margin-top: 10px; }
+.pnl-screenshot-fields .field { min-width: 0; }
+.pnl-page .field textarea { display: block; width: 100%; min-height: 72px; resize: vertical; padding: 8px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
+.pnl-screenshot-ticket .pnl-screenshot-warning { margin: 6px 0; font-weight: 600; }
 @media(max-width:700px) { .pnl-kpis { grid-template-columns: repeat(2,minmax(0,1fr)); } }
 @media(max-width:670px) {
   .pnl-table { padding: 14px; }

@@ -44,6 +44,7 @@ MESSAGES={
     'structure-content':'Loading market activity…',
     'filtered-results-status':'Loading saved filter results…',
     'pnl-status':'Saving ledger changes…',
+    'pnl-screenshot-status':'Reading bet screenshots…',
     'information-headlines':'Loading headlines…',
     'information-weather-results':'Loading weather…',
     'in-game-chart':'Loading shots and plays…',

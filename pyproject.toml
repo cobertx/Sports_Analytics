@@ -17,6 +17,7 @@ include = ["app", "app.*", "sports_analytics*", "models*"]
 
 [tool.setuptools.package-data]
 app = ["assets/css/*.css", "assets/js/*.js", "assets/providers/*", "assets/leagues/*.png", "images/*/Team Logos/*.png", "images/*/Team Logos/*.json", "docs/*.md"]
+sports_analytics = ["receipt_ocr.ps1"]
 "models" = ["*.md"]
 "models.Game_Outcome" = ["*.md"]
 "models.Player_Stats" = ["*.md"]

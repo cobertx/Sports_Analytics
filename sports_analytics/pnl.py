@@ -18,7 +18,7 @@ STATUSES=('open','won','lost','push','void','cashed_out','settled')
 MARKET_TYPES=('Game Outcome','Player Props')
 KALSHI_API_ACCOUNT='__kalshi_api__'
 FIELDS=['record_type','external_id','account','currency','placed_at','sport','description','market','stake','american_odds',
-        'status','settled_at','gross_return','fees','placement_fees','amount','notes','market_type','selection','portfolio_excluded']
+        'status','settled_at','gross_return','fees','placement_fees','amount','notes','market_type','selection','portfolio_excluded','legs']
 
 
 def money(value,*,signed=False):
@@ -81,6 +81,18 @@ def settlement(stake,american,status,gross=None,fees=0):
     return returned,fee
 
 
+def entered_return(stake, status, amount):
+    """Convert manual cash-out profit to the ledger's gross cash credit in dollars."""
+    if status != 'cashed_out':
+        return amount
+    if amount in (None, ''):
+        raise ValueError('Enter the cash-out profit. Use a negative amount for a loss.')
+    total = stake + money(amount, signed=True)
+    if total < 0:
+        raise ValueError('A cash-out loss cannot exceed the stake.')
+    return str(Decimal(total) / 100)
+
+
 def record(values,*,importing=False):
     kind=text(values.get('record_type'),'Record type',True)
     if kind not in {'bet','opening','deposit','withdrawal','adjustment'}:raise ValueError('Record type must be bet, opening, deposit, withdrawal or adjustment.')
@@ -112,6 +124,8 @@ def record(values,*,importing=False):
         result['market_type']=market_type
     if selection:=text(values.get('selection'),'Selection',maximum=200):
         result['selection']=selection
+    if legs := text(values.get('legs'), 'Parlay legs', maximum=3000):
+        result['legs'] = '\n'.join(line.strip() for line in legs.splitlines() if line.strip())
     excluded = values.get('portfolio_excluded')
     if excluded in (True, 'true', 'True'):
         result['portfolio_excluded'] = True
@@ -137,6 +151,9 @@ class Ledger:
                     cash INTEGER NOT NULL, open_stake INTEGER NOT NULL, realized INTEGER NOT NULL)''')
                 db.execute('''CREATE TABLE IF NOT EXISTS kalshi_backfill(
                     id INTEGER PRIMARY KEY CHECK(id=1), observed_at TEXT NOT NULL, payload TEXT NOT NULL)''')
+                db.execute('''CREATE TABLE IF NOT EXISTS kalshi_order_history(
+                    id INTEGER PRIMARY KEY CHECK(id=1), observed_at TEXT NOT NULL,
+                    bet_count INTEGER NOT NULL, payload TEXT NOT NULL)''')
                 yield db
         finally:db.close()
 
@@ -154,7 +171,11 @@ class Ledger:
                 old=db.execute('SELECT payload FROM records WHERE id=? AND kind=?',(values.get('id'),'bet')).fetchone()
                 if not old:raise ValueError('Choose a recorded bet.')
                 before=json.loads(old[0]);after=dict(before)
-                status=values.get('status');returned,fee=settlement(before['stake'],before['american_odds'],status,values.get('gross_return'),values.get('fees',0))
+                status=values.get('status')
+                gross=values.get('gross_return')
+                if 'cashout_profit' in values:
+                    gross=entered_return(before['stake'],status,values['cashout_profit'])
+                returned,fee=settlement(before['stake'],before['american_odds'],status,gross,values.get('fees',0))
                 at=stamp(values.get('settled_at')) if status!='open' else None
                 if at and at<before['placed_at']:raise ValueError('Settlement cannot precede placement.')
                 after.update(status=status,settled_at=at,gross_return=returned,fees=fee)
@@ -244,8 +265,13 @@ class Ledger:
                 db.execute('INSERT INTO kalshi_snapshots VALUES(?,?,?,?,?)',
                            (observed_at, observed_at, cash, open_stake, realized))
             if backfill is not None:
+                events = {key: value for key, value in backfill.items() if key != 'bets'}
                 db.execute('INSERT OR REPLACE INTO kalshi_backfill VALUES(1,?,?)',
-                           (observed_at, json.dumps(backfill)))
+                           (observed_at, json.dumps(events)))
+                if 'bets' in backfill:
+                    bets = backfill['bets']
+                    db.execute('INSERT OR REPLACE INTO kalshi_order_history VALUES(1,?,?,?)',
+                               (observed_at, len(bets), json.dumps(bets)))
 
     def kalshi_snapshots(self, *, latest_only=False):
         with self.connect() as db:
@@ -253,19 +279,25 @@ class Ledger:
             if latest_only:
                 row = db.execute('''SELECT s.*, (SELECT MIN(observed_at) FROM kalshi_snapshots) AS first_observed_at,
                                            b.id IS NOT NULL AS history_ready,
-                                           json_extract(b.payload, '$.first_fill_at') AS first_fill_at
+                                           json_extract(b.payload, '$.first_fill_at') AS first_fill_at,
+                                           t.bet_count
                                     FROM kalshi_snapshots s LEFT JOIN kalshi_backfill b ON b.id=1
+                                    LEFT JOIN kalshi_order_history t ON t.id=1
                                     ORDER BY s.observed_at DESC LIMIT 1''').fetchone()
                 return dict(row) if row else None
             return [dict(row) for row in db.execute('SELECT * FROM kalshi_snapshots ORDER BY observed_at')]
 
-    def kalshi_history(self):
+    def kalshi_history(self, *, include_bets=False):
         with self.connect() as db:
             db.execute('BEGIN')
             db.row_factory = sqlite3.Row
             snapshots = [dict(row) for row in db.execute('SELECT * FROM kalshi_snapshots ORDER BY observed_at')]
             row = db.execute('SELECT observed_at, payload FROM kalshi_backfill WHERE id=1').fetchone()
-        return snapshots, dict(json.loads(row[1]), observed_at=row[0]) if row else None
+            bets = db.execute('SELECT payload FROM kalshi_order_history WHERE id=1').fetchone() if include_bets else None
+        backfill = dict(json.loads(row[1]), observed_at=row[0]) if row else None
+        if bets is not None and backfill is not None:
+            backfill['bets'] = json.loads(bets[0])
+        return snapshots, backfill
 
 
 def kalshi_events(records, snapshots, backfill):
@@ -366,7 +398,7 @@ ALIASES={
     'american_odds':['americanodds','odds'], 'fees':['fees','fee','commission','totalfees'], 'placement_fees':['placementfees','entryfees','tradefees','fillfees'],
     'status':['status','outcome','result','betstatus'], 'amount':['amount','transactionamount'],
     'sport':['sport','league'], 'market':['market','bettype'], 'currency':['currency'], 'notes':['notes','note'],
-    'market_type':['markettype'], 'selection':['selectionname'], 'portfolio_excluded':['portfolioexcluded']}
+    'market_type':['markettype'], 'selection':['selectionname'], 'portfolio_excluded':['portfolioexcluded'], 'legs':['legs','parlaylegs']}
 
 
 def statement_rows(value):

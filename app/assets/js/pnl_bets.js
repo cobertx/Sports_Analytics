@@ -5,7 +5,7 @@
   const currency = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'});
   const signed = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD', signDisplay: 'exceptZero'});
   const results = {open: 'Open', won: 'Won', lost: 'Lost', push: 'Push', void: 'Void',
-    cashed_out: 'Cashed out', settled: 'Settled'};
+    cashed_out: 'Cashed out', settled: 'Settled', sold: 'Sold'};
 
   const element = (type, children, props = {}) => ({
     namespace: 'dash_html_components', type, props: {...props, children}
@@ -28,6 +28,12 @@
       ['Placement fees', money(bet.placement_fees)],
       ['Settlement fees', money(bet.fees)]
     ];
+    if (bet.synced) {
+      details.splice(2, 2, ['Contracts', bet.contracts], ['Open contracts', bet.open_contracts],
+        [bet.fill_count > 1 ? 'Average execution price' : 'Execution price', bet.price_cents + '¢ per contract']);
+      if (bet.fill_count > 1) details.push(['Fills', bet.fill_count]);
+    }
+    if (bet.status === 'cashed_out') details.push(['Cash credited before fees', money(bet.gross_return)]);
     return element('Details', [
       element('Summary', 'Details', {className: 'pnl-bet-summary', 'aria-label': 'Details for ' + bet.description}),
       element('Dl', details.flatMap(([label, value]) => [element('Dt', label), element('Dd', value)]),
@@ -47,17 +53,21 @@
     };
     const ticket = [
       element('Strong', bet.description, {className: 'pnl-bet-description'}),
+      bet.legs?.length ? element('Ul', bet.legs.map((leg, index) => element('Li', leg, {key: index})),
+        {className: 'pnl-bet-legs', 'aria-label': 'Parlay legs'}) : null,
       element('Span', [bet.account, bet.sport, bet.market].filter(Boolean).join(' · '), {className: 'pnl-bet-meta'}),
       receipt(bet)
     ];
     return element('Tr', [
-      cell(checkbox, 'pnl-bet-select'),
+      cell(bet.synced ? element('Span', 'API', {className: 'pnl-bet-meta', title: 'Synced from Kalshi. Account totals include all API trades.'}) : checkbox,
+        'pnl-bet-select'),
       cell(element('Time', bet.execution_date, {dateTime: bet.placed_at}), 'pnl-bet-date'),
       cell(ticket, 'pnl-bet-ticket'),
       cell(element('Span', results[bet.status] || bet.status, {className: 'pnl-bet-result', 'data-result': bet.status}),
         'pnl-bet-status', 'Result'),
       cell(money(bet.stake), 'pnl-bet-numeric', 'Stake'),
-      cell(money(bet.gross_return), 'pnl-bet-numeric', 'Return'),
+      cell(bet.status === 'cashed_out' ? [money(bet.return_amount), element('Small', 'Cash-out profit',
+        {className: 'pnl-bet-meta'})] : money(bet.return_amount), 'pnl-bet-numeric', 'Return'),
       cell(element('Strong', money(bet.pnl, signed), {'data-sign': sign(bet.pnl)}), 'pnl-bet-numeric', 'Net P&L')
     ], {key: bet.id, role: 'row', 'data-bet-id': bet.id, className: checked ? 'pnl-bet-selected' : ''});
   }
@@ -68,7 +78,7 @@
     const rows = (data || []).filter(bet => Boolean(bet.portfolio_excluded) === excluded &&
       (account === '__all__' || bet.account_key === account));
     const trigger = window.dash_clientside.callback_context.triggered_id;
-    const eligible = new Set(rows.map(bet => bet.id));
+    const eligible = new Set(rows.filter(bet => !bet.synced).map(bet => bet.id));
     const selectionInScope = previousSelection?.account === account && previousSelection?.view === view;
     const selected = new Set(selectionInScope ? (previousSelection.ids || []).filter(id => eligible.has(id)) : []);
     if (trigger === 'pnl-bets-clear') selected.clear();
@@ -80,12 +90,12 @@
     const matches = rows.filter(bet => {
       if (status && status !== 'all' && status !== bet.status) return false;
       const content = [bet.description, bet.account, bet.sport, bet.market, bet.market_type, bet.execution_date,
-        results[bet.status], bet.american_odds, money(bet.stake), money(bet.gross_return), money(bet.pnl, signed),
-        bet.notes].join(' ').toLowerCase();
+        results[bet.status], bet.american_odds, money(bet.stake), money(bet.return_amount), money(bet.pnl, signed),
+        ...(bet.legs || []), bet.notes].join(' ').toLowerCase();
       return content.includes(query);
     });
     const newest = (a, b) => b.placed_at.localeCompare(a.placed_at);
-    const sortKeys = {profit: 'pnl', loss: 'pnl', stake: 'stake', return: 'gross_return'};
+    const sortKeys = {profit: 'pnl', loss: 'pnl', stake: 'stake', return: 'return_amount'};
     const key = sortKeys[order];
     matches.sort((a, b) => {
       if (order === 'oldest') return newest(b, a);

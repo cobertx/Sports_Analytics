@@ -13,8 +13,9 @@ import plotly.graph_objects as go
 
 from sports_analytics import pnl
 from app.components.charts import empty_figure
-from app.sections.pnl import bet_history, manual_entry
-from app.sections.backtesting.backtesting_results import field,figure
+from app.components.controls import field
+from app.sections.pnl import bet_history, manual_entry, screenshot_entry
+from app.sections.backtesting.backtesting_results import figure
 
 
 def dollars(cents):return f'${Decimal(cents)/100:,.2f}'
@@ -88,7 +89,7 @@ def layout(kalshi_configured=False):
         html.P('Portfolio total is recorded cash plus the cost of open stakes. Hover over the chart to see cumulative P&L. '
                'The account filter applies to the cards and Bet History. Times use America/Indianapolis.',
                className='chart-note'),
-        manual_entry.layout(statuses),
+        manual_entry.layout(),
         html.Details([
             html.Summary('Settle or correct a recorded bet'),
             html.Div([
@@ -96,7 +97,8 @@ def layout(kalshi_configured=False):
                 field('Outcome',dcc.Dropdown(id='pnl-settle-status',options=statuses,value='won',clearable=False)),
                 html.Div(manual_entry.timestamp_field('Settlement Timestamp', 'pnl-correction'),
                          id='pnl-correction-timestamp',className='pnl-timestamp-field'),
-                field('Actual gross return ($, optional)',dcc.Input(id='pnl-return',type='number',min=0,step=.01)),
+                field('Actual gross return ($, optional)', dcc.Input(id='pnl-return',type='number',min=0,step=.01),
+                      label_id='pnl-correction-return-label'),
                 field('Settlement fees ($)',dcc.Input(id='pnl-fees',type='number',min=0,step=.01,value=0)),
             ],className='backtest-controls'),
             html.P('Saved settlements can be corrected. Previous versions remain in the local audit trail. '
@@ -120,8 +122,8 @@ def layout(kalshi_configured=False):
     ],id='pnl-page',className='pnl-page',style={'display':'none'})
 
 
-def register(app,ledger,kalshi_sync,data_service,backtesting_service):
-    manual_entry.register(app,data_service,backtesting_service)
+def register(app,ledger,kalshi_sync):
+    screenshot_entry.register(app,ledger)
     bet_history.register(app)
     app.clientside_callback("function(tab){return tab==='PNL'?{}:{display:'none'};}",
                             Output('pnl-page','style'),Input('sport','value'))
@@ -132,6 +134,10 @@ def register(app,ledger,kalshi_sync,data_service,backtesting_service):
                             Output('pnl-export','disabled'),Input('pnl-account','value'))
     app.clientside_callback("function(status){return status==='open'?{display:'none'}:{};}",
                             Output('pnl-correction-timestamp','style'),Input('pnl-settle-status','value'))
+    app.clientside_callback("function(status){return status==='cashed_out'?['Cash-out profit ($)',null]:"
+                            "['Actual gross return ($, optional)',0];}",
+                            Output('pnl-correction-return-label','children'),Output('pnl-return','min'),
+                            Input('pnl-settle-status','value'))
 
     @scoped_callback(app,'pnl',Output('pnl-kalshi-status','children'),Output('pnl-kalshi-sync','disabled'),
                      Input('sport','value'),Input('pnl-kalshi-poll','n_intervals'),
@@ -159,6 +165,10 @@ def register(app,ledger,kalshi_sync,data_service,backtesting_service):
                 message += f" Kalshi fills are available from {local(latest['first_fill_at']).split(' ')[0]}."
             elif not latest['history_ready']:
                 message += ' Historical activity is pending. Current balances use the most recent API snapshot.'
+            if latest['bet_count'] is not None:
+                message += f" {latest['bet_count']:,} synced bets in Bet History."
+            elif latest['history_ready']:
+                message += ' Bet History will populate after the next successful sync.'
         if trigger in {'pnl-kalshi-poll','pnl-kalshi-sync'} and revision != previous_revision:
             # Poll updates invalidate the saved view, independently of its initial read.
             set_props('pnl-kalshi-revision', {'data':revision})
@@ -170,46 +180,28 @@ def register(app,ledger,kalshi_sync,data_service,backtesting_service):
         return uuid4().hex
 
     @app.callback(Output('pnl-revision','data'),Output('pnl-status','children'),Output('pnl-token','data',allow_duplicate=True),
-                  Input('pnl-add','n_clicks'),Input('pnl-settle','n_clicks'),Input('pnl-cash-save','n_clicks'),
+                  Input('pnl-settle','n_clicks'),Input('pnl-cash-save','n_clicks'),
                   State('sport','value'),State('pnl-token','data'),
                   *[State(identity,'value') for identity in [
-                      'pnl-bet-account','pnl-account-other','pnl-sport','pnl-market-type',
-                      'pnl-selection','pnl-selection-other','pnl-description','pnl-market','pnl-market-other',
-                      'pnl-stake','pnl-odds','pnl-add-status','pnl-add-return','pnl-add-fees','pnl-placement-fees',
-                      'pnl-execution-time','pnl-settlement-time','pnl-bet-select','pnl-settle-status',
+                      'pnl-bet-select','pnl-settle-status',
                       'pnl-correction-time','pnl-return','pnl-fees','pnl-cash-account','pnl-cash-kind',
                       'pnl-cash-amount','pnl-cash-at','pnl-cash-notes']],
-                  *[State(f'pnl-{identity}-date','date') for identity in ('execution','settlement','correction')],
+                  State('pnl-correction-date','date'),
                   prevent_initial_call=True,
-                  running=[(Output(identity,'disabled'),True,False) for identity in ['pnl-add','pnl-settle','pnl-cash-save']])
-    def pnl_save(add, settle, cash, tab, token, account, platform_name, sport, market_type,
-                 selection, selection_name, details, market, market_name, stake, american, status, gross,
-                 fees, placement_fees, execution_time, settlement_time, bet_id, outcome, correction_time,
-                 returned, fee, cash_account, cash_kind, amount, at, notes, execution_date,
-                 settlement_date, correction_date):
+                  running=[(Output(identity,'disabled'),True,False) for identity in ('pnl-settle','pnl-cash-save')])
+    def pnl_save(settle, cash, tab, token, bet_id, outcome, correction_time,
+                 returned, fee, cash_account, cash_kind, amount, at, notes, correction_date):
         if tab!='PNL':raise PreventUpdate
         try:
             action=ctx.triggered_id
-            if action=='pnl-add' and add:
-                account = platform_name if account == manual_entry.OTHER else account
-                selection = pnl.text(selection_name if selection == manual_entry.OTHER else selection,
-                                     'Selection name', required=True, maximum=200)
-                market = market_name if market == manual_entry.OTHER else market
-                description = ' · '.join(filter(None, (selection, (details or '').strip())))
-                placed = manual_entry.timestamp('Execution Timestamp', execution_date, execution_time)
-                settled = manual_entry.timestamp('Settlement Timestamp', settlement_date, settlement_time) if status != 'open' else None
-                operation = 'add'
-                values = dict(record_type='bet', account=account, sport=sport, market_type=market_type,
-                              selection=selection, description=description, market=market, stake=stake,
-                              american_odds=american, placed_at=placed, status=status, settled_at=settled,
-                              gross_return=gross if status != 'open' else None, fees=fees if status != 'open' else 0,
-                              placement_fees=placement_fees)
-            elif action=='pnl-settle' and settle:
+            if action=='pnl-settle' and settle:
                 settled = manual_entry.timestamp('Settlement Timestamp', correction_date, correction_time) if outcome != 'open' else None
                 operation = 'settle'
                 values = dict(id=bet_id, status=outcome, settled_at=settled,
                               gross_return=returned if outcome != 'open' else None,
                               fees=fee if outcome != 'open' else 0)
+                if outcome == 'cashed_out':
+                    values['cashout_profit'] = returned
             elif action=='pnl-cash-save' and cash:
                 operation='add';values=dict(record_type=cash_kind,account=cash_account,amount=amount,placed_at=at,notes=notes)
             else:raise PreventUpdate
@@ -217,19 +209,18 @@ def register(app,ledger,kalshi_sync,data_service,backtesting_service):
             return uuid4().hex,result['message'],uuid4().hex
         except (ValueError,sqlite3.Error) as exc:return no_update,str(exc),no_update
 
-    @scoped_callback(app,'pnl',Output('pnl-account','options'),Output('pnl-bet-select','options'),Output('pnl-bet-account','options'),
+    @scoped_callback(app,'pnl',Output('pnl-account','options'),Output('pnl-bet-select','options'),
                   Input('sport','value'),Input('pnl-revision','data'),Input('pnl-refresh','n_clicks'),
                   Input('pnl-kalshi-revision','data'))
     def pnl_options(tab,revision,refresh,kalshi_revision=None):
         if tab!='PNL':raise PreventUpdate
         records=ledger.records();accounts={r['account_key']:r['account'] for r in records}
-        platforms=manual_entry.platforms(accounts.values())
         if ledger.kalshi_snapshots(latest_only=True):
             if 'kalshi' in accounts:
                 accounts['kalshi'] = 'Kalshi (manual)'
             accounts[pnl.KALSHI_API_ACCOUNT] = 'Kalshi (API)'
         return [dict(label='All accounts',value='__all__'),*[dict(label=accounts[k],value=k) for k in sorted(accounts)]],[
-            dict(label=f"{r['account']} · {r['description']} · {r['status']} · {dollars(r['stake'])} · {r['id'][:8]}",value=r['id']) for r in reversed(records) if r['record_type']=='bet'],platforms
+            dict(label=f"{r['account']} · {r['description']} · {r['status']} · {dollars(r['stake'])} · {r['id'][:8]}",value=r['id']) for r in reversed(records) if r['record_type']=='bet']
 
     @app.callback(Output('pnl-revision','data',allow_duplicate=True), Output('pnl-bets-action-status','children'),
                   Input('pnl-bets-action','n_clicks'), State('pnl-bets-selection','data'), State('pnl-bets-view','value'),
@@ -254,7 +245,8 @@ def register(app,ledger,kalshi_sync,data_service,backtesting_service):
     def pnl_history(tab,revision,account,refresh,kalshi_revision=None):
         if tab!='PNL':raise PreventUpdate
         records = ledger.records()
-        snapshots, backfill = ledger.kalshi_history()
+        show_api_bets = account in {'__all__', pnl.KALSHI_API_ACCOUNT}
+        snapshots, backfill = ledger.kalshi_history(include_bets=show_api_bets)
         combined = pnl.history(records, '__all__', snapshots, backfill)
         result = combined if account == '__all__' else pnl.history(records, account, snapshots, backfill)
         entries = result['timeline']
@@ -271,6 +263,8 @@ def register(app,ledger,kalshi_sync,data_service,backtesting_service):
                  (manual+'WIN RATE',f"{result['win_rate']:.1%}" if result['win_rate'] is not None else '—')]
         kpis=[total, *[html.Div([html.Small(label),html.Strong(value if entries else '—')],className='kpi') for label,value in metrics]]
         bets = [bet_history.row(record) for record in reversed(result['bets'] + result['excluded_bets'])]
+        if show_api_bets and backfill:
+            bets.extend(bet_history.row(record) for record in backfill.get('bets', ()))
         if entries:
             empty = ''
         elif result['excluded_bets']:

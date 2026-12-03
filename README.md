@@ -22,9 +22,9 @@ participation separately from prop settlement probabilities. [Model notes](model
 pregame injury statuses and optional timestamped lineup scenarios. [Model notes](models/Player_Stats/Injury_Lineup_Adjusted/README.md)
 
 **P&L History** is the top-level tab after **Strategy & Research** (`#pnl-history`).
-Use **Manual Bet Entries** to select a platform, market type, team or player, and
-market. Record actual execution and settlement timestamps for past bets. Winning
-returns default to the stake plus the profit calculated from American odds.
+Drop FanDuel My Bets screenshots into **Manual Bet Entries**. Review the detected
+market, stake, and return, fill in missing execution or settlement timestamps,
+and select the bets to add.
 Add account funding under **Opening balances, deposits and withdrawals**. The balance chart
 shows FanDuel, Kalshi, and their combined portfolio total. Hover over the chart
 for cumulative trading P&L. The account filter scopes the cards and Bet History.

@@ -328,7 +328,7 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
     register_performance(app,backtesting_service)
     register_information(app,information_service)
     register_game_information(app,game_information_service)
-    register_pnl(app,ledger,kalshi_pnl_sync,service,backtesting_service)
+    register_pnl(app,ledger,kalshi_pnl_sync)
     register_structure(app,structure_service)
     register_comparison_callbacks(app,backtesting_service)
     register_in_game_callbacks(app,in_game_service)
