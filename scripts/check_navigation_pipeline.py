@@ -118,6 +118,31 @@ class NavigationPipelineChecks(TestCase):
         self.assertIn('nav-market-active',back['updates'])
         self.assertNotIn('nav-historical',back['updates'])
 
+    def test_quick_filter_market_controls_skip_same_sport_revisits(self):
+        if not node():self.skipTest('Node unavailable')
+        cases = [
+            ('#nfl-kalshi-game-KXNFLGAME-TEST', ['kalshi_quick_market_types']),
+            ('#nfl-game-123', []),
+            ('#nfl-kalshi-game-KXNFLGAME-TEST', []),
+            ('#historical-player?sport=NBA&name=Player+A', []),
+            ('#nba-draftkings-market', ['summary_quick_market_types']),
+            ('#nba-market-summary', []),
+            ('#nba-game-123', ['market_quick_market_types']),
+            ('#nba-draftkings-market', []),
+            ('#nfl-draftkings-market', ['summary_quick_market_types']),
+            ('#nfl-game-123', ['market_quick_market_types']),
+        ]
+        result = run_client(self.app, steps=[dict(label=route, hash=route) for route, _ in cases])
+        for step, (route, expected) in zip(result['steps'], cases, strict=True):
+            with self.subTest(route=route):
+                self.assertEqual([name for name in step['after'] if name.endswith('_quick_market_types')], expected)
+                for name in expected:
+                    prefix = name.removesuffix('_quick_market_types')
+                    store = prefix + '-quick-market-sport'
+                    reply = post(self.app, name, step['values'], store + '.data')['response']
+                    controls = reply[prefix + '-quick-market-types']['children']
+                    self.assertEqual(controls['props']['className'], 'quick-prompt-grid')
+
     def test_stale_or_inactive_http_context_does_not_read_data(self):
         values={'workspace-page':'kalshi','sport':'NFL','market-url':'#nfl-kalshi-market',
                 'nav-market':dict(v=1,page='market',sport='NFL',hash='#nfl-game-123'),

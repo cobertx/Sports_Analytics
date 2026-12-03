@@ -273,7 +273,7 @@ class ResponsivenessChecks(TestCase):
             self.assertEqual(loader.custom_spinner.role,'status')
             self.assertIn('action-loading-overlay',loader.custom_spinner.className)
             self.assertFalse(getattr(loader,'fullscreen',False))
-        for identity in ['kalshi-quote-status','kalshi-model-status','market-detail-pull-status','performance-results','load-status','pnl-import-message']:
+        for identity in ['kalshi-quote-status','kalshi-model-status','market-detail-pull-status','performance-results','load-status','pnl-status']:
             self.assertTrue(any(any(getattr(child,'id',None)==identity for child in components(loader.children)) for loader in loaders),identity)
         identifiers=[node.id for node in nodes if isinstance(getattr(node,'id',None),str)]
         self.assertEqual(len(identifiers),len(set(identifiers)))

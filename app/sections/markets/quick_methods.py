@@ -42,18 +42,24 @@ def player_options(sport=None, *, detailed=False):
 
 
 def register_controls(app, prefix, *, single=None, player_single=None):
-    from app.shell.navigation import scoped_callback
-
-    def quick_market_types(sport, previous):
-        if sport == previous or sport not in {'NBA','NFL','NCAAF'}:
+    def quick_market_types(sport):
+        if sport not in ('NBA', 'NFL', 'NCAAF'):
             raise PreventUpdate
-        return market_controls(prefix,sport), sport
+        return market_controls(prefix, sport)
 
     page = 'market-summary' if prefix == 'summary' else prefix
+    sport_store = prefix + '-quick-market-sport'
+    # Keep the controls mounted on same-sport returns, including returns from history.
+    app.clientside_callback('''function(context, previous) {
+        const sport = context?.sport;
+        return context?.v === 1 && ['NBA', 'NFL', 'NCAAF'].includes(sport) && sport !== previous
+            ? sport : window.dash_clientside.no_update;
+    }''', Output(sport_store, 'data'), Input('nav-' + page + '-active', 'data'),
+        State(sport_store, 'data'), prevent_initial_call=True)
+
     quick_market_types.__name__ = prefix + '_quick_market_types'
-    scoped_callback(app, page, Output(prefix+'-quick-market-types','children'),
-                    Output(prefix+'-quick-market-sport','data'),
-                    Input('sport','value'), State(prefix+'-quick-market-sport','data'))(quick_market_types)
+    app.callback(Output(prefix + '-quick-market-types', 'children'), Input(sport_store, 'data'),
+                 prevent_initial_call=True)(quick_market_types)
 
     def start(options, **settings):
         return '''function(sport,previous){
