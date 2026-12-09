@@ -49,7 +49,7 @@ def contents(jobs):
         percent = job['percent']
         label = {'waiting':'Queued', 'running':f'{percent}%', 'complete':'Complete', 'failed':'Failed'}[job['status']]
         matchup = job['matchup']
-        if job['provider'] in {'FanDuel','Kalshi'}:
+        if job['provider'] in {'FanDuel','Kalshi','Polymarket'}:
             matchup = html.A(matchup, href=job['href'])
         identity = progress_key(job['id'], job['run'])
         cards.append(html.Li([
@@ -80,8 +80,9 @@ def register(app, tasks):
                   Output('quick-monitor-timer','interval'),
                   Input('quick-monitor-timer','n_intervals'),
                   Input('mispricing-request','data'), Input('kalshi-quick-scan','data'), Input('summary-quick-request','data'),
+                  Input('polymarket-quick-request','data'),
                   State('quick-monitor-state','data'))
-    def poll_quick_monitor(_tick, _market, _kalshi, _summary, previous):
+    def poll_quick_monitor(_tick, _market, _kalshi, _summary, _polymarket, previous):
         jobs, active, completed = tasks.monitored(owner())
         state = dict(jobs=jobs, completed=completed)
         if state == previous:

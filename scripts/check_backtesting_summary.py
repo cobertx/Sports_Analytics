@@ -143,6 +143,26 @@ class BacktestSummaryChecks(TestCase):
         downloaded=self.post('backtest_summary_export',values,'backtest-summary-export.n_clicks')['backtest-summary-download']['data']
         self.assertIn('_total_',downloaded['filename']);self.assertIn('predicted_total',downloaded['content'])
 
+    def test_saved_report_rerun_starts_original_settings_and_links_new_results(self):
+        report=self.reports['NBA','game-outcome','ppp']
+        values={'workspace-page':'backtesting','sport':'NBA','market-url':self.href(),
+                'backtest-summary-rerun':1,'backtest-summary-rerun-poll':0,'backtest-summary-rerun-job':None}
+        with patch.object(self.service,'start',return_value='test-job') as start:
+            reply=self.post('backtest_summary_rerun',values,'backtest-summary-rerun.n_clicks')
+        self.assertFalse(reply['backtest-summary-rerun-poll']['disabled'])
+        self.assertTrue(start.call_args.kwargs['force'])
+        self.assertEqual(start.call_args.kwargs['limit'],report['context']['limit'])
+        self.assertEqual(start.call_args.kwargs['config_overrides'],report['config'])
+        values['backtest-summary-rerun-job']=reply['backtest-summary-rerun-job']['data']
+        new=saved_game_report('b'*64)
+        new['completed_at']='2026-12-03T15:00:00Z'
+        with patch.object(self.service,'progress',return_value=dict(state='completed',result=new)):
+            reply=self.post('backtest_summary_rerun',values,'backtest-summary-rerun-poll.n_intervals')
+        self.assertTrue(reply['backtest-summary-rerun-poll']['disabled'])
+        self.assertIn('12/03/2026 10:00:00 EST',str(reply))
+        self.assertIn('Open new results',str(reply))
+        self.assertIn(new['run_id'],str(reply))
+
     def test_empty_sport_missing_report_inactive_pages_and_wrong_sport_are_safe(self):
         for page,sport,href in [('historical','NBA','#backtesting-summary'),('backtesting','RESEARCH','#backtesting-summary'),
                                 ('backtesting','NBA','#backtesting-game-outcome-ppp')]:

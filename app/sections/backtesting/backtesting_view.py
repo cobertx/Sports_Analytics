@@ -7,14 +7,22 @@ from dataclasses import dataclass,asdict
 import re
 import math
 from urllib.parse import parse_qs,urlencode
+from zoneinfo import ZoneInfo
 from dash import dcc,html
 
 from app.paths import PROJECT_DIRECTORY
+from sports_analytics.display_time import eastern_datetime
 
 ROOT=PROJECT_DIRECTORY
 SPORTS={'NBA','NFL','NCAAF'}
 GROUPS={'game-outcome':'Game Outcome','player-stats':'Player Stats'}
 PERFORMANCE_ROUTE='#backtesting-performance'
+NBA_EVALUATION_GAMES=5000
+BACKTEST_TIME_ZONE=ZoneInfo('America/Indianapolis')
+
+
+def format_backtest_time(value, pattern='%m/%d/%Y %H:%M:%S %Z'):
+    return eastern_datetime(value).astimezone(BACKTEST_TIME_ZONE).strftime(pattern)
 
 
 @dataclass(frozen=True)

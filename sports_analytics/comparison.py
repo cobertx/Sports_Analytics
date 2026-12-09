@@ -8,7 +8,7 @@ import threading
 import time
 from uuid import uuid4
 
-from .backtesting_service import diagnostics, evaluated_records, evaluation_bounds, parse_evaluation_limit, parse_lookback
+from .backtesting_service import completed_timestamp, diagnostics, evaluated_records, evaluation_bounds, parse_evaluation_limit, parse_lookback
 from .backtest_checkpoint import ACTIVE_STATES
 from app.sections.backtesting.backtesting_view import CATALOG, GROUPS
 from models.Player_Stats.Weighted_Historical_Performance.historical_data import atomic_json
@@ -84,9 +84,9 @@ class Comparisons:
         saved=[self.read(context,path.stem) for path in directory.glob('*.json')]
         return sorted([m for m in saved if m],key=lambda m:m['created_at'],reverse=True)
 
-    def new(self,context,entries,settings,source):
+    def new(self,context,entries,settings,source,**metadata):
         return self.save(dict(id=uuid4().hex,context=dict(context),created_at=datetime.now(timezone.utc).isoformat(),
-                              entries=entries,settings=settings,source=source))
+                              entries=entries,settings=settings,source=source,**metadata))
 
     def launch(self,context,keys,*,entity='__all__',market=None,team_filter=None,start=None,end=None,
                limit=100,tolerance=5,line=None,include_playoffs=False,lookback='Model Default'):
@@ -143,6 +143,8 @@ class Comparisons:
                     entry.update(state='interrupted',message='This run was interrupted. Run another comparison to retry.')
                 elif job['state']=='completed':
                     entry.update(state='completed',run_id=job['result']['run_id'],percent=100,message=job.get('message','Completed'))
+                    stamp=completed_timestamp(job['result'])
+                    if stamp:entry['completed_at']=stamp
                 else:
                     entry.update(state=job['state'],percent=job.get('percent',0),message=job.get('message',''))
             if json.dumps(manifest,sort_keys=True)!=original:self.save(manifest)

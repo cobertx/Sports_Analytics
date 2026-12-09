@@ -123,7 +123,7 @@ class DataService:
                 raise DataSourceError('The saved NBA history needs a background refresh before it can be used.')
             if self.fresh(query, saved):
                 return saved
-            return replace(saved, status='saved for quick filtering',
+            return replace(saved, status='saved for forecasting',
                            notice=f'Using validated NBA history saved at {saved.fetched_at}. Source updates run separately.')
         if local_first and not refresh:
             key = self.key(query)

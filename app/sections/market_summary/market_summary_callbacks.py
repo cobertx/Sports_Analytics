@@ -22,6 +22,7 @@ from sports_analytics.summary_quote_jobs import SummaryQuoteJobs
 from sports_analytics import market_summary as analysis
 from app.sections.market_summary import market_summary_view as view
 from app.sections.market_summary import summary_probability
+from app.sections.market_summary import arbitrage_view
 from app.sections.markets import prop_probability, quick_visibility
 
 
@@ -42,6 +43,7 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
              draftkings=None,betmgm=None,quick_jobs=None,method_revision=None):
     register_controls(app,'summary',single='summary-game-method',player_single='summary-player-method')
     quote_jobs=SummaryQuoteJobs()
+    arbitrage_view.register(app, quote_jobs)
     books={'FanDuel':markets,'DraftKings':draftkings or {},'BetMGM':betmgm or {}}
     from app.sections.market_summary.summary_filter_callbacks import register as register_quick
     quick_chart_result=register_quick(app,quote_jobs,game_forecast,player_forecast,source_revision,quick_jobs,
@@ -50,6 +52,8 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
     for mode in DEDICATED_SPORTSBOOKS:
         app.clientside_callback("function(sport){return '#'+sport.toLowerCase()+'-"+mode+"-market';}",
             Output(mode+'-page-link','href'),Input('sport','value'))
+    app.clientside_callback("function(sport){return '#'+sport.toLowerCase()+'-arbitrage-opportunities';}",
+                            Output('arbitrage-page-link','href'),Input('sport','value'))
     app.clientside_callback('''function(page,sport,selected,catalog,bundle,hash){
         const costs='''+json.dumps(costs)+''';
         const mode=window.dash_clientside.market_transition.summary_mode(hash);
@@ -134,7 +138,7 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
         games=slate.games if slate else []
         if slate and (slate.failed_days or slate.stale_days):errors.append('Some schedule dates have missing or saved coverage. Refresh the game list to retry.')
         updating=bool(getattr(slate,'updating',False) or (k_games or {}).get('updating') or (p_games or {}).get('updating'))
-        record=dict(sport=sport,days=days,games=games,Kalshi=k_games,Polymarket=p_games,checked_at=time(),updating=updating)
+        record=dict(sport=sport,days=days,games=games,mode=mode,Kalshi=k_games,Polymarket=p_games,checked_at=time(),updating=updating)
         return record,[html.Span(f'{len(games)} upcoming games. '),*[html.Span(message+' ') for message in errors]]
 
     @app.callback(Output('summary-game','options'),Input('summary-catalog','data'),prevent_initial_call=True)
@@ -144,14 +148,16 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
 
     # Select immediately in the browser. A catalog poll must not supersede an
     # in-flight server response containing the user's newer game-card click.
-    app.clientside_callback('''function(catalog,clicks,back,previous){
+    app.clientside_callback('''function(catalog,clicks,back,hash,previous){
         const identities=new Set((catalog?.games||[]).map(game=>String(game.id)));
         const clicked=window.dash_clientside.callback_context.triggered_id;
+        const mode=window.dash_clientside.market_transition.summary_mode(hash);
+        if(clicked==='market-url'&&mode!==(catalog?.mode||'summary'))return null;
         if(clicked?.type==='summary-game-choice'&&(clicks||[]).some(Boolean)&&identities.has(clicked.game))return clicked.game;
         if(clicked==='summary-back'||previous!=null&&!identities.has(previous))return null;
         return window.dash_clientside.no_update;
     }''',Output('summary-game','value'),Input('summary-catalog','data'),
-        Input({'type':'summary-game-choice','game':ALL},'n_clicks'),Input('summary-back','n_clicks'),
+        Input({'type':'summary-game-choice','game':ALL},'n_clicks'),Input('summary-back','n_clicks'),Input('market-url','hash'),
         State('summary-game','value'),prevent_initial_call=True)
 
     @scoped_callback(app,'market-summary',Output('summary-game-cards','children'),Output('summary-game-cards','style'),
@@ -161,7 +167,8 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
         if page!='market-summary':raise PreventUpdate
         games=catalog.get('games',[]) if catalog and catalog.get('sport')==sport else []
         game=next((g for g in games if str(g['id'])==selected),None)
-        provider=DEDICATED_SPORTSBOOKS.get((catalog or {}).get('mode'), 'Market Summary')
+        mode=(catalog or {}).get('mode')
+        provider='Arbitrage' if mode=='arbitrage' else DEDICATED_SPORTSBOOKS.get(mode, 'Market Summary')
         if game:return no_update,{'display':'none'},{'display':'block'},game_header(game,sport=sport,provider=provider)
         return view.cards(games,sport,provider),{}, {'display':'none'},''
 
@@ -191,11 +198,11 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
                   Input('workspace-page','value'),Input('sport','value'),State('summary-quotes','data'),
                   Input('summary-cache-poll','n_intervals'),
                   *[Input('summary-pull-'+p.lower(),'n_clicks') for p in analysis.PROVIDERS],
-                  State('market-url','hash'),Input('summary-sportsbook-view','value'),prevent_initial_call=True,
+                  State('market-url','hash'),Input('summary-sportsbook-view','value'),Input('arbitrage-scan','n_clicks'),prevent_initial_call=True,
                   running=[(Output(identity,'disabled'),True,False) for identity in
-                           ['summary-pull',*['summary-pull-'+p.lower() for p in analysis.PROVIDERS]]])
+                           ['summary-pull','arbitrage-scan',*['summary-pull-'+p.lower() for p in analysis.PROVIDERS]]])
     def summary_quotes(selected,catalog,clicks,page,sport,previous,_cache_tick=None,fd_clicks=0,k_clicks=0,p_clicks=0,
-                       dk_clicks=0,mgm_clicks=0,location=None,sportsbook_view='latest'):
+                       dk_clicks=0,mgm_clicks=0,location=None,sportsbook_view='latest',arbitrage_clicks=0):
         if page!='market-summary' or not catalog or catalog.get('sport')!=sport:raise PreventUpdate
         mode=analysis.route_mode(location)
         if mode!=catalog.get('mode','summary'):raise PreventUpdate
@@ -212,7 +219,8 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
             # An expired server reference must never turn a single-source pull
             # into an empty replacement for the other sources, or spend credits.
             return no_update,[html.P('The saved market view expired. Reselect the game before pulling '+targeted+'. No pull was made.')]
-        pull=ctx.triggered_id=='summary-pull' and bool(clicks)
+        public_rescan=mode=='arbitrage' and ctx.triggered_id=='arbitrage-scan' and bool(arbitrage_clicks)
+        pull=mode!='arbitrage' and ctx.triggered_id=='summary-pull' and bool(clicks)
         requested=set(sources) if pull else {targeted} if targeted else set()
         archive_prefix=f'{mode}|{selected}|'
         selected_archive=isinstance(sportsbook_view,str) and sportsbook_view.startswith(archive_prefix)
@@ -221,9 +229,10 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
         scope=[sport,game,linked]+([mode,sportsbook_view] if dedicated else [])
         same_game=bool(previous and previous.get('sport')==sport and str(previous.get('game',{}).get('id'))==selected
                        and previous.get('mode','summary')==mode)
+        if public_rescan and same_game and previous.get('updating'):raise PreventUpdate
         polling=ctx.triggered_id=='summary-cache-poll' and previous is not None
         if polling and not (previous or {}).get('updating'):raise PreventUpdate
-        if not requested and not polling and previous and previous.get('scope')==scope:raise PreventUpdate
+        if not requested and not public_rescan and not polling and same_game and previous.get('scope')==scope:raise PreventUpdate
         def sportsbook(provider):
             service=books[provider].get(sport)
             if service is None:raise DataSourceError(provider+' is unavailable for this sport.')
@@ -250,11 +259,14 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
             if provider in retained or (targeted and provider!=targeted):continue
             if linked.get(provider):
                 def exchange_quotes(service=service,provider=provider):
-                    refresh=provider in requested
+                    save=provider in requested
+                    refresh=save or public_rescan
+                    category='Game Lines' if mode=='arbitrage' else 'All Markets'
                     cache=(pages or {}).get(provider)
-                    if cache is not None and not refresh:return cache.read(linked[provider],'All Markets',poll=polling)
-                    snapshot=service.all_quotes(linked[provider],refresh=refresh,save=refresh)
-                    if cache is not None:cache.remember(linked[provider],'All Markets',snapshot)
+                    if cache is not None and not refresh:return cache.read(linked[provider],category,poll=polling)
+                    snapshot=(service.quotes(linked[provider],category,refresh=refresh,save=save) if mode=='arbitrage' else
+                              service.all_quotes(linked[provider],refresh=refresh,save=save))
+                    if cache is not None:cache.remember(linked[provider],category,snapshot)
                     return snapshot
                 work[provider]=exchange_quotes
         jobs=dict(previous.get('source_jobs',{})) if same_game else {}
@@ -272,7 +284,7 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
                     repeat=bool(polling and (prior.get('snapshot') or {}).get('updating')))
                 snapshot,source_error=result or (None,None)
                 error=error or source_error
-                if error and not snapshot and (prior.get('snapshot') or {}).get('rows'):
+                if (error or mode=='arbitrage') and not snapshot and (prior.get('snapshot') or {}).get('rows'):
                     snapshot=prior['snapshot']
                 if not snapshot and not error:
                     provider_game=game if provider in books else linked[provider]
@@ -331,6 +343,7 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
                   *([Input('summary-model-completed','data'),Input('history-update-poll','n_intervals')] if tasks is not None else []),prevent_initial_call=True,
                   running=[(Output('summary-recalculate','disabled'),True,False)])
     def summary_models(bundle,method,player_method,clicks,page,sport,selected,previous,_model_tick=None,_history_tick=None):
+        if (bundle or {}).get('mode')=='arbitrage':raise PreventUpdate
         bundle=quote_jobs.resolve(bundle)
         if page!='market-summary' or not bundle or bundle.get('sport')!=sport or str(bundle['game']['id'])!=selected:raise PreventUpdate
         if not any((record.get('snapshot') or {}).get('rows') for record in bundle.get('providers',{}).values()) and any(
@@ -374,6 +387,7 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
                   Input('summary-game-method','value'),Input('summary-player-method','value'),Input('summary-game','value'),
                   Input('workspace-page','value'),Input('sport','value'),State('summary-rendered','data'),prevent_initial_call=True)
     def summary_sections(bundle,models,category,method,player_method,selected,page,sport,previous=None):
+        if (bundle or {}).get('mode')=='arbitrage':raise PreventUpdate
         reference=bundle
         bundle=quote_jobs.resolve(bundle)
         if page!='market-summary':raise PreventUpdate
@@ -397,7 +411,7 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
 
     app.clientside_callback('''function(bundle, category, selected, sport, method, player, models, rendered,hash){
         const mode=window.dash_clientside.market_transition.summary_mode(hash);
-        const ready=category==='Game Lines'&&bundle?.sport===sport&&(bundle.mode||'summary')===mode&&String(bundle.game?.id)===selected;
+        const ready=mode!=='arbitrage'&&category==='Game Lines'&&bundle?.sport===sport&&(bundle.mode||'summary')===mode&&String(bundle.game?.id)===selected;
         const current=ready&&rendered?.[0]===bundle.id&&rendered[1]===method&&rendered[2]===player&&
             (rendered[3]===null||!models?.pending&&rendered[3]===models?.render_id);
         return [ready?{}:{display:'none'},current?'':'summary-probability-pending'];
@@ -429,7 +443,7 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
     def summary_game_probabilities(reference,model_state,category,selected,method,player_method,
                                    applied,quick,completed,sport,page,previous):
         if page!='market-summary' or category!='Game Lines' or not reference or (
-            reference['sport']!=sport or str(reference['game']['id'])!=selected
+            reference['sport']!=sport or reference.get('mode')=='arbitrage' or str(reference['game']['id'])!=selected
         ):
             raise PreventUpdate
         bundle=quote_jobs.resolve(reference)
@@ -479,7 +493,7 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
         if not selection:
             raise PreventUpdate
         if page!='market-summary' or not reference or (
-                reference['sport']!=sport or str(reference['game']['id'])!=selected):
+                reference['sport']!=sport or reference.get('mode')=='arbitrage' or str(reference['game']['id'])!=selected):
             return None
         location=quick_visibility.summary_location(reference,sport)
         def show(content):

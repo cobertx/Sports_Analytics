@@ -205,7 +205,7 @@ class PlayerHistoryRepository:
             raise DataSourceError("No player history prepared. " + " ".join(notices))
         return f"{sport}: {total:,} saved player-game rows available across seasons {', '.join(map(str,years))}. " + " ".join(dict.fromkeys(notices))
 
-    def load(self, sport, start, teams=()):
+    def load(self, sport, start, teams=(), *, include_opponent_cache=False):
         """Read-only: no automatic download, refresh, or CFBD request."""
         frames = []
         years=seasons_for(sport,start)
@@ -213,10 +213,12 @@ class PlayerHistoryRepository:
         if sport=='NCAAF':
             from sports_analytics.ncaaf_model_data import NcaafModelData,seasons_for_start
             college=NcaafModelData(directory=self.college_directory)
-            through=seasons_for_start(start)[-1]
+            scoped_years=seasons_for_start(start)
+            through=scoped_years[-1]
             legacy=(path.stem.split('_',1)[0] for path in (self.root/'ncaaf').glob('*.json'))
             years=sorted(set(college.saved_seasons('player_games',through)) |
-                         {int(year) for year in legacy if year.isdigit() and int(year)<=through})
+                         {int(year) for year in legacy if year.isdigit() and int(year)<=through} |
+                         (set(scoped_years) if include_opponent_cache else set()))
         if sport in {"NBA", "NFL"}:
             for query in saved_queries(self.data, sport, 'player', years):
                 saved = self.data.cached(self.data.key(query))
@@ -226,10 +228,11 @@ class PlayerHistoryRepository:
             for year in years:
                 for team in teams:
                     path = self._path(year, team)
-                    csv_path=None
+                    school=None
                     if (college.directory/'schools.json').exists():
-                        try:csv_path=college.player_path(year,college.resolve_school(team))
+                        try:school=college.resolve_school(team)
                         except DataSourceError:pass
+                    csv_path=college.player_path(year,school) if school else None
                     if csv_path is not None and csv_path.exists():
                         frame=pd.read_csv(csv_path,dtype={'entity_id':str,'game_id':str})
                         frame['market_team']=team
@@ -239,6 +242,9 @@ class PlayerHistoryRepository:
                         frame = pd.DataFrame(payload["rows"])
                         frame["market_team"] = team
                         frames.append(frame)
+                    elif include_opponent_cache and school:
+                        frame=college.cached_opponent_player_games(year,school)
+                        if not frame.empty:frames.append(frame.assign(market_team=team))
         if sport=='NCAAF' and frames:
             current=pd.concat(frames,ignore_index=True)
             known=set(zip(current.entity_id.astype(str),current.game_id.astype(str)))

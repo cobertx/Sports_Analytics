@@ -204,7 +204,9 @@ class PerformanceSummaryChecks(TestCase):
             manifest=values['performance-state']
             self.assertTrue(manifest['matched_nba_sample'])
             self.assertIn('same evaluation games',payload['performance-status']['children'])
-            self.assertEqual(values['performance-limit'],4)
+            self.assertIn('10/25/2026 08:00:00 EDT',payload['performance-status']['children'])
+            self.assertEqual(values['performance-limit'],5000)
+            self.assertEqual(manifest['settings']['limit'],4)
             self.assertEqual(values['performance-playoffs'],'exclude')
             self.assertEqual({key:entry['run_id'] for key,entry in manifest['entries'].items()},
                              {key:report['run_id'] for key,report in old_runs.items()})
@@ -268,13 +270,15 @@ class PerformanceSummaryChecks(TestCase):
         with patch.object(self.backend,'start',side_effect=AssertionError('Auto loading must never run a model')):
             payload=self.post_callback(app,'performance_load',values,'performance-context.data')
             self.assertIn('Latest saved backtests',payload['performance-status']['children'])
-            self.assertEqual(values['performance-limit'],10)
+            self.assertEqual(values['performance-limit'],5000)
+            self.assertEqual(values['performance-state']['settings']['limit'],10)
             self.assertEqual(values['performance-state']['source'],'latest-saved')
             payload=self.post_callback(app,'performance_results',values,'performance-state.data')
             self.assertIn('Rolling 80% interval coverage',str(payload))
             values['performance-team']='BOS'
             self.post_callback(app,'performance_load',values,'performance-team.value')
-            self.assertEqual(values['performance-limit'],20)
+            self.assertEqual(values['performance-limit'],5000)
+            self.assertEqual(values['performance-state']['settings']['limit'],20)
             self.assertEqual(values['performance-state']['settings']['entity'],'BOS')
             values['performance-market']='total'
             self.post_callback(app,'performance_load',values,'performance-market.value')
@@ -388,6 +392,30 @@ class PerformanceSummaryChecks(TestCase):
         restarted=PerformanceSummaries(BacktestingService(root=self.backend.root),watch=False)
         self.assertEqual(len(restarted.reports(restarted.read(self.context,manifest['id']))),len(NBA_GAME_KEYS))
 
+    def test_rerun_button_replays_all_methods_and_joins_an_active_rerun(self):
+        reports={key:self.seed(key,created='2026-12-03T15:00:00Z') for key in NBA_GAME_KEYS}
+        app,_=self.app()
+        values={'performance-load':0,'performance-rerun':1,'performance-context':self.context,'performance-poll':0,
+                'performance-market':'margin','performance-team':'__all__','performance-limit':10,
+                'performance-start':None,'performance-end':None,'performance-playoffs':'exclude',
+                'performance-line':None,'performance-state':None,'performance-pages':{}}
+        with patch.object(self.backend,'start',side_effect=lambda **kwargs:kwargs['key']) as start, \
+                patch.object(self.backend,'progress',return_value=dict(state='running',percent=10,message='Evaluating')), \
+                patch.object(PerformanceSummaries,'follow',return_value=None):
+            payload=self.post_callback(app,'performance_load',values,'performance-rerun.n_clicks')
+            manifest=values['performance-state']
+            self.assertEqual(manifest['source'],'performance-rerun')
+            self.assertEqual({call.kwargs['key'] for call in start.call_args_list},set(NBA_GAME_KEYS))
+            self.assertTrue(all(call.kwargs['force'] for call in start.call_args_list))
+            self.assertIn('Last run completed 12/03/2026 10:00:00 EST',payload['performance-status']['children'])
+            for button in ('performance-rerun','performance-load'):
+                values[button]+=1
+                self.post_callback(app,'performance_load',values,f'{button}.n_clicks')
+                self.assertEqual(values['performance-state']['id'],manifest['id'])
+            self.assertEqual(start.call_count,len(NBA_GAME_KEYS))
+        for key,report in reports.items():
+            self.assertEqual(self.backend.saved('NBA','game-outcome',key,report['run_id']),report)
+
     def test_only_missing_models_run_in_the_shared_progress_monitor_and_repeat_clicks_join(self):
         self.seed('ppp');entered=Event();release=Event()
         def run(**parameters):
@@ -437,7 +465,8 @@ class PerformanceSummaryChecks(TestCase):
             result=self.post_callback(app,'performance_load',values,'performance-load.n_clicks')
             manifest=values['performance-state']
             self.assertEqual(manifest['id'],previous['id'])
-            self.assertEqual(manifest['entries']['ppp'],dict(state='completed',run_id=saved['run_id'],reused=True))
+            self.assertEqual(manifest['entries']['ppp'],dict(state='completed',run_id=saved['run_id'],reused=True,
+                                                           completed_at=saved['created_at']))
             self.assertEqual(manifest['entries']['epa']['job_id'],'active-epa')
             self.assertEqual({call.kwargs['key'] for call in start.call_args_list},set(NBA_GAME_KEYS)-{'ppp','epa'})
             self.assertIn('1 loaded from saved runs',result['performance-status']['children'])

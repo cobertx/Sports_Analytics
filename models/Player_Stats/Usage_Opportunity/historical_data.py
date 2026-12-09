@@ -45,13 +45,17 @@ class UsageHistoryRepository:
         self.data = data or self.players.data
         self.root = Path(root or ROOT)
 
+    def load_college(self, start, teams, *, include_opponent_cache=False):
+        from sports_analytics.ncaaf_model_data import NcaafModelData,seasons_for_start
+        data=NcaafModelData(directory=self.players.college_directory)
+        through=seasons_for_start(start)[-1]
+        options={'include_opponent_cache':True} if include_opponent_cache and isinstance(self.players,PlayerHistoryRepository) else {}
+        return self.players.load('NCAAF',start,teams,**options),data.player_team_frames(data.saved_seasons('player_team_games',through))
+
     @replay_repository
     def load(self, sport, start, teams):
         if sport == 'NCAAF':
-            from sports_analytics.ncaaf_model_data import NcaafModelData,seasons_for_start
-            data=NcaafModelData(directory=self.players.college_directory)
-            through=seasons_for_start(start)[-1]
-            return self.players.load(sport,start,teams),data.player_team_frames(data.saved_seasons('player_team_games',through))
+            return self.load_college(start,teams)
         if sport not in {'NBA', 'NFL'}:
             raise DataSourceError('Usage & Opportunity is currently available for NBA and NFL only.')
         players = self.players.load(sport, start, teams)

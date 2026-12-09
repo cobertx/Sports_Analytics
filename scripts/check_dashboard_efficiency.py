@@ -58,7 +58,7 @@ class GameDataMonitorChecks(TestCase):
             result = run_forecasts({'team':lambda:data.load(query)}, 'NBA', use_saved_history=True)['team']
             read.assert_called_once_with(dataset.key)
             fetch.assert_not_called()
-            self.assertEqual(result.status,'saved for quick filtering')
+            self.assertEqual(result.status,'saved for forecasting')
             self.assertIn(dataset.fetched_at,result.notice)
             pd.testing.assert_frame_equal(result.frame,dataset.frame)
             with self.assertRaisesRegex(DataSourceError,'public source'):
@@ -225,6 +225,81 @@ class LazyRowChecks(TestCase):
 
 
 class AsyncScanChecks(TestCase):
+    def test_nba_market_and_quick_scan_survive_incomplete_refresh(self):
+        from models.Game_Outcome.PPP.NBA_PPP import NBAPPPConfig, NBAPPPModel
+        from sports_analytics.nba_model_data import NbaModelData
+        from sports_analytics.nba_ppp_service import NBAPPPMarketService
+
+        f=self.fixture()
+        self.addCleanup(f.app._page_tasks.queue.shutdown)
+        cutoff=pd.Timestamp('2026-11-20T12:00:00Z')
+        f.saved.update(sport='NBA',home_team='Boston Celtics',away_team='New York Knicks',
+                       pulled_at=cutoff.isoformat(),commence_time='2026-11-21T00:00:00Z')
+        f.saved['rows'][-2].update(subject='Boston Celtics',selection='Boston Celtics')
+        data=DataService(Path(f.directory.name)/'nba-history.sqlite3')
+        query=Query('NBA',2026,'team')
+        rows=[]
+        for game in range(12):
+            played=cutoff.normalize()-pd.Timedelta(days=14-game)
+            for team,opponent,points in [('BOS','NYK',100+game%7),('NYK','BOS',90+game%4)]:
+                rows.append(dict(game_id=str(game),team=team,opponent=opponent,matchup='NYK @ BOS',event_date=played,
+                                 available_at=played+pd.Timedelta(hours=5),pts=points,fga=90,fta=20,oreb=10,tov=12))
+        complete=pd.DataFrame(rows)
+        with patch('sports_analytics.service.fetch',return_value=complete):
+            saved=data.load(query)
+        with patch('sports_analytics.service.fetch',return_value=complete.iloc[:-2]):
+            rejected=data.load(query,refresh=True)
+        self.assertIn('incomplete game history',rejected.notice)
+        self.assertEqual(rejected.revision,saved.revision)
+        self.assertEqual(data.cached(saved.key).frame.game_id.nunique(),12)
+
+        config=NBAPPPConfig(minimum_training_games=2,minimum_team_games=1,
+                            minimum_calibration_games=2,maximum_calibration_games=4)
+        service=NBAPPPMarketService(NbaModelData(Path(f.directory.name)/'nba-model',data),NBAPPPModel(config))
+        predict=self.enterContext(patch.object(service.model,'predict',wraps=service.model.predict))
+        engine=f.game_services['PPP']
+        engine.data=service.data
+        engine.forecast.side_effect=service.forecast
+        values={'workspace-page':'market','sport':'NBA','market-url':'#nba-game-123',
+                'market-category':'Game','market-snapshot':f.saved['pulled_at'],
+                'market-forecast-method':'PPP','player-forecast-method':'WHP'}
+        browser=f.app.server.test_client()
+
+        def market(trigger):
+            response=post(f.app,'show_saved_markets',values,trigger,client=browser)['response']
+            values['market-forecast-history']=response['market-forecast-history']['data']
+            return response
+
+        with patch.object(data,'fresh',return_value=False), \
+                patch('sports_analytics.service.fetch',side_effect=AssertionError('NBA market forecasts must use saved data')) as fetch, \
+                patch('app.sections.markets.callbacks.current_analysis_snapshot',return_value=f.saved):
+            market('market-snapshot.value')
+            f.app._page_tasks.queue.tasks.join()
+            rendered=market('market-model-poll.n_intervals')['saved-market-sections']
+            self.assertIn('PPP probability',str(rendered))
+            self.assertIn('Using validated NBA history',str(rendered))
+            self.assertNotIn('Calculated probability unavailable',str(rendered))
+
+            quick={**values,'market-category':FILTER_CATEGORY,'market-quick-filter':1,
+                   'market-quick-game-methods':['PPP'],'market-quick-player-methods':['WHP'],
+                   'market-quick-probability':70,'market-quick-edge':1}
+            request=post(f.app,'request_quick_filter',quick,'market-quick-filter.n_clicks',client=browser)
+            record=request['response']['mispricing-request']['data']
+            result=finish_filter(f.app,record)
+            self.assertIn('9 quotes evaluated; 0 unavailable',str(result[0]))
+            self.assertEqual(result[1]['game']['PPP']['latest_date'],'2026-11-17')
+            predict.assert_called_once()
+            fetch.assert_not_called()
+
+        newer=complete.tail(2).assign(game_id='new',event_date='2026-11-19T00:00:00Z',available_at='2026-11-19T05:00:00Z')
+        with patch('sports_analytics.service.fetch',return_value=pd.concat([complete,newer],ignore_index=True)):
+            self.assertEqual(data.load(query,refresh=True).status,'downloaded')
+        market('history-update-poll.n_intervals')
+        f.app._page_tasks.queue.tasks.join()
+        market('market-model-poll.n_intervals')
+        self.assertEqual(values['market-forecast-history']['game']['PPP']['latest_date'],'2026-11-19')
+        self.assertEqual(predict.call_count,2)
+
     def test_fanduel_game_renders_quotes_before_comparison_figures(self):
         fixture = self.fixture()
         entered, release = Event(), Event()

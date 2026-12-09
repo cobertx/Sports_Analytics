@@ -260,6 +260,8 @@ class PolymarketService:
                 tradable = market.get('enableOrderBook') is not False and market.get('acceptingOrders') is not False
                 if tradable: tokens.update(str(t) for t in assets if t is not None)
                 kind = market.get('sportsMarketType') or 'Other markets'
+                fees = market.get('feeSchedule')
+                fees = fees if isinstance(fees, dict) else {}
                 question = market.get('question') or market.get('slug') or str(market['id'])
                 section = market_section(kind,question,selected_category)
                 group_key=hashlib.sha256(section.encode()).hexdigest()[:16]
@@ -270,6 +272,8 @@ class PolymarketService:
                     tradable=tradable, status='Open' if tradable else 'Not accepting orders', notional=1,
                     rules_primary=market.get('description') or '', rules_secondary=market.get('resolutionSource') or '',
                     line=numeric(market.get('line')), volume=numeric(market.get('volume')),
+                    fee_rate=0 if market.get('feesEnabled') is False else numeric(fees.get('rate')),
+                    fee_exponent=numeric(fees.get('exponent')),
                     volume_24h=numeric(market.get('volume24hr')), open_interest=None,
                     yes_bid=None,yes_ask=None,no_bid=None,no_ask=None,last_price=None,
                     metadata_updated=market.get('updatedAt'),metadata_fetched_at=metadata_stamp,
@@ -295,6 +299,11 @@ class PolymarketService:
                 book = books.get(str(row[side+'_token']))
                 if not book: continue
                 row[side+'_bid'],row[side+'_ask'],last = book_prices(book)
+                ask = row[side+'_ask']
+                if ask is not None:
+                    row[side+'_ask_size'] = sum(numeric(level['size']) for level in book.get('asks', [])
+                                                if numeric(level['price']) == ask)
+                row[side+'_min_order_size'] = numeric(book.get('min_order_size'))
                 row[side+'_book_timestamp'] = book.get('timestamp')
                 if side=='yes': row['last_price']=last
         result = dict(sport=game['sport'],game_id=game['id'],category=selected,rows=rows,

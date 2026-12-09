@@ -9,6 +9,7 @@ from sports_analytics.nfl_markets import DEDICATED_SPORTSBOOKS
 PROMPTS = {
     'market': 'Click Quick Filtering to show the top three selections and all remaining matches.',
     'kalshi': 'Click Quick Filtering to compare all selected methods and see the top three edges.',
+    'polymarket': 'Live scans cover the whole game. Saved scans use the selected snapshot.',
     'summary': 'Choose methods and thresholds, then click Run Quick Filtering.',
 }
 
@@ -55,7 +56,8 @@ def feedback(provider, identifier, *, starting=None):
 
 
 def register(app):
-    for provider, control in [('market', 'market-snapshot'), ('kalshi', 'kalshi-snapshot'), ('summary', 'summary-game')]:
-        fallback = '"live"' if provider == 'kalshi' else 'null'
+    for provider, control in [('market', 'market-snapshot'), ('kalshi', 'kalshi-snapshot'),
+                              ('polymarket', 'polymarket-snapshot'), ('summary', 'summary-game')]:
+        fallback = '"live"' if provider in {'kalshi','polymarket'} else 'null'
         app.clientside_callback(f'function(value){{return value==null?{fallback}:String(value);}}',
             Output(f'{provider}-quick-feedback', 'data-quick-selection'), Input(control, 'value'))

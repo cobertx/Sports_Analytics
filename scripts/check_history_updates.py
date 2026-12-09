@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 import pandas as pd
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from sports_analytics.data import DataSourceError, Query
+from sports_analytics.data import DataSourceError, DataSourceRateLimit, Query
 from sports_analytics.history_freshness import active_season, current_analysis_snapshot, source_fresh, update_lease
 from sports_analytics.history_updates import HistoryUpdater
 from sports_analytics.service import DataService
@@ -172,6 +172,104 @@ class AutomaticHistoryChecks(TestCase):
             request.reset_mock()
             college._raw('games.json','/games',{'year':2025},False)
             request.assert_not_called()
+
+    def test_college_market_inputs_survive_quota_and_reuse_expired_csvs(self):
+        client=Mock()
+        client.json.side_effect=DataSourceRateLimit('Quota',retry_after=900)
+        college=NcaafModelData(self.root/'college',client=client)
+        college.directory.mkdir()
+        (college.directory/'schools.json').write_text(json.dumps([{'school':school} for school in ('Home','Away')]))
+        start='2026-11-15T17:00:00Z'
+        for year in (2024,2025,2026):
+            path=college.team_path(year,'Home')
+            path.write_text(f'game_id,team,event_date\n{year},Home,{year}-10-01\n{year},Away,{year}-10-01\n')
+            os.utime(path,(100,100))
+            for school in ('Home','Away'):
+                college.player_path(year,school).touch()
+                college.player_team_path(year,school).touch()
+        snapshot=dict(commence_time=start,home_team='Home',away_team='Away')
+        with patch.dict(os.environ,{'CFBD_API_KEY':'fixture'}), \
+                patch('sports_analytics.ncaaf_model_data.monotonic',return_value=100):
+            schools,frame,notices=college.forecast_teams(('Home','Away'),start)
+            self.assertEqual(schools,['Home','Away'])
+            self.assertEqual(frame.groupby('team').game_id.nunique().to_dict(),{'Away':3,'Home':3})
+            self.assertTrue(any('HTTP 429' in notice for notice in notices))
+            self.assertEqual(college.forecast_players(snapshot,[],team_totals=True),[])
+            college.forecast_teams(('Home','Away'),start)
+            client.json.assert_called_once()
+        with patch.dict(os.environ,{'CFBD_API_KEY':'fixture'}), \
+                patch('sports_analytics.ncaaf_model_data.monotonic',return_value=1001):
+            college.forecast_teams(('Home','Away'),start)
+        self.assertEqual(client.json.call_count,2)
+
+    def test_college_market_player_history_reads_exact_observations_from_saved_opponent_boxes(self):
+        from models.Player_Stats.Weighted_Historical_Performance.historical_data import PlayerHistoryRepository
+        college=NcaafModelData(self.root/'college')
+        raw=college.directory/'raw';raw.mkdir(parents=True)
+        (college.directory/'schools.json').write_text(json.dumps([{'school':'Home','mascot':'Tigers'}]))
+        played=dict(id=11,season=2026,homeTeam='Home',awayTeam='Another',startDate='2026-11-14T18:00:00Z',completed=True)
+        scheduled=dict(played,id=12,completed=False)
+        (raw/'games_2026_another.json').write_text(json.dumps([played,scheduled]))
+        types=[dict(name='YDS',athletes=[dict(id='42',name='Test Player',stat='111')])]
+        sides=[dict(team='Home',categories=[dict(name='passing',types=types)])]
+        (raw/'players_2026_another.json').write_text(json.dumps([dict(id=11,teams=sides),dict(id=12,teams=sides)]))
+        repo=PlayerHistoryRepository(root=self.root/'players',college_directory=college.directory)
+        with patch('requests.sessions.Session.request',side_effect=AssertionError('Cache must be offline')):
+            with self.assertRaisesRegex(DataSourceError,'No saved player history'):
+                repo.load('NCAAF','2026-11-21T18:00:00Z',['Home Tigers'])
+            actual=repo.load('NCAAF','2026-11-21T18:00:00Z',['Home Tigers'],include_opponent_cache=True)
+        self.assertEqual(actual.game_id.tolist(),['11'])
+        self.assertEqual(actual.entity_id.tolist(),['42'])
+        self.assertEqual(actual.passing_yards.tolist(),[111.0])
+        self.assertEqual(actual.available_at.tolist(),[pd.Timestamp('2026-11-15T02:00:00Z')])
+        self.assertFalse(college.player_path(2026,'Home').exists())
+
+    def test_espn_college_backfill_preserves_paired_boxes_and_leaves_ppa_missing(self):
+        from sports_analytics.ncaaf_espn_history import attach_archived_ppa, prepare_espn
+        college=NcaafModelData(self.root/'college')
+        raw=college.directory/'raw';raw.mkdir(parents=True)
+        (college.directory/'schools.json').write_text(json.dumps([{'school':'Home','id':1},{'school':'Away','id':2}]))
+        competition=dict(id='11',date='2026-11-14T18:00:00Z',status={'type':{'completed':True}},
+                         competitors=[dict(id='1',homeAway='home',score='28',team={'location':'Home'}),
+                                      dict(id='2',homeAway='away',score='17',team={'location':'Away'})])
+        header=dict(id='11',season={'year':2026,'type':2},week=12,competitions=[competition])
+        statistics=[dict(name='completionAttempts',displayValue='19/30'),dict(name='rushingAttempts',displayValue='25')]
+        players=[dict(team={'id':'1'},statistics=[dict(name='passing',keys=['completions/passingAttempts','passingYards'],
+                    athletes=[dict(athlete={'id':'42','displayName':'Test Player'},stats=['19/30','205'])])])]
+        boxes=dict(teams=[dict(team={'id':str(team)},statistics=statistics) for team in (1,2)],players=players)
+        (raw/'espn_box_11.json').write_text(json.dumps(dict(header=header,boxscore=boxes)))
+        for year in (2024,2025,2026):
+            events=[dict(id='11',competitions=[competition])] if year==2026 else []
+            (raw/f'espn_schedule_{year}_1_2.json').write_text(json.dumps(events))
+            (raw/f'espn_schedule_{year}_1_3.json').write_text('[]')
+        with patch('requests.sessions.Session.request',side_effect=AssertionError('Cached backfill must stay offline')):
+            messages=prepare_espn(college,['Home'],'2026-11-21T18:00:00Z',cached_only=True)
+        self.assertIn('1 paired games, 1 player rows',messages[-1])
+        team_games=college.team_frames()
+        self.assertEqual(team_games.offensive_plays.tolist(),[55,55])
+        self.assertEqual(team_games.defensive_plays.tolist(),[55,55])
+        self.assertTrue(team_games.off_ppa.isna().all())
+        self.assertTrue(team_games.def_ppa.isna().all())
+        player=pd.read_csv(college.player_path(2026,'Home')).iloc[0]
+        self.assertEqual((player.attempts,player.completions,player.passing_yards),(30,19,205))
+        denominators=college.player_team_frames()
+        self.assertEqual(denominators.attempts.tolist(),[30,30])
+        official=team_games.drop(columns=['history_source']).assign(off_ppa=.2,def_ppa=.2)
+        official.to_csv(college.team_path(2026,'Away'),index=False)
+        self.assertEqual(college.team_frames().off_ppa.tolist(),[.2,.2])
+        advanced=dict(gameId=11,team='Home',opponent='Away',offense=dict(plays=54,ppa=.2,totalPPA=10.8),
+                      defense=dict(plays=52,ppa=-.1,totalPPA=-5.2))
+        (raw/'advanced_2026_fixture.json').write_text(json.dumps([advanced]))
+        archive=self.root/'ppa.csv'
+        archive.write_text('game_id,pos_team,size,mean,sum\n11,Home,54,0.2,10.8\n11,Away,52,-0.1,-5.2\n')
+        attach_archived_ppa(college,['Home'],2026,archive)
+        restored=pd.read_csv(college.team_path(2026,'Home')).set_index('team')
+        self.assertEqual((restored.loc['Home','offensive_plays'],restored.loc['Home','defensive_plays']),(54,52))
+        self.assertEqual((restored.loc['Home','off_ppa'],restored.loc['Home','def_ppa']),(.2,-.1))
+        self.assertEqual(college.team_frames().off_ppa.tolist(),[.2,.2])
+        archive.write_text('game_id,pos_team,size,mean,sum\n11,Home,54,0.3,16.2\n11,Away,52,-0.1,-5.2\n')
+        with self.assertRaisesRegex(DataSourceError,'Archived PPA differs'):
+            attach_archived_ppa(college,['Home'],2026,archive)
 
     def test_college_refresh_waits_for_games_and_retries_missing_final_statistics(self):
         from sports_analytics.ncaaf_model_data import school_token

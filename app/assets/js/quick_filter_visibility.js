@@ -1,9 +1,9 @@
 /* Gate each response against the live selection, including responses that arrive after navigation. */
 (() => {
-  const providers = ['market', 'kalshi', 'summary'];
+  const providers = ['market', 'kalshi', 'polymarket', 'summary'];
   const connected = new Set();
   const submissions = new Map();
-  const controls = {market:'market-snapshot', kalshi:'kalshi-snapshot', summary:'summary-game'};
+  const controls = {market:'market-snapshot', kalshi:'kalshi-snapshot', polymarket:'polymarket-snapshot', summary:'summary-game'};
   const startingMessage = 'Starting Quick Filtering…';
   const waitForSubmission = 30000;
   let monitor;
@@ -31,7 +31,7 @@
   function selectedValue(provider, section) {
     const props = window.dash_component_api?.getLayout?.(controls[provider])?.props;
     if (!props) return section.dataset.quickSelection;
-    const selection = props.value ?? (provider === 'kalshi' ? 'live' : null);
+    const selection = props.value ?? (['kalshi','polymarket'].includes(provider) ? 'live' : null);
     return selection === null ? null : String(selection);
   }
 

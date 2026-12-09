@@ -1,5 +1,19 @@
 .market-summary-page { gap: 20px; min-width: 0; grid-template-columns:minmax(0,1fr); }
 .market-summary-page > * { min-width:0; }
+.app-shell:not(.market-screen-arbitrage) :is(.arbitrage-only,#arbitrage-panel) { display:none; }
+.market-screen-arbitrage :is(.summary-multi-source,#summary-forecast-controls,#summary-forecast-status,#summary-category,
+    #summary-quick-panel,#summary-quote-content,#summary-game-probabilities,#summary-prop-result) { display:none !important; }
+.arbitrage-panel { margin-top:var(--space-4); }
+.arbitrage-toolbar { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:var(--space-3); }
+.arbitrage-toolbar h3, .arbitrage-toolbar p { margin:0; }
+.arbitrage-toolbar p, .arbitrage-plan-table small, .arbitrage-totals dt { color:var(--muted); }
+.arbitrage-capital { max-width:240px; margin:var(--space-4) 0; }
+.arbitrage-plan-table { overflow-x:auto; }
+.arbitrage-plan-table table { border-collapse:collapse; width:100%; min-width:35rem; font-variant-numeric:tabular-nums; }
+.arbitrage-plan-table :is(th,td) { padding:var(--space-2) var(--space-3); border-bottom:1px solid var(--border); text-align:left; }
+.arbitrage-plan-table small { display:block; }
+.arbitrage-totals { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(10rem,100%),1fr)); gap:var(--space-3); }
+.arbitrage-totals dd { margin:0; font-weight:650; font-variant-numeric:tabular-nums; }
 .summary-heading { padding: 0 20px 12px; }
 .summary-heading > .field { padding: 0 4px; }
 .summary-comparison-note { margin: 12px 0 20px; color: var(--muted); font-size: 12px; line-height: 1.7; }

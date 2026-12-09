@@ -27,10 +27,10 @@ _method_workers=ThreadPoolExecutor(max_workers=METHOD_WORKERS,thread_name_prefix
 _college_preparation=Lock()
 
 
-def quick_controls(prefix, result_id):
+def quick_controls(prefix, result_id, *, heading=True):
     return html.Section([
         dcc.Interval(id=prefix+'-quick-poll',interval=500,disabled=True),
-        html.H3('Quick Filtering'),
+        html.H3('Quick Filtering') if heading else None,
         html.P('Each selection must pass both thresholds under every assigned method.',className='ppp-comparison-note'),
         quick_methods.market_panel(prefix),
         html.Details([
@@ -209,6 +209,7 @@ def rank_markets(snapshot, game_forecast, player_forecast, criteria, method='PPP
 def results(snapshot, ranked, criteria, errors=(), *, player_forecasts=None):
     consensus=ranked.get('consensus',False)
     matches=ranked['matches']
+    blocked=ranked['evaluated']==0 and ranked['unavailable']>0
     view = panel = None
     if player_forecasts and any(prop_probability.sportsbook_line(item['row']) for item in matches):
         view, panel = prop_probability.mount(lambda key, selection: player_probability_chart(
@@ -237,7 +238,8 @@ def results(snapshot, ranked, criteria, errors=(), *, player_forecasts=None):
 
     return html.Div([
         html.Div([
-            html.Strong(f"Filtering complete. {len(matches)} qualifying selections across this game's saved markets."),
+            html.Strong('No quotes could be evaluated.' if blocked else
+                        f"Filtering complete. {len(matches)} qualifying selections across this game's saved markets."),
             html.Span(f" {quick_threshold_text(criteria,ranked)} "
                       f"{ranked['evaluated']} quotes evaluated; {ranked['unavailable']} unavailable quotes excluded."
                       +(f" {ranked['excluded']} quotes skipped by prompt selection." if ranked.get('excluded') else '')),
@@ -245,9 +247,9 @@ def results(snapshot, ranked, criteria, errors=(), *, player_forecasts=None):
         html.P('Quick Filtering uses saved NBA history. Source refreshes run in the background.',
                className='ppp-comparison-note') if snapshot.get('sport')=='NBA' else None,
         *[html.P(error,className='ppp-comparison-note' if error.startswith('Game injuries:') else 'mispricing-error',role='status') for error in errors if error],
-        html.Section([html.H3('Top 3 by edge'),table(matches[:3],1)],className='mispricing-top'),
+        html.Section([html.H3('Top 3 by edge'),table(matches[:3],1)],className='mispricing-top') if not blocked else None,
         html.Section([html.H3('Remaining qualifying markets'),
             lazy_markets.panel(lazy_markets.view(),0,lambda count:table(matches[3:3+count],4),
-                               max(0,len(matches)-3),size=50)],className='mispricing-remaining'),
+                               max(0,len(matches)-3),size=50)],className='mispricing-remaining') if not blocked else None,
         panel,
     ],className='mispricing-results')

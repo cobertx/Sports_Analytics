@@ -14,13 +14,14 @@ from dash.exceptions import PreventUpdate
 import numpy as np
 import plotly.graph_objects as go
 
-from app.sections.backtesting.backtesting_view import SPORTS,GROUPS,PERFORMANCE_ROUTE,available_models,model_config,model_name,summary_href
-from sports_analytics.backtesting_service import (current_player_cohort,default_evaluation_games,eligible_pairs,
+from app.sections.backtesting.backtesting_view import (NBA_EVALUATION_GAMES,SPORTS,GROUPS,PERFORMANCE_ROUTE,format_backtest_time,
+    available_models,model_config,model_name,summary_href)
+from sports_analytics.backtesting_service import (completed_timestamp,current_player_cohort,default_evaluation_games,eligible_pairs,
     evaluation_bounds,evaluation_sample,parse_evaluation_limit,parse_lookback,season_phases)
 from app.sections.backtesting.backtesting_results import field,figure,range_accuracy,valid_prediction_interval
 from sports_analytics.comparison import Comparisons,NBA_PACE_METHODS,PENDING_STATES,compare_reports,game_forecast_cutoff
 from sports_analytics.data import DataSourceError
-from sports_analytics.display_time import eastern_datetime,format_eastern
+from sports_analytics.display_time import eastern_datetime
 from sports_analytics.history_freshness import active_season
 from sports_analytics.research_config import configured,default_config
 from models.Player_Stats.Weighted_Historical_Performance.markets import NBA,FOOTBALL
@@ -85,25 +86,28 @@ class PerformanceSummaries(Comparisons):
                     return report
         reports={key:report for key in histories if (report:=newest(key))}
         if not reports:return None
+        last_completed=max(completed_timestamp(report) for report in reports.values())
         matched=None
         if nba_game_comparison(context) and NBA_PACE_METHODS & reports.keys():
             matched=self.matched_nba_reports(context,histories,reports)
         outside=reports.keys()-matched.keys() if matched else set()
         if matched:reports=matched
-        anchor=max(reports.values(),key=lambda r:(r['created_at'],r['run_id']))
+        anchor=max(reports.values(),key=lambda r:(completed_timestamp(r),r['run_id']))
         # Event scores are comparable only at one shared player reference line.
         if context['group']=='player-stats':
             line=anchor['context'].get('line')
             reports={key:report for key in histories if (report:=newest(key,line,True))}
         request={key:anchor['context'].get(key,default) for key,default in scope.items()}
-        entries={key:(dict(state='completed',run_id=reports[key]['run_id'],reused=True) if key in reports else
+        entries={key:(dict(state='completed',run_id=reports[key]['run_id'],reused=True,
+                           completed_at=completed_timestamp(reports[key])) if key in reports else
                       dict(state='different sample',message='This method has saved results for a different NBA sample.') if key in outside else
                       dict(state='not saved',message='No saved result for this selection'+
                            (' and shared reference line.' if context['group']=='player-stats' else '.')))
                  for key in histories}
         identity=sha256(json.dumps([context,entries],sort_keys=True).encode()).hexdigest()[:32]
         return dict(id=identity,context=dict(context),entries=entries,settings=request,
-                    source='latest-saved',created_at=anchor['created_at'],matched_nba_sample=matched is not None)
+                    source='latest-saved',created_at=completed_timestamp(anchor),matched_nba_sample=matched is not None,
+                    last_completed_at=last_completed)
 
     def matched_nba_reports(self,context,histories,latest):
         """Prefer the saved cohort with the most methods, including PACE and AODE when available."""
@@ -126,7 +130,7 @@ class PerformanceSummaries(Comparisons):
         matched=((sample,reports) for (_,sample),reports in cohorts.items()
                  if required<=reports.keys() and reports.keys()-NBA_PACE_METHODS)
         best=max(matched,key=lambda item:(len(item[1]),max(stamp for _,stamp in item[0]),
-                     max((r['created_at'],r['run_id']) for r in item[1].values())),default=None)
+                     max((completed_timestamp(r),r['run_id']) for r in item[1].values())),default=None)
         return best[1] if best else None
 
     def matching(self,context,model,request,coverage=None,*,sample=None):
@@ -162,13 +166,14 @@ class PerformanceSummaries(Comparisons):
         limit=context.get('limit',0)
         return limit=='all' or attempted>=limit
 
-    def matching_jobs(self,context,request,models):
+    def matching_jobs(self,context,request,models,*,force=False):
         """Find matching work started outside this Performance Summary."""
         sport,group=context['sport'],context['group']
         player=group=='player-stats'
         keys={model.key for model in models}
         for job in self.backtesting.active_jobs():
             params=job['parameters']
+            if force and not params.get('rerun_id'):continue
             key=params.get('key')
             if key not in keys or params.get('sport')!=sport or params.get('group')!=group:continue
             team_filter=params.get('team_filter')
@@ -192,11 +197,11 @@ class PerformanceSummaries(Comparisons):
             except (ValueError,TypeError):continue
             yield key,dict(state=job['state'],job_id=job['id'],percent=job['percent'],message=job['message'])
 
-    def ensure(self,context,request,team):
+    def ensure(self,context,request,team,*,force=False):
         now=self.backtesting.now()
         lower,upper=evaluation_bounds(request['start'],request['end'],now)
         coverage=None
-        if request['limit']=='all':
+        if request['limit']=='all' and not force:
             try:
                 coverage=self.backtesting.available_games(context['sport'],context['group'],'ppp',request['entity'],
                     request['market'],request['start'],request['end'],request['include_playoffs'],request['team_filter'],coverage=True)
@@ -208,7 +213,7 @@ class PerformanceSummaries(Comparisons):
             running={}
             pending_states=PENDING_STATES
             for saved in self.history(context):
-                if saved.get('settings')!=request:continue
+                if saved.get('settings')!=request or force and saved.get('source')!='performance-rerun':continue
                 manifest=(self.refresh(context,saved['id']) if any(
                     entry['state'] in pending_states for entry in saved['entries'].values()) else saved)
                 if manifest is None:continue
@@ -217,7 +222,8 @@ class PerformanceSummaries(Comparisons):
                     if entry['state'] in pending_states and entry.get('job_id'):
                         if active is None:active=manifest
                         running.setdefault(key,entry)
-            for key,entry in self.matching_jobs(context,request,models):
+            if active and active.get('source')=='performance-rerun' and not force:return active
+            for key,entry in self.matching_jobs(context,request,models,force=force):
                 running.setdefault(key,entry)
 
             # An active summary can gain reports from independent backtests or
@@ -229,12 +235,18 @@ class PerformanceSummaries(Comparisons):
                 if context['group']=='player-stats' and model.key!='whp' and market_spec(context['sport'],request['market']) is None:
                     entries[model.key]=dict(state='unsupported',message='This method does not support the selected statistic.')
                     continue
+                entry=known.get(model.key,{})
+                if force:
+                    entries[model.key]=(entry if active and entry.get('state')=='completed' else
+                                        running.get(model.key,dict(state='queued')))
+                    continue
                 report=self.matching(context,model,request,coverage)
                 if report:
                     reused[model.key]=report
-                    entry=known.get(model.key,{})
-                    entries[model.key]=(entry if entry.get('state')=='completed' and entry.get('run_id')==report['run_id']
-                                        else dict(state='completed',run_id=report['run_id'],reused=True))
+                    entries[model.key]=({**entry,'completed_at':completed_timestamp(report)}
+                                        if entry.get('state')=='completed' and entry.get('run_id')==report['run_id']
+                                        else dict(state='completed',run_id=report['run_id'],reused=True,
+                                                  completed_at=completed_timestamp(report)))
                 else:
                     entries[model.key]=running.get(model.key,dict(state='queued'))
 
@@ -245,16 +257,24 @@ class PerformanceSummaries(Comparisons):
                     for model in models:
                         if model.key not in reused or expected is not None and samples[model.key]==expected:continue
                         report=self.matching(context,model,request,coverage,sample=expected) if expected is not None else None
-                        entries[model.key]=(dict(state='completed',run_id=report['run_id'],reused=True) if report else
+                        entries[model.key]=(dict(state='completed',run_id=report['run_id'],reused=True,
+                                                 completed_at=completed_timestamp(report)) if report else
                                             running.get(model.key,dict(state='queued')))
 
-            if reference and entries==known:return reference
-            manifest=(self.save({**active,'entries':entries}) if active else self.new(context,entries,request,'performance'))
+            if reference and entries==known and (not force or active):return reference
+            stamps=[entry['completed_at'] for entry in entries.values() if entry.get('completed_at')]
+            if force and not active:
+                stamps.extend(saved['created_at'] for model in models
+                              for saved in self.backtesting.history(context['sport'],context['group'],model.key)
+                              if all(saved.get(key)==request[key] for key in ('entity','team_filter','market')))
+            manifest=(self.save({**active,'entries':entries}) if active else self.new(context,entries,request,
+                      'performance-rerun' if force else 'performance',last_completed_at=max(stamps,default=None)))
             for key,entry in manifest['entries'].items():
                 if entry['state']!='queued':continue
                 try:
                     job=self.backtesting.start(sport=context['sport'],group=context['group'],key=key,tolerance=5,
-                        display_label='Performance Summary · '+('All teams' if team=='__all__' else team),**request)
+                        display_label='Performance Summary · '+('All teams' if team=='__all__' else team),
+                        force=force,**request)
                     entry.update(state='running',job_id=job)
                 except (ValueError,OSError,RuntimeError) as exc:entry.update(state='failed',message=str(exc))
                 self.save(manifest)
@@ -272,12 +292,12 @@ def layout():
         html.Section([
             html.Div('BACKTESTING',className='eyebrow accent'),html.H2('Performance Summary'),
             html.P('Saved backtests load automatically. NBA Game Outcome prefers a shared set of games for PACE and AODE comparisons. '
-                   'Use the simulation controls and Load performance / Run missing simulations to evaluate a different scope.'),
+                   'Run missing simulations or rerun every available model with the selected settings.'),
             html.Div([
                 field('Market group',dcc.Dropdown(id='performance-group',options=[dict(label=v,value=k) for k,v in GROUPS.items()],value='game-outcome',clearable=False)),
                 field('Market type',dcc.Dropdown(id='performance-market',clearable=False)),
                 field('Evaluation team',dcc.Dropdown(id='performance-team',options=[dict(label='All teams',value='__all__')],value='__all__',clearable=False)),
-                field('Evaluation games',dcc.Input(id='performance-limit',type='text',value='All',debounce=True),
+                field('Evaluation games',dcc.Input(id='performance-limit',type='text',value=NBA_EVALUATION_GAMES,debounce=True),
                       'Enter All or a number of recent games.'),
                 field('Evaluation start (EDT)',dcc.DatePickerSingle(id='performance-start',display_format='MM/DD/YYYY',
                     placeholder='',clearable=True)),
@@ -293,6 +313,7 @@ def layout():
             ],className='backtest-controls'),
             html.P(id='performance-input-status',className='backtest-status'),
             html.Button('Load performance / Run missing simulations',id='performance-load',n_clicks=0,className='apply-criteria-button'),
+            html.Button('Rerun simulations',id='performance-rerun',n_clicks=0,className='export-button'),
         ],className='panel comparison-setup'),
         html.P(id='performance-status',className='backtest-status',role='status',**{'aria-live':'polite'}),
         html.Div(id='performance-results'),
@@ -449,7 +470,7 @@ def render(manager,manifest,market,tolerance,basis='all'):
         entry=manifest['entries'].get(model.key,{})
         metric=metrics.get(model.key,{})
         report=reports.get(model.key)
-        stamp=report.get('created_at') if report else None
+        stamp=completed_timestamp(report) if report else None
         state=entry.get('state')
         status={'completed':'Completed','queued':'Running','running':'Running','pausing':'Pausing','paused':'Paused',
                 'different sample':'Different sample'}.get(state,'')
@@ -465,7 +486,7 @@ def render(manager,manifest,market,tolerance,basis='all'):
             if value is not None:value=f'{value:.1%}' if key in {'range_accuracy','accuracy','within_tolerance'} else f'{value:.3f}' if isinstance(value,float) else str(value)
             cells.append(html.Td(value if value is not None else '—'))
         saved=[html.A('Open results',href=summary_href(context,model.key,report['run_id'],target,basis,reports,tolerance)),
-               html.Time(format_eastern(stamp),dateTime=stamp)] if stamp else None
+               html.Time(format_backtest_time(stamp),dateTime=stamp)] if stamp else None
         compared=data.get('records',{}).get(model.key,[])
         span=(f"{eastern_datetime(compared[0]['date']).date()} to {eastern_datetime(compared[-1]['date']).date()}"
               if nba_games and compared else '—')
@@ -548,17 +569,21 @@ def register(app,backtesting):
                   Input('performance-load','n_clicks'),Input('performance-context','data'),Input('performance-poll','n_intervals'),
                   Input('performance-market','value'),Input('performance-team','value'),State('performance-limit','value'),
                   State('performance-start','date'),State('performance-end','date'),State('performance-playoffs','value'),State('performance-line','value'),
-                  State('performance-state','data'),State('performance-pages','data'),prevent_initial_call=True)
-    def performance_load(clicks,context,tick,market,team,limit,start,end,playoffs,line,current,pages):
+                  State('performance-state','data'),State('performance-pages','data'),
+                  Input('performance-rerun','n_clicks'),prevent_initial_call=True)
+    def performance_load(clicks,context,tick,market,team,limit,start,end,playoffs,line,current,pages,reruns=0):
         unchanged=(no_update,)*5
         if not context:return no_update,no_update,no_update,*unchanged
         pages=dict(pages or {});page=context['sport']+'/'+context['group']
+        fresh=ctx.triggered_id=='performance-context' and (not current or current.get('context')!=context)
+        default=NBA_EVALUATION_GAMES if context['sport']=='NBA' else 'All'
         try:
             restore=False
-            if ctx.triggered_id=='performance-load':
-                if not clicks:raise PreventUpdate
+            if ctx.triggered_id in {'performance-load','performance-rerun'}:
+                force=ctx.triggered_id=='performance-rerun'
+                if not (reruns if force else clicks):raise PreventUpdate
                 request=settings(context,market,team,limit,start,end,playoffs,line)
-                manifest=manager.ensure(context,request,team)
+                manifest=manager.ensure(context,request,team,force=force)
             elif ctx.triggered_id=='performance-poll':
                 identity=pages.get(page)
                 if not identity:raise PreventUpdate
@@ -571,14 +596,15 @@ def register(app,backtesting):
                 manifest=(previous if running and all(previous['settings'].get(k)==scope[k] for k in ('entity','team_filter','market'))
                           else manager.latest(context,market,team))
                 if not manifest:
-                    return None,'No saved backtests for this category, market and team. Use Load performance / Run missing simulations to create them.',no_update,*unchanged
+                    return (None,'No saved backtests for this category, market and team. Use Load performance / Run missing simulations to create them.',
+                            no_update,default if fresh else no_update,*unchanged[1:])
                 restore=manifest.get('source')!='latest-saved' or manifest.get('matched_nba_sample') or parse_evaluation_limit(limit)!='all'
             if manifest.get('source')!='latest-saved':pages[page]=manifest['id']
             running=sum(e['state'] in {'queued','running'} for e in manifest['entries'].values())
             paused=sum(e['state'] in {'paused','pausing'} for e in manifest['entries'].values())
             complete=sum(e['state']=='completed' for e in manifest['entries'].values())
             reused=sum(e['state']=='completed' and e.get('reused',False) for e in manifest['entries'].values())
-            status=(f'Latest saved backtests · {complete} models · Newest completed {format_eastern(manifest["created_at"])}.'
+            status=(f'Latest saved backtests · {complete} models.'
                     if manifest.get('source')=='latest-saved' else
                     f'{complete} models completed'+(f' ({reused} loaded from saved runs)' if reused else '')+
                     f' · {running} running'+(f' · {paused} paused or pausing' if paused else '')+'.' +
@@ -586,11 +612,17 @@ def register(app,backtesting):
             if ctx.triggered_id=='performance-poll' and current==manifest:raise PreventUpdate
             if manifest.get('matched_nba_sample'):
                 status=f'Matched saved NBA backtests · {complete} models used the same evaluation games.'
+            stamps=[entry['completed_at'] for entry in manifest['entries'].values() if entry.get('completed_at')]
+            if last:=manifest.get('last_completed_at'):stamps.append(last)
+            if stamps:status+=f' Last run completed {format_backtest_time(max(stamps))}.'
             request=manifest['settings']
             controls=('All' if request['limit']=='all' else request['limit'],request['start'],request['end'],
                       'include' if request['include_playoffs'] else 'exclude',request['line']) if restore else unchanged
+            if manifest.get('source')=='latest-saved' and (fresh or context['sport']=='NBA'):
+                controls=(default if fresh else no_update,*controls[1:])
             return manifest,status,pages,*controls
-        except (ValueError,TypeError,OSError,DataSourceError) as exc:return no_update,str(exc),no_update,*unchanged
+        except (ValueError,TypeError,OSError,DataSourceError) as exc:
+            return no_update,str(exc),no_update,default if fresh else no_update,*unchanged[1:]
 
     app.clientside_callback('''function(context,state){return !context||!state||state.context.sport!==context.sport||
         state.context.group!==context.group||!Object.values(state.entries).some(e=>['running','queued','paused','pausing'].includes(e.state));}''',
@@ -607,7 +639,7 @@ def register(app,backtesting):
             if isinstance(tolerance,bool) or not isinstance(tolerance,(int,float)) or not math.isfinite(tolerance) or tolerance<0:raise ValueError('Choose a finite, nonnegative error tolerance.')
             applied=manifest['settings'] if manifest else {}
             latest=manifest and manifest.get('source')=='latest-saved'
-            if latest and request['limit']=='all':
+            if latest and (request['limit']=='all' or context['sport']=='NBA' and request['limit']==NBA_EVALUATION_GAMES):
                 matching=all(applied.get(key)==request[key] for key in ('entity','market','team_filter'))
             else:
                 matching=({**applied,'lookback':None} if latest else applied)==request

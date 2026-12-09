@@ -6,8 +6,8 @@ documentation remain under the collapsible methodology section.
 
 Select a team (or all teams) for a Game Outcome model. Select one player and one
 statistic for Player Stats to keep error units comparable. Optional dates restrict
-evaluation targets by inclusive EDT calendar days, not their earlier training history. The dashboard defaults to all eligible
-completed saved targets. A numeric limit chooses the most recent eligible targets (1–10,000). Insufficient
+evaluation targets by inclusive EDT calendar days, not their earlier training history. NBA defaults to 5,000
+evaluation games. Football defaults to all eligible completed saved targets. A numeric limit chooses the most recent eligible targets (1–10,000). Insufficient
 history can cause some of these targets to be skipped. The cards and detailed
 skip list distinguish attempted and successfully evaluated games. Defaults and
 minimum-sample rules are not relaxed to manufacture results. Larger replays,
@@ -43,9 +43,13 @@ that common sample.
 
 ### Evaluation and estimation controls
 
-Changing sport or team/player scope resets **Backtest Data Games** to **All**.
+Changing sport or team/player scope resets **Backtest Data Games** to the sport default.
 **All** reads the eligible saved archive through the most recently available results.
 NBA game outcome runs also prepare any older team-game inputs already in the local box-score cache.
+
+The summary pages show the latest completion time for the displayed selection. Use **Rerun simulations** in
+Performance Summary to evaluate the current selections again, or **Rerun saved settings** on a saved report to
+repeat that report's settings. Successful reruns are saved as separate reports.
 
 The separate **Evaluation start** and **Evaluation end** calendar/date fields
 accept MM/DD/YYYY. Either can be blank. Both bounds include the selected EDT

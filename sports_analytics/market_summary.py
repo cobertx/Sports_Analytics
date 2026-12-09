@@ -15,7 +15,7 @@ from .availability_adjustment import note as availability_note
 from .nfl_markets import DEDICATED_SPORTSBOOKS, SPORTSBOOKS
 
 PROVIDERS = ('FanDuel', 'Kalshi', 'Polymarket', *DEDICATED_SPORTSBOOKS.values())
-MARKET_ROUTE = re.compile(r'#(nba|nfl|ncaaf)-(market-summary|(?:draftkings|betmgm)-market)')
+MARKET_ROUTE = re.compile(r'#(nba|nfl|ncaaf)-(market-summary|arbitrage-opportunities|(?:draftkings|betmgm)-market)')
 
 
 def route(value):
@@ -25,6 +25,8 @@ def route(value):
 
 def route_mode(value):
     match = MARKET_ROUTE.fullmatch(value or '')
+    if match and match[2] == 'arbitrage-opportunities':
+        return 'arbitrage'
     return match[2].removesuffix('-market') if match and match[2] != 'market-summary' else 'summary'
 
 

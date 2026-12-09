@@ -289,7 +289,7 @@ def report_summary(path,size,modified,sport,group,key):
     result=read_report(Path(path),sport,group,key)
     if not result or not result['records']:return None
     try:
-        created=pd.Timestamp(result['created_at'])
+        created=pd.Timestamp(completed_timestamp(result))
         if pd.isna(created):return None
         created=(created.tz_localize('UTC') if created.tzinfo is None else created).tz_convert('UTC')
         context=result['context']
@@ -305,6 +305,10 @@ def report_summary(path,size,modified,sport,group,key):
             start=context.get('start'),end=context.get('end'),evaluated=len(result['records']),
             skipped=len(result.get('skipped',[])),attempted=result.get('attempted',len(result['records'])+len(result.get('skipped',[]))))
     except (KeyError,TypeError,ValueError):return None
+
+
+def completed_timestamp(report):
+    return report.get('completed_at') or report.get('created_at')
 
 
 def default_evaluation_games(sport,entity='__all__'):
@@ -549,13 +553,16 @@ class BacktestingService:
             # parent writes this shared marker, including on Windows.
             with self._report_lock:atomic_json(cache.parent/'last_run.json',dict(report=cache.name))
 
-    def start(self,*,display_label=None,**parameters):
+    def start(self,*,display_label=None,force=False,**parameters):
         """Run independently of other jobs and the HTTP request thread."""
         if parameters.get('limit') is not None:
             parameters['limit']=parse_evaluation_limit(parameters['limit'])
-        signature=sha256(json.dumps(parameters,sort_keys=True).encode()).hexdigest()
+        job_id=uuid4().hex
+        # Equivalent active reruns share a worker. The job ID gives each finished rerun a separate report.
+        signature=sha256(json.dumps({**parameters,'force':True} if force else parameters,sort_keys=True).encode()).hexdigest()
+        if force:parameters['rerun_id']=job_id
         label=display_label or ('All teams' if parameters.get('entity','__all__')=='__all__' else str(parameters['entity']))
-        job_id=self._journal.create(uuid4().hex,signature,parameters,label,self.now().isoformat())
+        job_id=self._journal.create(job_id,signature,parameters,label,self.now().isoformat())
         job=self._journal.read(job_id)
         if job and job['state']=='running':self._launch(job)
         return job_id
@@ -930,7 +937,7 @@ class BacktestingService:
 
     def run(self,sport,group,key,entity='__all__',market=None,start=None,end=None,limit=None,tolerance=5,line=None,
             include_playoffs=False,lookback=None,progress=None,config_overrides=None,team_filter=None,workspace='backtesting',prepare_history=False,
-            _checkpoint=None):
+            _checkpoint=None,rerun_id=None):
         if sport not in {'NBA','NFL','NCAAF'} or group not in {'game-outcome','player-stats'}:raise ValueError('Choose a valid sport and model.')
         if workspace not in {'backtesting','research'}:raise ValueError('Choose a valid backtesting workspace.')
         if team_filter is not None and not isinstance(team_filter,str):raise ValueError('Choose one saved team or all teams.')
@@ -1015,6 +1022,7 @@ class BacktestingService:
         if group=='player-stats':identity['evaluation_inputs']=repr(fingerprint(candidates))
         if sport=='NBA' and group=='game-outcome' and key in NBA_PACE_INPUT_METHODS | {'epa'}:
             identity['evaluation_inputs']=repr(fingerprint(targets))
+        if rerun_id is not None:identity['rerun_id']=rerun_id
         cache=self.root/sport.lower()/group/key/(sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()+'.json')
         result=dict(context={k:identity[k] for k in ['sport','group','model','entity','market','start','end','limit','tolerance','line','include_playoffs','lookback','interval_level']},
             records=[],skipped=[],created_at=datetime.now(timezone.utc).isoformat(),config=config,run_id=cache.stem)
@@ -1046,6 +1054,7 @@ class BacktestingService:
         result['attempted']=len(games)
         if progress:progress(len(games),len(games),'Calculating accuracy metrics')
         result['metrics']=diagnostics(result['records'],tolerance)
+        result['completed_at']=datetime.now(timezone.utc).isoformat()
         if progress:progress(len(games),len(games),'Saving reports')
         self.ensure_exports(result)
         atomic_json(cache,dict(identity=identity,result=result))

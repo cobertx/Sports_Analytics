@@ -17,7 +17,7 @@ from sports_analytics.nba_markets import NBA_TEAM_CODES
 from sports_analytics.nfl_markets import NFL_TEAM_CODES
 from app.sections.markets.mispricing import quick_controls
 from sports_analytics.kalshi_analysis import FILTER, implied, adapter
-from app.sections.markets import prop_probability, quick_visibility
+from app.sections.markets import prop_probability, quick_methods, quick_visibility
 from app.sections.markets.market_view import probability_text
 from models.Game_Outcome.PPP.PPP import fair_american_odds
 from app.sections.markets.lazy_markets import markets as lazy_markets
@@ -136,18 +136,18 @@ def layout(provider='Kalshi'):
                 [('Volume (USD)' if polymarket else 'Contracts traded', 'volume'), ('24h volume', 'volume_24h'), ('Open interest', 'open_interest')]
                 if not polymarket or key!='open_interest']
     columns += [dict(name='Status', id='status'), dict(name='Market ID' if polymarket else 'Ticker', id='ticker'), dict(name='Quote fetched (UTC)', id='quote_fetched_at')]
-    if not polymarket:
-        percent=Format(precision=2,scheme=Scheme.percentage)
-        columns[4:4]=[dict(name=side.title()+' '+label,id=side+'_'+key,type='numeric',format=percent)
-                      for side in ('yes','no') for label,key in [('market implied','implied'),
-                          ('calculated probability','probability'),('edge','edge')]]
+    percent=Format(precision=2,scheme=Scheme.percentage)
+    columns[4:4]=[dict(name=heading+' '+label,id=side+'_'+key,type='numeric',format=percent)
+                  for side,heading in zip(('yes','no'),sides) for label,key in [('market implied','implied'),
+                      ('calculated probability','probability'),('edge','edge')]]
     return html.Section([
         dcc.Store(id=f'{prefix}-games'), dcc.Store(id=f'{prefix}-context'), dcc.Store(id=f'{prefix}-quotes'),
         dcc.Store(id=f'{prefix}-rules-signature'),
         *([dcc.Store(id='kalshi-models'),dcc.Store(id='kalshi-applied-criteria'),
            dcc.Store(id='kalshi-filter-quotes'), dcc.Store(id='kalshi-quick-request'),dcc.Store(id='kalshi-quick-scan'),
            dcc.Store(id='kalshi-quick-state')] if not polymarket else []),
-        *([dcc.Store(id='polymarket-distribution-state'),
+        *([dcc.Store(id='polymarket-distribution-state'),dcc.Store(id='polymarket-models'),
+           dcc.Store(id='polymarket-quick-request'),dcc.Store(id='polymarket-quick-completed'),
            dcc.Interval(id='polymarket-model-poll',interval=750,disabled=True)] if polymarket else []),
         dcc.Interval(id=f'{prefix}-list-timer', interval=60000, disabled=True),
         dcc.Interval(id=f'{prefix}-quote-timer', interval=1000*default_frequency, disabled=True),
@@ -173,13 +173,20 @@ def layout(provider='Kalshi'):
                     dict(label='Every 30 seconds', value=30), dict(label='Paused', value=0)],
                     value=default_frequency, clearable=False)),
             ], className='kalshi-detail-controls'),
+            html.Div([
+                field('Game Outcome Forecast Method',dcc.Dropdown(id='polymarket-game-method',value='PPP',clearable=False,
+                    options=quick_methods.game_options())),
+                field('Player Forecast Method',dcc.Dropdown(id='polymarket-player-method',value='WHP',clearable=False,
+                    options=quick_methods.player_options(detailed=True))),
+            ],className='forecast-methods') if polymarket else None,
+            html.Details([html.Summary('Quick Filtering'), quick_controls(prefix,f'{prefix}-quick-results',heading=False)],
+                         className='panel market-criteria') if polymarket else None,
             dcc.Tabs(id=f'{prefix}-category', value='Game Lines', children=[], mobile_breakpoint=0, className='market-category-tabs'),
             filter_panel() if not polymarket else None,
             html.Div([
                 html.Div([
                     html.Div(id=f'{prefix}-quote-status',className='load-status exchange-update-line',role='status'),
-                    html.Div(id='kalshi-model-status',className='forecast-history exchange-update-line',role='status')
-                    if not polymarket else None,
+                    html.Div(id=f'{prefix}-model-status',className='forecast-history exchange-update-line',role='status'),
                 ],className='exchange-update-status'),
                 market_loading('Loading the selected markets…', id=f'{prefix}-sections-transition'),
                 html.Div(id=f'{prefix}-market-sections'),
@@ -368,14 +375,12 @@ def comparison_rows(row,snapshot=None,provider='Kalshi'):
             html.Span(odds_text(market),className='market-price kalshi-price',
                       title='American odds equivalent of this outcome’s quoted buying price / payout, before fees.'),
             html.Span(probability_text(market),className='market-probability'),
-            *([] if polymarket else [
-                html.Span(probability_text(probability),className='market-probability model-probability',title=row.get('model_method','')+': '+row.get('model_detail','Estimate unavailable')),
-                html.Span(odds_text(probability),className='market-probability model-fair-odds'),
-                html.Span(f'{100*edge:+.2f} pp' if edge is not None else '—',className='market-edge',**{'data-sign':signed_state(edge)}),
-            ]),
+            html.Span(probability_text(probability),className='market-probability model-probability',title=row.get('model_method','')+': '+row.get('model_detail','Estimate unavailable')),
+            html.Span(odds_text(probability),className='market-probability model-fair-odds'),
+            html.Span(f'{100*edge:+.2f} pp' if edge is not None else '—',className='market-edge',**{'data-sign':signed_state(edge)}),
         ],**({'id':dict(type='kalshi-comparison-row',sport=snapshot['sport'],game=snapshot['game_id'],ticker=row['ticker'],side=side)}
              if not polymarket and snapshot else {}),
-            className='market-outcome market-line-comparison'+(' polymarket-line-comparison' if polymarket else '')+
+            className='market-outcome market-line-comparison'+
             (' market-criteria-match' if row.get(side+'_match') else ''),
             key=row['ticker']+'-'+side,**action))
     return result
@@ -421,9 +426,8 @@ def market_sections(snapshot, provider='Kalshi', *,lazy=True,view_id=None):
                          **prop_probability.block_action(chart_key,provider.lower(),**prop_chart_context(snapshot))),
             html.Div([
                 html.Div([html.Span(label) for label in
-                    (['Selection','Market odds','Market implied probability','Calculated probability','Model fair odds','Edge'] if not polymarket else
-                     ['Selection','Market odds','Market implied probability'])],
-                    className='market-comparison-heading market-line-comparison'+(' polymarket-line-comparison' if polymarket else '')),
+                    ['Selection','Market odds','Market implied probability','Calculated probability','Model fair odds','Edge']],
+                    className='market-comparison-heading market-line-comparison'),
                 lazy_markets.panel(view,index,lambda count,rows=rows:market_body(rows,snapshot,provider,count),
                     len(rows),initial=index<2,text_more=not polymarket) if lazy and (len(rows)>6 or index>=2) else html.Div([outcome(row) for row in rows[:6]],className='market-outcomes'),
                 html.Details([html.Summary('Show more'),html.Div([outcome(row) for row in rows[6:]])],

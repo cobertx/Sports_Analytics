@@ -10,7 +10,7 @@ from dash import Input, Output, State, ctx, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 from flask import has_request_context
 from sports_analytics.data import DataSourceError
-from sports_analytics.history_freshness import current_analysis_snapshot, using_saved_nba_history
+from sports_analytics.history_freshness import current_analysis_snapshot, saved_nba_history
 from sports_analytics.page_cache import forecast_revision
 from sports_analytics.player_history_refresh import refresh_live_history
 from sports_analytics.filter_jobs import request_key
@@ -328,18 +328,24 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
                               NBAPPPMarketService,NBAEPAMarketService,NBAELOMarketService,NBAPaceMarketService,
                               NBAAdjustedEfficiencyMarketService,NBAFourFactorsMarketService,NCAAFMarketForecastService)
         scope=forecast_snapshot_key(snapshot,game) if snapshot_keys is None else snapshot_keys[game]
-        return request_key([forecast_method_revision(sport,method,environment),category,scope,
-                            using_saved_nba_history()])
+        return request_key([forecast_method_revision(sport,method,environment),category,scope])
+
+    def market_forecast(snapshot,method,category,calculate):
+        key=forecast_identity(snapshot,method,category)
+        if snapshot['sport']=='NBA':
+            with saved_nba_history():
+                return filter_jobs.forecast(key,calculate)
+        return filter_jobs.forecast(key,calculate)
 
     def forecast_player_markets(snapshot,player_method,category=None):
         if player_method not in quick_methods.player_methods(snapshot['sport']):
             return None,'Choose a player forecast method available for this sport.',{}
         scope=category if player_method=='WHP' else None
-        return filter_jobs.forecast(forecast_identity(snapshot,player_method,scope),
-                                    lambda:calculate_player_markets(snapshot,player_method,scope))
+        return market_forecast(snapshot,player_method,scope,lambda:calculate_player_markets(snapshot,player_method,scope))
 
     def calculate_player_markets(snapshot,player_method,category=None):
         forecast,error=None,None
+        notices=[]
         rows=[row for row in snapshot['rows'] if row['market_key'].startswith('player_') and
               (category is None or row['group']==category)]
         if not rows:return None,None,{'latest_date':None,'category':'All player props' if category is None else category}
@@ -347,15 +353,12 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
             player_source=player_services[player_method]
             refresh_live_history(snapshot,player_source)
             if snapshot['sport']=='NCAAF':
-                names=[snapshot['home_team'],snapshot['away_team']]
-                ncaaf_model_data.prepare(names,snapshot['commence_time'])
-                if player_method!='WHP':ncaaf_model_data.prepare_player_inputs(names,snapshot['commence_time'])
+                notices=ncaaf_model_data.forecast_players(snapshot,rows,team_totals=player_method!='WHP')
             if player_method!='WHP':
                 # One joint game forecast preserves the same simulated volumes
                 # and player correlations across tabs and the cross-market filter.
                 forecast=player_source.forecast(snapshot)
             else:
-                if snapshot['sport']=='NCAAF':ncaaf_model_data.prepare_players(snapshot,rows)
                 forecast=player_source.forecast({**snapshot,'rows':rows})
             if player_method not in {'PTR','ILA'}:
                 forecast=availability_service.apply(snapshot,forecast,player_method)
@@ -363,12 +366,16 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
             error=str(exc)
             if 'No saved player history.' in error:
                 error='Player estimates are unavailable because no saved historical player data is available.'
+        if notices and (error or not forecast or not forecast.forecasts):
+            error=' '.join([error or 'No eligible player estimates from saved history.',*notices])
         dates=[item.diagnostics.get('last_game_date') for item in forecast.forecasts.values()] if forecast else []
         dates=[value for value in dates if value]
-        return forecast,error,dict(latest_date=max(dates) if dates else None,category='All player props' if category is None else category)
+        metadata=dict(latest_date=max(dates) if dates else None,category='All player props' if category is None else category)
+        if notices:metadata['source_notices']=notices
+        return forecast,error,metadata
 
     def forecast_game_markets(snapshot,method):
-        return filter_jobs.forecast(forecast_identity(snapshot,method),lambda:calculate_game_markets(snapshot,method))
+        return market_forecast(snapshot,method,None,lambda:calculate_game_markets(snapshot,method))
 
     def calculate_game_markets(snapshot,method):
         if not has_game_lines(snapshot):return None,None
@@ -397,8 +404,8 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
         quote_key=forecast_snapshot_key(snapshot)
         source=current_analysis_snapshot(snapshot)
         live_cutoff=source is not snapshot
-        # Archived quotes have a fixed cutoff, so successful forecasts only expire when inputs change.
-        method_environment=(revisions,epoch if live_cutoff else None)
+        # Archived college scans may gain missing inputs after the source cooldown.
+        method_environment=(revisions,epoch if live_cutoff or sport=='NCAAF' else None)
         if not previous_scan or previous_scan['quote_key'] != quote_key or previous_scan['epoch'] != epoch:
             previous_scan = {}
 
@@ -438,13 +445,22 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
             history['game'][method]={'latest_date':forecast.diagnostics.get('last_game_date') if forecast else None}
         for method in chosen_players:history['player'][method]=forecasts[method][2]
         errors=[f'{method} forecast: {record[1]}' for method,record in forecasts.items() if record[1]]
+        if sport=='NCAAF' and ranked['evaluated'] and not any('HTTP 429' in error for error in errors):
+            notices=[notice for method in chosen_players for notice in forecasts[method][2].get('source_notices',[])]
+            notices.extend(notice for method in game_methods if forecasts[method][0]
+                           for notice in forecasts[method][0].diagnostics.get('source_notices',[]))
+            if any('HTTP 429' in notice for notice in notices):
+                errors.append('CollegeFootballData returned HTTP 429. This scan used the saved history that was available.')
         injuries=availability_note(*(record[0] for record in forecasts.values()))
         if injuries:errors.append(injuries)
-        if report:report(95,'Saving filtered selections')
-        try:
-            filtered_results_service.save(snapshot,ranked,criteria,request=request)
-        except (DataSourceError,OSError,ValueError) as exc:
-            errors.append('Quick Filtering completed, but its report was not saved: '+str(exc))
+        if ranked['evaluated'] or not ranked['unavailable']:
+            if report:report(95,'Saving filtered selections')
+            try:
+                filtered_results_service.save(snapshot,ranked,criteria,request=request)
+            except (DataSourceError,OSError,ValueError) as exc:
+                errors.append('Quick Filtering completed, but its report was not saved: '+str(exc))
+        elif report:
+            report(100,'No quotes could be evaluated.')
         result=mispricing_results(snapshot,ranked,criteria,errors,
             player_forecasts={method:forecasts[method][0] for method in chosen_players})
         evaluation = dict(

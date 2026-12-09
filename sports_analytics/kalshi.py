@@ -83,8 +83,14 @@ def contract(row, event, sport):
         result[key] = row.get(key)
     for key in ['yes_bid', 'yes_ask', 'no_bid', 'no_ask', 'last_price']:
         result[key] = price(row, key)
-    for key in ['volume', 'volume_24h', 'open_interest', 'yes_bid_size', 'yes_ask_size']:
+    for key in ['volume', 'volume_24h', 'open_interest', 'yes_bid_size', 'yes_ask_size', 'no_bid_size', 'no_ask_size']:
         result[key] = numeric(row.get(key + '_fp', row.get(key)))
+    fee_multiplier = numeric(row.get('fee_multiplier_override', event.get('fee_multiplier_override')))
+    fee_type = row.get('fee_type_override') or event.get('fee_type_override')
+    if fee_type and fee_type not in {'quadratic', 'quadratic_with_maker_fees'}:
+        result['fee_exponent'] = 'unsupported'
+    elif fee_multiplier is not None and fee_multiplier >= 0:
+        result['fee_rate'] = str(Decimal(str(fee_multiplier)) * Decimal('.07'))
     return result
 
 

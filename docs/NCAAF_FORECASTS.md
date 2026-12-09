@@ -8,9 +8,9 @@ its player boxes for market forecasts.
 
 ## Scope and saved files
 
-Selecting a school prepares the selected season and two prior seasons. Markets
-reuse those CSVs and prepare only missing matchup schools. The app does not
-request all past FBS seasons. One school's advanced defense supplies its
+Selecting a school prepares the selected season and two prior seasons. Market
+forecasts reuse saved CSVs even when their next refresh is due. Game models
+prepare missing team inputs independently from player boxes. One school's advanced defense supplies its
 opponent's actual team side; no opponent-season request is needed for that pair.
 Previously selected schools accumulate a reusable, deduplicated local cohort.
 
@@ -25,10 +25,13 @@ Previously selected schools accumulate a reusable, deduplicated local cohort.
 - `schools.json`: official school/mascot/abbreviation aliases; ambiguous matches fail.
 
 CFBD requests use the server's `CFBD_API_KEY`, never expose it to the browser,
-and consume CFBD quota rather than Odds API credits. Existing source files are
-reused until **Refresh from source** for the selected school or CLI `--refresh`.
-Source status and forecast-preparation status are separate so a modeling-source
-failure cannot hide the already loaded Historical Data.
+and consume CFBD quota. The history updater refreshes prepared schools, and
+**Refresh from source** or CLI `--refresh` requests an explicit update. After
+HTTP 429, the forecast worker pauses new requests for at least one refresh
+interval and honors a longer provider `Retry-After`. Prepared paired observations
+remain eligible at the forecast cutoff. When their coverage falls below a
+method's requirements, Quick Filtering reports the unavailable quotes and the
+source problem. A scan with zero evaluated quotes leaves the last saved result available.
 
 ```powershell
 python -m sports_analytics.ncaaf_model_data --teams LSU Auburn --start 2026-10-24T23:00:00Z
@@ -40,6 +43,21 @@ When advanced data is denied, `/games/teams` can supply play volume as passing
 attempts plus rushing attempts; NCAA rushing already includes sacks. Missing
 PPA blocks EPA for that game, while valid volume can support PPP/ELO. Missing
 production and PPA are not replaced by fabricated zeros.
+
+For schools whose CFBD downloads are paused, a scoped backfill can prepare
+missing history from completed ESPN team and player boxes. It saves the same
+paired game IDs, observed passing and rushing attempts, and availability fields.
+The existing CFBD pair takes precedence when both sources cover a game.
+ESPN boxes supply volume for PPP and Elo. EPA requires observed CFBD PPA.
+The backfill can attach a public [CFBD play archive](https://github.com/sportsdataverse/sportsdataverse-data/releases/tag/cfbfastR_cfb_pbp)
+aggregate after its play counts, average PPA and total PPA match the saved
+official CFBD games. The aggregate uses one row per game and possession team
+with `game_id`, `pos_team`, `size`, `mean` and `sum` from observed `ppa` values.
+EPA uses the verified CFBD play counts for those games.
+
+```powershell
+python -m sports_analytics.ncaaf_espn_history --teams UTSA "North Texas" --start 2026-12-06T01:00:00Z
+```
 
 ## Separate college methods
 
@@ -85,6 +103,12 @@ WHP prefers college CSVs to legacy JSON histories. Its college configuration
 uses up to 12 recent appearances, at least four target observations and four
 walk-forward errors. Three lookup years provide prior-season history early in
 a season, without lowering uncertainty-calibration requirements.
+
+When a school-season player file is missing, market forecasts can recover actual
+player rows from saved CFBD opponent boxes joined to completed games. The normal
+player ID, date, availability and calibration filters apply to these observations.
+The scoped ESPN backfill can also supply missing player box scores using the
+observed ESPN athlete IDs and recorded player statistics.
 
 For a quoted player in the active tab, exact saved player ID is checked against
 CFBD's official team stints. Only applicable prior-school seasons are requested.

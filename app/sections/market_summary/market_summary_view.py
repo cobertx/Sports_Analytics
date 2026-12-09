@@ -18,6 +18,7 @@ from sports_analytics.nba_markets import NBA_MARKETS
 from sports_analytics.nfl_markets import DEDICATED_SPORTSBOOKS, NFL_MARKETS, SPORTSBOOKS, sportsbook_markets
 from sports_analytics.ncaaf_markets import NCAAF_MARKETS
 from app.components.static_markup import markup
+from app.sections.market_summary.arbitrage_view import layout as arbitrage_layout
 
 SUMMARY_BATCH = 6
 SUMMARY_STEP = 25
@@ -96,6 +97,9 @@ def layout():
                       html.H2('Market Summary'),
                       html.P('Compare FanDuel, DraftKings, BetMGM, Kalshi and Polymarket quotes for one upcoming game.')],
                      className='market-heading summary-multi-source'),
+            html.Div([html.H2('Arbitrage Opportunities'),
+                      html.P('Select an upcoming game to compare opposing prices and size both bets.')],
+                     className='market-heading arbitrage-only'),
             html.Div([
                 field('Game window',dcc.Dropdown(id='summary-days',options=[dict(label='Next 7 days',value=7),dict(label='Next 14 days',value=14)],value=7,clearable=False)),
                 html.Button('Refresh upcoming games',id='summary-refresh',n_clicks=0,className='export-button'),
@@ -128,6 +132,7 @@ def layout():
                    className='summary-comparison-note summary-multi-source'),
             dcc.Loading(html.Div(id='summary-quote-status',className='load-status',role='status'),delay_show=500,color='#57dbc4',overlay_style={'visibility':'visible'}),
             source_pulls(),
+            arbitrage_layout(),
             html.Div(field('Saved snapshot',dcc.Dropdown(id='summary-sportsbook-view',
                 options=[dict(label='Latest saved snapshot',value='latest')],value='latest',clearable=False)),
                 className='summary-sportsbook-only'),
@@ -390,14 +395,15 @@ def sections(bundle,rows,category):
                 'No quoted selections are available in this category.',className='saved-market-empty')
 
 
-def quick_results(bundle,ranked,criteria,job=None):
+def quick_results(bundle,ranked,criteria,job=None,*,charts=True):
     snapshots={p:{**r['snapshot'],'game':r.get('game')} for p,r in bundle['providers'].items() if r.get('snapshot')}
     def table(items,start):
         content=[]
         for rank,row in enumerate(items,start):
             snapshot=snapshots[row['provider']];original=snapshot['rows'][row['index']]
             details='; '.join(f"{v['method']}: {probability_text(v['probability'])}, {v['edge']*100:+.2f} pp" for v in row['estimates'])
-            label,action=row_action(row['selection'],player_line(row.get('comparison')),'summary',bundle=bundle['id'],job=job)
+            label,action=(row_action(row['selection'],player_line(row.get('comparison')),'summary',bundle=bundle['id'],job=job)
+                          if charts else (row['selection'],{}))
             controls=line_actions(snapshot,original,row['provider'],row['side'] or 'yes',surface='summary',grouped=True)
             content.append(html.Tr([html.Td(rank),html.Th([label,*controls],scope='row'),
                 html.Td(provider_logo(row['provider'])),html.Td(row['method'],title=details),

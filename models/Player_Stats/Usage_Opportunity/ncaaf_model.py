@@ -18,7 +18,7 @@ from .config import UsageOpportunityConfig
 from .distributions import UsageOpportunityForecast
 from .efficiency_model import conversion,yards_per_event
 from .errors import UsageOpportunityError
-from .historical_data import eligible,match_player,PlayerHistoryIndex
+from .historical_data import UsageHistoryRepository,eligible,match_player,PlayerHistoryIndex
 from models.replay import replay_instance,input_digest
 from .markets import market_spec,prop_key
 from .nfl_model import split_completions
@@ -207,7 +207,10 @@ class CollegePlayerMarketService:
         if not (data.directory/'schools.json').exists():
             raise DataSourceError('Prepare the college school directory and history before forecasting.')
         clubs=[data.resolve_school(name) for name in names]
-        players,teams=self.repository.load('NCAAF',snapshot['commence_time'],names)
+        if self.persist and isinstance(self.repository,UsageHistoryRepository):
+            players,teams=self.repository.load_college(snapshot['commence_time'],names,include_opponent_cache=True)
+        else:
+            players,teams=self.repository.load('NCAAF',snapshot['commence_time'],names)
         players,teams=eligible(players,cutoff,'NCAAF'),eligible(teams,cutoff,'NCAAF')
         if players.empty or teams.empty:raise DataSourceError('No saved college history before the snapshot cutoff.')
         opponents=dict(zip(clubs,clubs[::-1]))

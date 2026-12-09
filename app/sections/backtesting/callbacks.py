@@ -5,8 +5,8 @@ from dash.exceptions import PreventUpdate
 from flask import abort, send_from_directory
 import pandas as pd
 from sports_analytics.data import DataSourceError, SOURCES
-from app.sections.backtesting.backtesting_view import backtesting_route, find_model, page as backtesting_page
-from sports_analytics.backtesting_service import default_lookback, evaluation_sample, export_filename, parse_evaluation_limit, player_backtest_criteria
+from app.sections.backtesting.backtesting_view import NBA_EVALUATION_GAMES, backtesting_route, find_model, format_backtest_time, page as backtesting_page
+from sports_analytics.backtesting_service import completed_timestamp, default_lookback, evaluation_sample, export_filename, parse_evaluation_limit, player_backtest_criteria
 from app.sections.backtesting.backtesting_results import render as render_backtesting_results, empty as empty_backtesting_results
 from app.sections.backtesting.backtesting_results import evaluated_records
 from app.sections.backtesting.backtesting_monitor import contents as backtesting_monitor_contents
@@ -14,7 +14,6 @@ from app.sections.research import research_view
 from app.sections.research.callbacks import register as register_research
 from sports_analytics.research_config import form_parameters
 from app.shell.navigation import scoped_callback
-from sports_analytics.display_time import format_eastern
 
 
 def register(app, backtesting_service):
@@ -78,7 +77,7 @@ def register(app, backtesting_service):
     @app.callback(Output('backtest-limit','value'),Input('backtest-context','data'),Input('backtest-entity','value'), prevent_initial_call=True)
     def backtest_sample_default(context,entity):
         if not context or context['sport'] not in {'NBA','NFL','NCAAF'}:return no_update
-        return 'All'
+        return NBA_EVALUATION_GAMES if context['sport']=='NBA' else 'All'
 
     @app.callback(Output('backtest-lookback','value'),Output('backtest-lookback-note','children'),
                   Input('backtest-context','data'), prevent_initial_call=True)
@@ -141,7 +140,7 @@ def register(app, backtesting_service):
         options=[]
         for report in reports:
             market=(report.get('market') or '').removeprefix('player_').replace('_',' ').title()
-            label=(f'{format_eastern(report["created_at"])} · {report["entity_label"]}'
+            label=(f'{format_backtest_time(report["created_at"])} · {report["entity_label"]}'
                    +(' · '+market if market else '')
                    +(' · Research' if report.get('workspace')=='research' else '')
                    +f' · {report["evaluated"]:,} evaluated · {evaluation_sample(report["limit"])}'
@@ -193,7 +192,7 @@ def register(app, backtesting_service):
             entry.pop('job_id',None)
             try:
                 directory=backtesting_service.ensure_exports(result)
-                message=f'Opened saved simulation from {format_eastern(result["created_at"])}. CSV and JSON files: {directory}'
+                message=f'Opened saved simulation from {format_backtest_time(completed_timestamp(result))}. CSV and JSON files: {directory}'
             except OSError as exc:
                 message=f'Opened saved simulation. CSV exports could not be saved: {exc}'
             return remember(result,message,None,True,100,'Saved simulation',False,'Run backtest')

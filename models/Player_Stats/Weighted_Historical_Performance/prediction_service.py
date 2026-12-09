@@ -132,7 +132,8 @@ class WHPMarketService:
         cutoff = min(pd.Timestamp(snapshot["pulled_at"]), pd.Timestamp(snapshot["commence_time"]))
         if cutoff.tzinfo is None:
             raise DataSourceError("Snapshot and game timestamps must include a timezone.")
-        data = self.repository.load(sport, snapshot["commence_time"], [snapshot["home_team"], snapshot["away_team"]])
+        options={'include_opponent_cache':True} if sport=='NCAAF' and isinstance(self.repository,PlayerHistoryRepository) else {}
+        data = self.repository.load(sport, snapshot["commence_time"], [snapshot["home_team"], snapshot["away_team"]], **options)
         data = data[data["event_date"].lt(cutoff) & data["available_at"].lt(cutoff)].copy()
         data["_whp_name"] = data["entity_name"].map(identity_name)
         result = PlayerMarketForecast()

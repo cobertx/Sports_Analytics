@@ -21,7 +21,7 @@ from app.sections.exchanges.kalshi_view import layout as kalshi_layout
 from app.sections.exchanges.kalshi_callbacks import register as register_kalshi_callbacks
 from app.sections.exchanges.kalshi_analysis_callbacks import register as register_kalshi_analysis
 from sports_analytics.polymarket import PolymarketService
-from app.sections.exchanges import polymarket_view
+from app.sections.exchanges import polymarket_analysis, polymarket_view
 from app.sections.market_summary.market_summary_view import layout as market_summary_layout
 from app.sections.market_summary.market_summary_callbacks import register as register_market_summary
 from sports_analytics.market_structure import MarketStructure
@@ -239,6 +239,7 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
                                 html.A('Kalshi',id='kalshi-page-link',href='#nba-kalshi-market',className='sport-page-link'),
                                 html.A('Polymarket',id='polymarket-page-link',href='#nba-polymarket-market',className='sport-page-link'),
                                 html.A('Market Summary',id='market-summary-page-link',href='#nba-market-summary',className='sport-page-link'),
+                                html.A('Arbitrage Opportunities',id='arbitrage-page-link',href='#nba-arbitrage-opportunities',className='sport-page-link'),
                                 html.A('Filtered Results',id='filtered-results-page-link',href='#nba-filtered-results',className='sport-page-link'),
                             ],className='sidebar-subpages'),
                         ],id='market-data-navigation',open=False,className='sidebar-group'),
@@ -338,6 +339,8 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
                             method_revision=method_revision)
     register_kalshi_callbacks(app,polymarket_service,view=polymarket_view,provider='Polymarket',pages=exchange_pages.get('Polymarket'))
     polymarket_view.register_distributions(app,forecast_game_markets,forecast_player_markets,market_page_tasks)
+    polymarket_analysis.register(app,polymarket_service,forecast_game_markets,forecast_player_markets,market_page_tasks,
+                                 filter_jobs.tasks,filtered_results_service,exchange_source_revision,method_revision)
     register_market_summary(app,schedule_service,market_services,kalshi_service,polymarket_service,forecast_game_markets,forecast_player_markets,
                             pages=exchange_pages,tasks=market_page_tasks,source_revision=exchange_source_revision,
                             draftkings=draftkings_services,betmgm=betmgm_services,

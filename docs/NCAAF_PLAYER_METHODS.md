@@ -16,9 +16,16 @@ attempts, completions, net passing yards, rushing attempts/yards, interceptions,
 scores, opponent IDs and timestamps. It does not reconstruct a team total by
 summing players quoted by the sportsbook. Missing source fields remain missing.
 
-Player inputs come from the existing observed `/games/players` CSVs. The
-market page prepares missing school/player CSVs and denominators on first use;
-subsequent views read the saved inputs. No Odds API call is made by forecasting.
+Player inputs come from the existing observed `/games/players` CSVs. Market
+forecasts reuse saved inputs while the history updater handles scheduled refreshes.
+Missing player inputs and team denominators are prepared independently of game
+PPA. If CFBD returns HTTP 429, existing player and team inputs remain eligible.
+The market path can recover actual player observations from the other side of a
+saved opponent box when a school-season player file is missing. Standard team,
+role, sample size and point-in-time eligibility checks still apply.
+The scoped ESPN backfill can populate missing CSVs with completed-game player
+boxes and official passing and rushing denominators. It carries over observed
+athlete IDs and recorded stats. Missing fields remain unavailable.
 **Refresh from source** on a previously prepared school refreshes its player-team
 totals too. The three method CLIs also support explicit preparation/refresh:
 

@@ -30,6 +30,7 @@ from app.dashboard import create_app
 PRIMARY='primary-test-secret'; BACKUP='backup-test-secret'
 P=sha256(PRIMARY.encode()).hexdigest(); B=sha256(BACKUP.encode()).hexdigest()
 SECOND_BACKUP = 'second-backup-test-secret'
+THIRD_BACKUP = 'third-backup-test-secret'
 
 
 def response(body=None, *, used=10, remaining=490, last=0, status=200, code=None, headers=True):
@@ -55,7 +56,7 @@ def fixture(service_class=NflMarketService):
 class OddsAccountsChecks(TestCase):
     def setUp(self):
         temporary=TemporaryDirectory();self.addCleanup(temporary.cleanup);self.root=Path(temporary.name)
-        env=patch.dict(os.environ,{'ODDS_API_KEY':PRIMARY,'ODDS_API_KEY_2':BACKUP,'ODDS_API_KEY_3':''})
+        env=patch.dict(os.environ,{'ODDS_API_KEY':PRIMARY,'ODDS_API_KEY_2':BACKUP,'ODDS_API_KEY_3':'','ODDS_API_KEY_4':''})
         env.start();self.addCleanup(env.stop)
         network=patch('requests.sessions.Session.request',side_effect=AssertionError('No external requests in tests'))
         network.start();self.addCleanup(network.stop)
@@ -292,15 +293,15 @@ class OddsAccountsChecks(TestCase):
         self.assertEqual(markets.saved_snapshot('123', database['csv_file'])['rows'], database['rows'])
         self.assertEqual(self.session.get.call_count, 2)
 
-    @patch.dict(os.environ, {'ODDS_API_KEY_3': SECOND_BACKUP})
-    def test_dashboard_combines_quota_and_history_for_three_keys_without_exposing_keys(self):
+    @patch.dict(os.environ, {'ODDS_API_KEY_3': SECOND_BACKUP, 'ODDS_API_KEY_4': THIRD_BACKUP})
+    def test_dashboard_combines_quota_and_history_for_four_keys_without_exposing_keys(self):
         game,event,body=fixture();markets=self.market()
-        self.session.get.side_effect = [response([event]), exhausted(), exhausted(), response(body, last=17)]
+        self.session.get.side_effect = [response([event]), exhausted(), exhausted(), exhausted(), response(body, last=17)]
         saved = markets.pull(game, 'page')
-        self.assertEqual(saved['api_account_id'], sha256(SECOND_BACKUP.encode()).hexdigest())
-        self.assertEqual(self.keys_sent(), [PRIMARY, PRIMARY, BACKUP, SECOND_BACKUP])
+        self.assertEqual(saved['api_account_id'], sha256(THIRD_BACKUP.encode()).hexdigest())
+        self.assertEqual(self.keys_sent(), [PRIMARY, PRIMARY, BACKUP, SECOND_BACKUP, THIRD_BACKUP])
         entered, release = Event(), Event()
-        replies = iter([response(used=500, remaining=0), response(used=500, remaining=0),
+        replies = iter([response(used=500, remaining=0), response(used=500, remaining=0), response(used=500, remaining=0),
                         response(used=17, remaining=483)])
         def check_quota(*args, **kwargs):
             entered.set()
@@ -340,21 +341,22 @@ class OddsAccountsChecks(TestCase):
         self.assertFalse(pending)
         if log_pending:
             _, _, _, history, _, _ = poll('logged_usage', True, 'ODDS_API', 0, 0, None)
-        self.assertEqual(list(graph.data[0].values),[1017,483])
+        self.assertEqual(list(graph.data[0].values),[1517,483])
         from dash._utils import to_json as dash_json
         rendered=dash_json(metrics)
-        for label in ('Primary (ODDS_API_KEY)', 'Backup (ODDS_API_KEY_2)', 'Second backup (ODDS_API_KEY_3)'):
+        for label in ('Primary (ODDS_API_KEY)', 'Backup (ODDS_API_KEY_2)', 'Second backup (ODDS_API_KEY_3)',
+                      'Third backup (ODDS_API_KEY_4)'):
             self.assertIn(label, rendered)
         self.assertEqual(sum(r['credits'] for r in history),17)
-        self.assertEqual([row['account'] for row in history if row['credits']], ['Second backup (ODDS_API_KEY_3)'])
+        self.assertEqual([row['account'] for row in history if row['credits']], ['Third backup (ODDS_API_KEY_4)'])
         with app.server.test_client() as client:
             layout_response = client.get('/_dash-layout')
             self.assertEqual(layout_response.status_code, 200)
             layout = json.dumps(layout_response.get_json())
-        for key in (PRIMARY, BACKUP, SECOND_BACKUP):
+        for key in (PRIMARY, BACKUP, SECOND_BACKUP, THIRD_BACKUP):
             self.assertNotIn(key, rendered)
             self.assertNotIn(key, layout)
-        self.assertEqual(self.keys_sent()[4:], [PRIMARY, BACKUP, SECOND_BACKUP])
+        self.assertEqual(self.keys_sent()[5:], [PRIMARY, BACKUP, SECOND_BACKUP, THIRD_BACKUP])
 
 
 if __name__=='__main__':main()

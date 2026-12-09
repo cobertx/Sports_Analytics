@@ -7,8 +7,9 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from app.components.presentation import chart_style, table_cell, table_header
+from app.sections.backtesting.backtesting_view import format_backtest_time
 from sports_analytics.backtesting_service import (
-    calibration_bins,diagnostics,PREDICTIVE_INTERVAL,evaluated_records,evaluation_sample,current_player_cohort,player_backtest_criteria,
+    calibration_bins,completed_timestamp,diagnostics,PREDICTIVE_INTERVAL,evaluated_records,evaluation_sample,current_player_cohort,player_backtest_criteria,
 )
 from sports_analytics.data import DataSourceError
 from sports_analytics.display_time import format_eastern,EASTERN
@@ -446,7 +447,7 @@ def render(result,target='margin',*,player_metadata=None):
     return html.Div([
         html.Details([html.Summary('Parameters used for this simulation'),
             html.Pre(json.dumps(result.get('config',{}),indent=2),className='research-used-parameters')],className='panel research-applied-parameters'),
-        html.P(('Research experiment: ' if context.get('workspace')=='research' else 'Saved run: ')+f'{format_eastern(result["created_at"])} · {context["sport"]} · '
+        html.P(('Research experiment: ' if context.get('workspace')=='research' else 'Saved run: ')+f'{format_backtest_time(completed_timestamp(result))} · {context["sport"]} · '
             f'{context.get("entity_label",context["entity"])} · {records[0]["date"][:10]} to {records[-1]["date"][:10]} · '
             f'{evaluation_sample(context["limit"])} · '
             + ('Playoff setting: not recorded (older run)' if 'include_playoffs' not in context else

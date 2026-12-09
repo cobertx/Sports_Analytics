@@ -561,6 +561,19 @@ class ReplayChecks(TestCase):
                     for field in ['records', 'skipped', 'metrics', 'config']:
                         self.assertEqual(result[field], sequential[field])
                 self.assertNotEqual(results[0]['run_id'], results[1]['run_id'])
+                before=results[0]
+                with patch.object(service,'_games',wraps=original) as evaluate:
+                    rerun=service.start(**params,limit=2,force=True)
+                    deadline=time.monotonic()+10
+                    while service.active_jobs() and time.monotonic()<deadline:time.sleep(.01)
+                    evaluate.assert_called_once()
+                job=service.progress(rerun)
+                self.assertEqual(job['state'],'completed',job['message'])
+                after=job['result']
+                self.assertNotEqual(after['run_id'],before['run_id'])
+                self.assertEqual(after['records'],before['records'])
+                self.assertGreater(pd.Timestamp(after['completed_at']),pd.Timestamp(before['completed_at']))
+                self.assertEqual(service.saved('NFL','game-outcome','ppp',before['run_id']),before)
 
     def test_run_button_allows_another_job_while_polling_the_current_job(self):
         from app.dashboard import create_app

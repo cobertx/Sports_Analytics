@@ -24,7 +24,7 @@ Use Weighted Historical Performance to benchmark player props for the selected c
 
 ### Implementation
 
-Prepare the selected schools' saved CFBD boxes and relevant transfer data. The college adapter supplies scoped player history to WHP and uses point-in-time eligibility. The saved-game prediction service prices supported props using the same WHP probability calculation as other sports while retaining college inputs and coverage checks.
+Prepare saved college boxes and relevant transfer data. The college adapter supplies scoped player history to WHP and uses point-in-time eligibility. Missing school-season files can be backfilled with completed ESPN player boxes and observed athlete IDs. The saved-game prediction service prices supported props after the same college coverage checks.
 
 ## UO NBA
 
@@ -48,7 +48,7 @@ Use college Usage & Opportunity to separate team workload, a player's opportunit
 
 ### Implementation
 
-The college adapter bootstraps saved team workloads and player role shares with recency weights, then simulates conversion and yardage. Shared bootstrap quantiles couple the two teams' volume scenarios. Use the NCAAF saved-game preparation and forecast workflow for scoped CFBD player inputs.
+The college adapter bootstraps saved team workloads and player role shares with recency weights, then simulates conversion and yardage. Shared bootstrap quantiles couple the two teams' volume scenarios. Completed ESPN boxes can backfill missing player rows and observed team workloads. The method still requires sufficient workload and role history.
 
 ## OAM NBA
 
@@ -72,7 +72,7 @@ Use college Opponent-Adjusted Matchup to evaluate how the next defense changes a
 
 ### Implementation
 
-The college path fits lagged actual-versus-expected defense components for pass share, completion, receiving and rushing efficiency, and interceptions. It neutralizes historical rates, then applies uncertain shrunk opponent effects using eligible defense games. Both upcoming defenses need usable profiles.
+The college path fits lagged actual-versus-expected defense components for pass share, completion, receiving and rushing efficiency, and interceptions. It neutralizes historical rates, then applies uncertain shrunk opponent effects using eligible defense games. Completed ESPN boxes can backfill missing history. Both upcoming defenses need usable profiles.
 
 ## PGE NBA
 
@@ -96,7 +96,7 @@ Use college Pace & Game Environment to test how paired play volume and score scr
 
 ### Implementation
 
-Fit the lagged and partially pooled college pace model on paired full-game NCAA plays and score margins. Reuse held-forward paired residuals to simulate volume and game script before sampling player roles. The full-game source includes college overtime within the recorded volume.
+Fit the lagged and partially pooled college pace model on paired full-game NCAA plays and score margins. Reuse held-forward paired residuals to simulate volume and game script before sampling player roles. Completed ESPN boxes can backfill missing player and team observations. The full-game source includes college overtime within the recorded volume.
 
 ## PTR NBA
 
@@ -136,7 +136,7 @@ Use college PPP to compare opponent-adjusted scoreboard scoring per play and pro
 
 ### Implementation
 
-The college PPP module fits regularized log-link scoring per play from saved CFBD team rows. Its play forecast averages own offensive plays and opposing defensive plays. The college calibration path fits score errors chronologically and prices football margins and totals with integer pushes.
+The college PPP module fits regularized log-link scoring per play from saved team rows. Its play forecast averages own offensive plays and opposing defensive plays. Completed ESPN boxes can backfill eligible game pairs using observed passing and rushing attempts. The college calibration path fits score errors chronologically and prices football margins and totals with integer pushes.
 
 ## EPA NBA
 
@@ -160,7 +160,7 @@ Use college PPA to translate signed provider play efficiency into pregame scorin
 
 ### Implementation
 
-The NCAAF EPA module uses saved CFBD game PPA and provider-defined qualifying plays. It retains negative observations, estimates offense and opposing defense effects, and fits a nonnegative scoring-per-play bridge. Chronological college calibration produces probability estimates from the saved quotes.
+The NCAAF EPA module uses saved CFBD game PPA and provider-defined qualifying plays. It retains negative observations, estimates offense and opposing defense effects, and fits a nonnegative scoring-per-play bridge. A CFBD play archive can provide missing PPA after its counts and aggregates match saved official results. Chronological college calibration produces probability estimates from the saved quotes.
 
 ## ELO NBA
 
@@ -184,7 +184,7 @@ Use college-specific Elo and power margins as a selected-school rating baseline.
 
 ### Implementation
 
-The college Elo configuration applies its own seasonal carry, ridge scoring margins, and reconciliation. Positive scoring rates are measured per play through a shared scoring adapter. College CSV drive fields retain their original definitions and probabilities use the college chronological score errors.
+The college Elo configuration applies its own seasonal carry, ridge scoring margins, and reconciliation. Positive scoring rates are measured per play through a shared scoring adapter. Completed ESPN boxes can backfill paired team games using observed passing and rushing attempts. College CSV drive fields retain their original definitions and probabilities use the college chronological score errors.
 
 ## PACE NBA
 

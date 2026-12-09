@@ -14,11 +14,18 @@ import re
 import pandas as pd
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import InvalidHeader
 from urllib3.util.retry import Retry
 
 
 class DataSourceError(RuntimeError):
     """An actionable, credential-safe error suitable for display in the UI."""
+
+
+class DataSourceRateLimit(DataSourceError):
+    def __init__(self, message, retry_after=None):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 SOURCES = {
@@ -62,12 +69,12 @@ class Query:
 
 
 class HttpClient:
-    def __init__(self):
+    def __init__(self, *, retry_rate_limit=True):
         self.session = requests.Session()
-        retry = Retry(total=2, connect=1, read=0, backoff_factor=0.5,
-                      status_forcelist=[429, 500, 502, 503, 504],
-                      allowed_methods=["GET"], respect_retry_after_header=False, raise_on_status=False)
-        self.session.mount("https://", HTTPAdapter(max_retries=retry))
+        self.retry = Retry(total=2, connect=1, read=0, backoff_factor=0.5,
+                           status_forcelist=[500, 502, 503, 504] + ([429] if retry_rate_limit else []),
+                           allowed_methods=["GET"], respect_retry_after_header=False, raise_on_status=False)
+        self.session.mount("https://", HTTPAdapter(max_retries=self.retry))
         self.session.headers["User-Agent"] = "SportsAnalytics/0.1 (historical research)"
 
     def get(self, url, *, params=None, headers=None):
@@ -81,7 +88,11 @@ class HttpClient:
         if response.status_code == 404:
             raise DataSourceError("No dataset exists for this season or endpoint. Try another historical season.")
         if response.status_code == 429:
-            raise DataSourceError("The source's request quota was reached. Use cached data or retry later.")
+            try:
+                retry_after = self.retry.get_retry_after(response)
+            except InvalidHeader:
+                retry_after = None
+            raise DataSourceRateLimit("The source's request quota was reached. Use cached data or retry later.", retry_after)
         if not response.ok:
             raise DataSourceError(f"The data source returned HTTP {response.status_code}. Retry later.")
         return response

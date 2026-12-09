@@ -17,7 +17,7 @@ def using_saved_nba_history():
 
 @contextmanager
 def saved_nba_history():
-    """Use validated local inputs for a scan while source refresh runs separately."""
+    """Use validated local inputs for NBA market forecasts while source refresh runs separately."""
     token = _saved_nba_history.set(True)
     try:
         yield

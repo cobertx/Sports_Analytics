@@ -73,6 +73,7 @@ class MispricingChecks(TestCase):
         for service in self.game_services.values():service.forecast.return_value=GameForecast()
         for service in self.player_services.values():service.forecast.return_value=PlayerForecast()
         self.college=Mock()
+        self.college.forecast_players.return_value=[]
         self.network=patch('requests.sessions.Session.request',side_effect=AssertionError('No HTTP'))
         self.network.start();self.addCleanup(self.network.stop)
         self.app=create_app(service=self.source,nfl_market_service=self.markets,nba_market_service=self.markets,
@@ -207,6 +208,22 @@ class MispricingChecks(TestCase):
         rendered,history=self.cb['quick_filter_markets'](request,FILTER_CATEGORY,location,selection,['EPA'],['WHP'],75,5,None)
         self.assertIn('2 qualifying selections',str(rendered));self.assertIn('7 unavailable quotes excluded',str(rendered))
         self.assertIn('Player estimates are unavailable',str(rendered))
+
+    def test_zero_evaluated_college_quotes_explain_the_blocker_and_keep_saved_results(self):
+        self.saved['sport']='NCAAF'
+        location='#ncaaf-game-123';selection=self.saved['pulled_at']
+        quota='CollegeFootballData returned HTTP 429.'
+        self.game_services['EPA'].forecast.side_effect=DataSourceError(quota)
+        self.player_services['WHP'].forecast.side_effect=DataSourceError('No saved player history.')
+        self.college.forecast_players.return_value=[quota]
+        request,_=self.cb['request_quick_filter'](1,75,5,['EPA'],['WHP'],location,selection)
+        rendered,_=self.cb['quick_filter_markets'](request,FILTER_CATEGORY,location,selection,['EPA'],['WHP'],75,5,None)
+        text=str(rendered)
+        self.assertIn('No quotes could be evaluated',text)
+        self.assertIn('0 quotes evaluated',text)
+        self.assertIn(quota,text)
+        self.assertNotIn('No qualifying markets',text)
+        self.assertFalse((Path(self.directory.name)/'filtered_results.sqlite3').exists())
 
     def test_real_dash_http_button_applies_and_renders_all_market_results(self):
         values={'market-apply-criteria':0,'market-probability-threshold':75,'market-edge-threshold':5,

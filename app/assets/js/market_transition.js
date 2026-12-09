@@ -142,7 +142,7 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
     destination: function(hash) {
       const market=window.dash_clientside.market_transition.route(hash);
       if(market){
-        const page=market.provider==='summary'||sportsbookModes.includes(market.provider)?'market-summary':
+        const page=['summary','arbitrage'].includes(market.provider)||sportsbookModes.includes(market.provider)?'market-summary':
           market.provider==='filtered'?'filtered-results':market.provider;
         return {sport:market.sport,page};
       }
@@ -164,11 +164,13 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
     },
     summary_mode: function(hash) {
       const mode=window.dash_clientside.market_transition.route(hash)?.provider;
-      return sportsbookModes.includes(mode)?mode:'summary';
+      return mode==='arbitrage'||sportsbookModes.includes(mode)?mode:'summary';
     },
     route: function(hash) {
       const summary=/^#(nba|nfl|ncaaf)-(?:market-summary|(draftkings|betmgm)-market)$/.exec(hash||'');
       if(summary)return {sport:summary[1].toUpperCase(),provider:summary[2]||'summary',game:null};
+      const arbitrage=/^#(nba|nfl|ncaaf)-arbitrage-opportunities$/.exec(hash||'');
+      if(arbitrage)return {sport:arbitrage[1].toUpperCase(),provider:'arbitrage',game:null};
       const filtered=/^#(nba|nfl|ncaaf)-filtered-results$/.exec(hash||'');
       if(filtered)return {sport:filtered[1].toUpperCase(),provider:'filtered',game:null};
       let match=/^#(nba|nfl|ncaaf)-(games|game-(\d+))$/.exec(hash||'');
@@ -197,6 +199,7 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
       }
       if(route.sport!==sport)return plain;
       if(route.provider==='summary')return 'app-shell market-screen market-screen-summary';
+      if(route.provider==='arbitrage')return 'app-shell market-screen market-screen-summary market-screen-arbitrage';
       if(sportsbookModes.includes(route.provider))return sportsbookScreen(route.provider);
       if(route.provider==='filtered')return 'app-shell market-screen market-screen-filtered';
       const context={market:game,kalshi,polymarket}[route.provider];

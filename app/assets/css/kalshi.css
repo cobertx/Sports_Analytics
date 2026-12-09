@@ -19,7 +19,6 @@
 .kalshi-game-card .game-card-footer small { color: var(--muted); font-size: 11px; }
 .kalshi-matchup-header > .market-link { display: block; width: fit-content; margin: 0 auto 18px; }
 .kalshi-market-lines { overflow-x: auto; }
-.kalshi-market .polymarket-line-comparison { grid-template-columns: minmax(230px,1fr) 82px minmax(145px,.5fr); min-width: 500px; }
 .kalshi-market .kalshi-price { width: 82px; }
 .kalshi-contract .market-selection { display: block; }
 .kalshi-contract > .market-outcome { padding: 10px 12px; }

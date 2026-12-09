@@ -215,7 +215,9 @@ class KalshiFilterCallbacks(TestCase):
         for engine in self.players.values():engine.forecast.return_value=SimpleNamespace(forecasts={},selection=lambda r:None)
         self.no_network=patch('requests.sessions.Session.request',side_effect=AssertionError('No external HTTP'))
         self.no_network.start();self.addCleanup(self.no_network.stop)
-        self.app=create_app(service=self.source,kalshi_service=self.exchange,ncaaf_model_data=Mock(),ncaaf_forecast_services=self.engines,
+        college=Mock()
+        college.forecast_players.return_value=[]
+        self.app=create_app(service=self.source,kalshi_service=self.exchange,ncaaf_model_data=college,ncaaf_forecast_services=self.engines,
             ppp_service=self.engines['PPP'],epa_service=self.engines['EPA'],elo_service=self.engines['ELO'],
             nba_ppp_service=self.engines['PPP'],nba_epa_service=self.engines['EPA'],nba_elo_service=self.engines['ELO'],
             whp_service=self.players['WHP'],usage_opportunity_service=self.players['UO'],

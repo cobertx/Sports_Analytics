@@ -16,10 +16,10 @@ def selection_key(row):return row['provider'],row['index'],row['side'] or ''
 
 
 def calculate_filter(bundle,methods,player_methods,criteria,game_forecast,player_forecast,report=None,*,evaluate_method=None,
-                     prompt_methods=None,prompt_criteria=None):
+                     prompt_methods=None,prompt_criteria=None,use_current_history=True):
     values={};errors=[]
     rows,source=prepare_forecast(bundle)
-    source=current_analysis_snapshot(source)
+    if use_current_history:source=current_analysis_snapshot(source)
     assignments=quick_methods.plan((row['target'] for row in rows if row['target']),methods,player_methods,prompt_methods)
     thresholds={prompt:quick_methods.criteria_for(prompt,criteria,prompt_criteria or {}) for prompt in assignments}
     needed={method for selected in assignments.values() for method in selected}

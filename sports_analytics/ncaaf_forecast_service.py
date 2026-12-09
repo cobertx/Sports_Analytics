@@ -27,8 +27,7 @@ class NCAAFMarketForecastService:
         cutoff=min(times)
         with self._lock:
             names=[snapshot['home_team'],snapshot['away_team']]
-            frame,notices=self.data.prepare(names,snapshot['commence_time'])
-            home,away=[self.data.resolve_school(t) for t in names]
+            (home,away),frame,notices=self.data.forecast_teams(names,snapshot['commence_time'])
             for c in ['event_date','available_at']:frame[c]=pd.to_datetime(frame[c],utc=True,format='mixed')
             frame=frame[frame.event_date.lt(cutoff) & frame.available_at.lt(cutoff)].reset_index(drop=True)
             root=Path(__file__).resolve().parents[1]
@@ -50,7 +49,18 @@ class NCAAFMarketForecastService:
                         forecast=NCAAFPPPForecast(**saved['forecast']);self._memory[key]=forecast;return forecast
                 except (ValueError,KeyError,TypeError):pass
             try:forecast=self.model.predict(frame,home,away,cutoff.isoformat(),neutral=identity['neutral'])
-            except (ValueError,RuntimeError) as exc:raise DataSourceError(f'NCAAF {self.method} estimate unavailable. {exc}') from None
+            except (ValueError,RuntimeError) as exc:
+                observations=frame
+                label='Saved prior games'
+                if self.method=='EPA':
+                    observations=frame.dropna(subset=['off_ppa','def_ppa']) if {'off_ppa','def_ppa'}<=set(frame) else frame.iloc[:0]
+                    label='Saved CFBD PPA games'
+                coverage=', '.join(f'{school}: {observations.loc[observations.team.eq(school),"game_id"].nunique()}'
+                                   for school in (home,away))
+                raise DataSourceError(' '.join([f'NCAAF {self.method} estimate unavailable. {exc} {label}: {coverage}.',
+                                                *notices])) from None
+            if self.method!='EPA' and 'history_source' in frame and frame.history_source.eq('ESPN').any():
+                notices.append('Saved inputs include observed ESPN team boxes.')
             forecast.diagnostics.update(forecast_method=self.method,team_aliases=dict(zip(names,[home,away])),
                 source_notices=notices,history_directory='data/modeling/ncaaf',snapshot_after_kickoff=times[0]>times[1])
             atomic_text(path,json.dumps(dict(identity=identity,forecast=asdict(forecast)),allow_nan=False,indent=2))

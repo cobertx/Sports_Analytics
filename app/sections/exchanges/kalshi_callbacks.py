@@ -243,9 +243,10 @@ def register(app, service, *, view=None, provider='Kalshi',pages=None):
                   # Quote rendering must not wait for the forecast callback.
                   *([State('kalshi-models','data'),State('kalshi-applied-criteria','data'),
                      Input('kalshi-game-method','value'),Input('kalshi-player-method','value')]
-                    if provider=='Kalshi' else []))
+                    if provider=='Kalshi' else [Input('polymarket-models','data'),
+                        Input('polymarket-game-method','value'),Input('polymarket-player-method','value')]))
     def kalshi_table(snapshot, game, category, table_open=False, rules_open=False, previous_signature=None,
-                     page=None,location_hash=None,selected='live',models=None,criteria=None,method='PPP',player_method='WHP'):
+                     page=None,location_hash=None,selected='live',*model_options):
         if page is not None and page!=prefix:raise PreventUpdate
         if location_hash is not None:
             route=view.route(location_hash)
@@ -253,6 +254,14 @@ def register(app, service, *, view=None, provider='Kalshi',pages=None):
         if provider=='Kalshi' and category==FILTER:return (no_update,)*5
         if not snapshot or not game or (snapshot.get('sport'), snapshot.get('game_id'), snapshot.get('category')) != (game['sport'], game['id'], category):
             return [], [], [], [], None
-        if provider=='Kalshi':snapshot=decorate(snapshot,game,selected,method,player_method,models,criteria)
-        snapshot={**snapshot,'game':game,'view_scope':[selected,method,player_method] if provider=='Kalshi' else [selected]}
+        if provider=='Kalshi':
+            models,criteria,method,player_method=model_options or (None,None,'PPP','WHP')
+            snapshot=decorate(snapshot,game,selected,method,player_method,models,criteria)
+            scope=[selected,method,player_method]
+        else:
+            if not view.matches_snapshot(snapshot,game,category,selected):raise PreventUpdate
+            models,method,player_method=model_options or (None,'PPP','WHP')
+            snapshot=view.decorate(snapshot,game,selected,method,player_method,models)
+            scope=[selected]
+        snapshot={**snapshot,'game':game,'view_scope':scope}
         return render(snapshot,previous_signature,table_open=table_open,rules_open=rules_open,provider=provider)

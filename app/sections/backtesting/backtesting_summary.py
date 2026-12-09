@@ -9,20 +9,20 @@ from app.shell.navigation import scoped_callback
 from dash import Input,Output,State,ctx,dash_table,dcc,html,no_update
 from dash.exceptions import PreventUpdate
 
-from app.sections.backtesting.backtesting_view import GROUPS,SPORTS,available_models,find_model,model_name,summary_route,summary_href
+from app.sections.backtesting.backtesting_view import GROUPS,SPORTS,available_models,find_model,format_backtest_time,model_name,summary_route,summary_href
 from app.sections.backtesting.backtesting_results import render
-from sports_analytics.backtesting_service import evaluated_records,export_filename
-from sports_analytics.comparison import compare_reports
-from sports_analytics.display_time import eastern_datetime,format_eastern
+from sports_analytics.backtesting_service import completed_timestamp,evaluated_records,export_filename
+from sports_analytics.comparison import PENDING_STATES,compare_reports
 
 
 def layout():
-    columns=[('open','Results'),('created','Completed (EDT)'),('group','Category'),('method','Method'),
+    columns=[('open','Results'),('created','Completed (ET)'),('group','Category'),('method','Method'),
              ('entity','Team / player'),('market','Statistic'),('evaluated','Evaluated games'),
              ('limit','Requested games'),('lookback','Training lookback'),('period','Evaluation dates'),
              ('phase','Season scope'),('workspace','Workspace'),('run','Run ID')]
     return html.Section([
-        dcc.Store(id='backtest-summary-rendered'),
+        dcc.Store(id='backtest-summary-rendered'),dcc.Store(id='backtest-summary-rerun-job'),
+        dcc.Interval(id='backtest-summary-rerun-poll',interval=1500,disabled=True),
         html.Div([html.Div('SAVED SIMULATIONS',className='eyebrow accent'),html.H2('Backtest Summary'),
                   html.P('Reopen completed simulations for this sport across all Game Outcome and Player Stats methods. '
                          'Results load from saved reports with their original settings; opening a result does not run a model.')],
@@ -46,8 +46,10 @@ def layout():
                     options=[dict(label='Scoring margin',value='margin'),dict(label='Total points',value='total')],
                     value='margin',clearable=False)],id='backtest-summary-target-field',className='field'),
                 html.Button('Export results',id='backtest-summary-export',n_clicks=0,disabled=True,className='export-button'),
+                html.Button('Rerun saved settings',id='backtest-summary-rerun',n_clicks=0,disabled=True,className='export-button'),
             ],className='backtest-summary-actions'),
             html.P(id='backtest-summary-status',className='backtest-status',role='status'),
+            html.P(id='backtest-summary-rerun-status',className='backtest-status',role='status'),
             html.Div(id='backtest-summary-settings'),
             dcc.Loading(html.Div(id='backtest-summary-results'),color='#57dbc4',delay_show=500),
         ],id='backtest-summary-detail',style={'display':'none'}),
@@ -61,7 +63,7 @@ def catalog(service,sport):
         for report in service.history(sport,model.group,model.key):
             href=f'#backtesting-summary-{sport.lower()}-{model.group}-{model.key}-{report["run_id"]}'
             rows.append(dict(open=f'[Open results]({href})',created_at=report['created_at'],
-                created=eastern_datetime(report['created_at']).strftime('%Y-%m-%d %H:%M:%S'),
+                created=format_backtest_time(report['created_at'],'%Y-%m-%d %H:%M:%S %Z'),
                 group=GROUPS[model.group],method=model_name(model,sport),entity=report['entity_label'],
                 market=(report.get('market') or 'Margin / total').removeprefix('player_').replace('_',' ').title(),
                 evaluated=report['evaluated'],limit='All' if report['limit']=='all' else report['limit'],
@@ -109,7 +111,7 @@ def register(app,service):
         if not route:return hidden,hidden,hidden,no_update,no_update
         detail=bool(route.get('run_id') and route.get('sport')==sport)
         rows=catalog(service,sport)
-        message=(f'{len(rows):,} saved {sport} simulations.' if rows else
+        message=(f'{len(rows):,} saved {sport} simulations. Last run completed {format_backtest_time(rows[0]["created_at"])}.' if rows else
                  f'No completed {sport} simulations saved yet. Run a backtest from a method page to add one here.')
         return {},hidden if detail else {},{} if detail else hidden,rows,message
 
@@ -132,7 +134,7 @@ def register(app,service):
         model=find_model(sport,(route['group'],route['model']))
         context=result['context'];target=target if target in {'margin','total'} else 'margin'
         status=f'{sport} · {model_name(model,sport)} · '+(context.get('entity_label') or context.get('entity',''))
-        status+=' · Completed '+format_eastern(result['created_at'])+' · Saved run '+result['run_id'][:12]
+        status+=' · Completed '+format_backtest_time(completed_timestamp(result))+' · Saved run '+result['run_id'][:12]
         view=result.get('comparison_view')
         if view:status+=f" · Common comparison sample: {view['samples']} of {view['full_samples']} saved observations"
         signature=[sport,result['run_id'],target,sha256(json.dumps(result,sort_keys=True).encode()).hexdigest()]
@@ -147,6 +149,45 @@ def register(app,service):
                 html.A('Open the complete saved backtest',href=summary_href(context,route['model'],result['run_id'],target)),
             ],className='backtest-status')])
         return render(result,target,player_metadata=service.saved_player_metadata),settings,status,False,style,signature
+
+    app.clientside_callback('function(disabled){return disabled;}',Output('backtest-summary-rerun','disabled'),
+                            Input('backtest-summary-export','disabled'))
+    app.clientside_callback('''function(page,hash){
+        return page==='backtesting' && (hash||'').startsWith('#backtesting-summary-') ? -1 : 0;
+    }''',Output('backtest-summary-rerun-poll','max_intervals'),Input('workspace-page','value'),Input('market-url','hash'))
+
+    @scoped_callback(app,'backtesting',Output('backtest-summary-rerun-job','data'),
+        Output('backtest-summary-rerun-status','children'),Output('backtest-summary-rerun-poll','disabled'),
+        Input('backtest-summary-rerun','n_clicks'),Input('backtest-summary-rerun-poll','n_intervals'),
+        Input('market-url','hash'),State('workspace-page','value'),State('sport','value'),
+        State('backtest-summary-rerun-job','data'))
+    def backtest_summary_rerun(clicks,_tick,location,page,sport,tracked):
+        route=active(page,sport,location)
+        if not route or not route.get('run_id') or route.get('sport')!=sport:return no_update,'',True
+        group,key,run_id=route['group'],route['model'],route['run_id']
+        scope=[sport,group,key,run_id]
+        if ctx.triggered_id=='backtest-summary-rerun' and clicks:
+            original=service.saved(sport,group,key,run_id)
+            if not original:return no_update,'This saved simulation is unavailable.',True
+            context=original['context']
+            parameters={name:context[name] for name in ('entity','market','team_filter','start','end','limit',
+                        'tolerance','line','include_playoffs','lookback','workspace') if name in context}
+            try:
+                job=service.start(sport=sport,group=group,key=key,force=True,
+                                  config_overrides=original.get('config'),**parameters)
+            except (ValueError,OSError,RuntimeError) as exc:return no_update,str(exc),True
+            return dict(scope=scope,job_id=job),'Rerun queued. Progress is also available in the Backtests sidebar.',False
+
+        if not tracked or tracked.get('scope')!=scope:return no_update,'',True
+        job=service.progress(tracked['job_id'])
+        if not job:return no_update,'The rerun could not be found.',True
+        if job['state'] in PENDING_STATES:
+            return no_update,f"Rerun · {job['percent']}% · {job['message']}",False
+        if job['state']=='completed':
+            result=job['result']
+            return no_update,[f'Rerun completed {format_backtest_time(completed_timestamp(result))}. ',
+                html.A('Open new results',href=summary_href(result['context'],key,result['run_id'],route.get('target','margin')))],True
+        return no_update,job['message'],True
 
     @app.callback(Output('backtest-summary-download','data'),Input('backtest-summary-export','n_clicks'),
                   State('workspace-page','value'),State('sport','value'),State('market-url','hash'),

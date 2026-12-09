@@ -578,6 +578,67 @@ class SummaryCallbackChecks(TestCase):
         self.assertIn('Polymarket implied',str(completed[1]))
         self.players['WHP'].forecast.assert_called_once()
 
+    def test_polymarket_table_shows_model_probabilities_and_reprices_current_edge(self):
+        from check_dashboard_efficiency import post
+        context=exchange('Polymarket')
+        snapshot={**self.data['providers']['Polymarket']['snapshot'],'category':'Game Lines','selection':'live',
+                  'rows':[binary(provider='Polymarket'),dict(binary(provider='Polymarket'),ticker='unsupported',
+                          rules_primary='Regulation only; refund on tie.')]}
+        values={'workspace-page':'polymarket','sport':'NFL','market-url':'#nfl-polymarket-game-100',
+                'polymarket-context':context,'polymarket-category':'Game Lines','polymarket-snapshot':'live',
+                'polymarket-game-method':'PPP','polymarket-player-method':'WHP','polymarket-quotes':snapshot,
+                'polymarket-detail-table.open':True}
+        post(self.app,'polymarket_models',values,'polymarket-quotes.data')
+        self.app._page_tasks.queue.tasks.join()
+        result=post(self.app,'polymarket_models',values,'polymarket-model-poll.n_intervals')['response']
+        values['polymarket-models']=result['polymarket-models']['data']
+        shown=post(self.app,'polymarket_table',values,'polymarket-models.data')['response']
+        priced,unsupported=shown['polymarket-table']['data']
+        self.assertAlmostEqual(priced['yes_probability'],.7)
+        self.assertAlmostEqual(priced['no_probability'],.3)
+        self.assertAlmostEqual(priced['yes_edge'],.2)
+        self.assertIsNone(unsupported['yes_probability'])
+        updated={**snapshot,'rows':[dict(snapshot['rows'][0],yes_ask=.6)]}
+        values['polymarket-quotes']=updated
+        priced=post(self.app,'polymarket_table',values,'polymarket-quotes.data')['response']['polymarket-table']['data'][0]
+        self.assertAlmostEqual(priced['yes_probability'],.7)
+        self.assertAlmostEqual(priced['yes_edge'],.1)
+        self.assertEqual(self.engines['PPP'].forecast.call_count,1)
+        values['polymarket-game-method']='EPA'
+        priced=post(self.app,'polymarket_table',values,'polymarket-game-method.value')['response']['polymarket-table']['data'][0]
+        self.assertIsNone(priced['yes_probability'])
+
+    def test_polymarket_quick_filter_submits_whole_game_once_and_uses_saved_views(self):
+        from check_dashboard_efficiency import post
+        context=exchange('Polymarket')
+        jobs=self.app._summary_quick_jobs
+        values={'workspace-page':'polymarket','sport':'NFL','market-url':'#nfl-polymarket-game-100',
+                'polymarket-context':context,'polymarket-category':'Game Lines','polymarket-snapshot':'live',
+                'polymarket-quick-filter':1,'polymarket-quick-game-methods':['PPP','EPA'],
+                'polymarket-quick-player-methods':['WHP'],'polymarket-quick-probability':55,'polymarket-quick-edge':5}
+        client=self.app.server.test_client()
+        reply=post(self.app,'polymarket_quick_submit',values,'polymarket-quick-filter.n_clicks',client=client)
+        live=reply['response']['polymarket-quick-request']['data']
+        self.assertIn('job',live,live)
+        jobs.queue.tasks.join()
+        _,ranked=jobs.peek(live['job'])
+        self.assertEqual({row['category'] for row in ranked['matches']},{'Game Lines','Player Props'})
+        self.assertTrue(all(row['provider']=='Polymarket' and row['edge']>.05 for row in ranked['matches']))
+        self.poly.all_quotes.assert_called_once_with(context,refresh=True)
+        self.fd.pull.assert_not_called()
+        self.kalshi.all_quotes.assert_not_called()
+        values['polymarket-quick-request']=live
+        result=post(self.app,'polymarket_quick_results',values,'polymarket-quick-request.data',client=client)['response']
+        self.assertIn('Top 3 by edge',str(result['polymarket-quick-results']))
+        values.update({'polymarket-snapshot':'saved.json','polymarket-quick-filter':2,'polymarket-quotes':dict(
+            self.data['providers']['Polymarket']['snapshot'],category='Game Lines',selection='saved.json',
+            rows=[binary(provider='Polymarket')])})
+        saved=post(self.app,'polymarket_quick_submit',values,'polymarket-quick-filter.n_clicks',client=client
+                   )['response']['polymarket-quick-request']['data']
+        jobs.queue.tasks.join()
+        self.assertEqual({row['category'] for row in jobs.peek(saved['job'])[1]['matches']},{'Game Lines'})
+        self.assertEqual(self.poly.all_quotes.call_count,1)
+
     def test_market_data_contains_sportsbook_and_summary_routes_for_all_sports(self):
         nav=next(c for c in components(self.app.layout) if getattr(c,'id',None)=='market-data-navigation')
         links={getattr(c,'id',None):getattr(c,'children',None) for c in components(nav)}
