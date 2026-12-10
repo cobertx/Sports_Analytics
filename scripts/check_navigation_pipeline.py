@@ -43,7 +43,9 @@ def run_client(app,before=None,references=None,steps=None):
         inline=app._inline_scripts,clients=[m for m in app._callback_list if m.get('clientside_function')],
         pages=PAGES,steps=STEPS if steps is None else steps,before=before or [],after=graph(app),references=references or [])
     result=subprocess.run([node(),str(ROOT/'scripts/navigation_harness.js')],input=to_json(config),
-        capture_output=True,text=True,encoding='utf-8',check=True)
+        capture_output=True,text=True,encoding='utf-8')
+    if result.returncode:
+        raise RuntimeError(f'Navigation harness exited with status {result.returncode}\n{result.stderr.strip()}')
     return json.loads(result.stdout)
 
 

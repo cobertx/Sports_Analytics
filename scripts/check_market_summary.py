@@ -987,17 +987,27 @@ class SummaryCallbackChecks(TestCase):
         self.assertEqual(len(self.cb['summary_options'](catalog)),1)
 
     def test_late_catalog_response_cannot_overwrite_a_newer_game_click(self):
-        from check_navigation_pipeline import node,run_client
-        if not node():self.skipTest('Node unavailable')
-        refs=[]
-        for trigger,clicks,previous,expected in [
-            (dict(type='summary-game-choice',game='123'),[1],None,'123'),
-            ('summary-catalog',[1],'123',{'_dash_no_update':'_dash_no_update'}),
-            ('summary-catalog',[],None,{'_dash_no_update':'_dash_no_update'}),
-            ('summary-catalog',[],'old-game',None),('summary-back',[],'123',None)]:
-            refs.append(dict(output='summary-game.value',args=[self.catalog,clicks,1,previous],
-                context=dict(triggered_id=trigger),expected=expected))
-        self.assertEqual(run_client(self.app,references=refs,steps=[])['checks'],len(refs))
+        from check_navigation_pipeline import node, run_client
+        if not node():
+            self.skipTest('Node unavailable')
+
+        summary_url = '#nfl-market-summary'
+        no_update = {'_dash_no_update': '_dash_no_update'}
+        cases = [
+            (dict(type='summary-game-choice', game='123'), [1], summary_url, None, '123'),
+            ('summary-catalog', [1], summary_url, '123', no_update),
+            ('summary-catalog', [], summary_url, None, no_update),
+            ('summary-catalog', [], summary_url, 'old-game', None),
+            ('summary-back', [], summary_url, '123', None),
+            ('market-url', [], summary_url, '123', no_update),
+            ('market-url', [], '#nfl-arbitrage-opportunities', '123', None),
+        ]
+        refs = [
+            dict(output='summary-game.value', args=[self.catalog, clicks, int(trigger == 'summary-back'), url, previous],
+                 context=dict(triggered_id=trigger), expected=expected)
+            for trigger, clicks, url, previous, expected in cases
+        ]
+        self.assertEqual(run_client(self.app, references=refs, steps=[])['checks'], len(refs))
 
     def test_real_dash_http_quote_model_and_table_callbacks_serialize(self):
         values={'summary-game':'123','summary-catalog':self.catalog,'summary-pull':0,'workspace-page':'market-summary','sport':'NFL',
