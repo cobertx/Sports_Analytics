@@ -206,6 +206,18 @@ class PagePerformanceChecks(TestCase):
             self.assertEqual(derive.call_count,2)
             self.assertEqual(list(revised[0].data[0].y),[77]*8)
 
+    def test_linked_selectors_share_one_dataset_read_and_name_lookup(self):
+        from sports_analytics.historical_links import history_href, target_entity
+
+        dataset = self.load()[0]
+        route = history_href('NBA', 'player', 'Player One Jr.', 'player_points')
+        with patch.object(self.service, 'read', wraps=self.service.read) as read, \
+                patch('app.sections.historical.callbacks.target_entity', wraps=target_entity) as lookup:
+            controls = self.cb['historical_selectors'](dataset, 'DET', 'previous', 'rebounding', 'reb', route)
+        read.assert_called_once_with(dataset['key'])
+        lookup.assert_called_once()
+        self.assertEqual(controls[1::4], ('__all__', '001', 'scoring', 'pts'))
+
     def test_router_emits_only_changed_values_and_http_does_not_reset_sport(self):
         route=self.cb['restore_game_route']
         self.assertEqual(route('#nba-kalshi-market','NBA','market'),(no_update,'kalshi'))

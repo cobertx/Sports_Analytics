@@ -84,18 +84,23 @@ def normalized_name(value):
 
 def target_entity(frame, target):
     """Resolve only an unambiguous name/code, retaining the provider's ID."""
-    names = frame["entity_name"].map(normalized_name)
-    wanted = normalized_name(target["name"])
-    exact = frame.loc[frame["entity_name"].astype(str).str.casefold().eq(target["name"].casefold()), "entity_id"].unique()
+    columns = ["entity_id", "entity_name"]
+    if target["kind"] == "team" and "team" in frame:
+        columns.append("team")
+    identities = frame[columns].drop_duplicates()
+    exact = identities.loc[
+        identities["entity_name"].astype(str).str.casefold().eq(target["name"].casefold()), "entity_id"
+    ].unique()
     if len(exact) == 1:
         return exact[0]
-    mask = names.eq(wanted)
+    wanted = normalized_name(target["name"])
+    mask = identities["entity_name"].map(normalized_name).eq(wanted)
     if target["kind"] == "team":
         codes = NBA_TEAM_CODES if target["sport"] == "NBA" else NFL_TEAM_CODES if target["sport"] == "NFL" else {}
         code = next((code for name, code in codes.items() if normalized_name(name) == wanted), target["name"])
-        mask |= frame["team"].astype(str).str.casefold().eq(code.casefold())
-        mask |= frame["entity_id"].astype(str).str.casefold().eq(code.casefold())
-    matches = frame.loc[mask, "entity_id"].unique()
+        mask |= identities["team"].astype(str).str.casefold().eq(code.casefold())
+        mask |= identities["entity_id"].astype(str).str.casefold().eq(code.casefold())
+    matches = identities.loc[mask, "entity_id"].unique()
     return matches[0] if len(matches) == 1 else None
 
 

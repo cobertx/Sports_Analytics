@@ -321,14 +321,6 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
             frame=frame[available.isna() | available.le(now)]
         return frame
 
-    def linked_metric(dataset,entity,metrics,location_hash):
-        target=historical_target(location_hash)
-        if matches_dataset(target,dataset):
-            frame=historical_frame(dataset)
-            if target_entity(frame,target)==entity:
-                return target_metric(target,metrics,frame[frame.entity_id.eq(entity)]),True
-        return None,False
-
     @scoped_callback(app,'historical',Output('historical-link-status','children'),Input('dataset','data'),Input('entity','value'),
                   Input('metric','value'),Input('market-url','hash'),Input('load-status','children'))
     def historical_market_status(dataset,entity,metric,location_hash,load_status=None):
@@ -365,16 +357,11 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
         except (DataSourceError,OSError,ValueError) as exc:
             return f'Historical statistics remain available; forecast preparation needs attention: {exc}'
 
-    def select_options(dataset, team, previous_entity,location_hash=None):
-        if location_hash and not historical_route(location_hash):raise PreventUpdate
+    def select_options(dataset, frame, previous_entity, target, linked_entity):
         if not supported_dataset(dataset):
             return [], None, True, "No data available — see source status"
-        try:
-            frame = historical_frame(dataset)
-        except DataSourceError:
+        if frame is None:
             return [], None, True, "Reload the historical data"
-        if matches_dataset(historical_target(location_hash),dataset):team=ALL_TEAMS
-        frame = filter_team(frame, dataset["kind"], team)
         entities = frame.reindex(columns=["entity_id", "entity_name", "team", "position"]).drop_duplicates("entity_id").sort_values("entity_name")
         options = [{"label": (f"{r.entity_name} ({r.team}" + (f" · {r.position}" if pd.notna(r.position) and r.position else "") + ")")
                     if dataset["kind"] == "player" else r.entity_name,
@@ -382,10 +369,9 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
         if not options:
             return [], None, True, "No matching observations"
         selected_entity = previous_entity if previous_entity in set(entities["entity_id"]) else options[0]["value"]
-        target=historical_target(location_hash)
         placeholder='Choose a team or player'
-        if matches_dataset(target,dataset):
-            selected_entity=target_entity(frame,target)
+        if target:
+            selected_entity=linked_entity
             if selected_entity is None:placeholder=f"No unique match for {target['name']} — select manually"
         return options, selected_entity, False, placeholder
 
@@ -396,39 +382,25 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
             return {"display": "block"}, "analysis-filters identity-filters", "Player"
         return {"display": "none"}, "analysis-filters identity-filters single-entity", "Team"
 
-    def select_player_teams(dataset, previous_team,location_hash=None):
-        if location_hash and not historical_route(location_hash):raise PreventUpdate
+    def select_player_teams(dataset, frame, previous_team, target):
         if not supported_dataset(dataset) or dataset["kind"] != "player":
             return [], None, True, "Choose player statistics to filter by team"
-        try:
-            frame = historical_frame(dataset)
-        except DataSourceError:
+        if frame is None:
             return [], None, True, "Reload the historical data"
         teams = sorted(team for team in frame["team"].dropna().unique() if str(team).strip())
         if not teams:
             return [], None, True, "No team data available"
         options = [{"label": "All teams", "value": ALL_TEAMS}] + [{"label": team, "value": team} for team in teams]
         selected = previous_team if previous_team == ALL_TEAMS or previous_team in teams else ALL_TEAMS
-        if matches_dataset(history_target(location_hash),dataset):selected=ALL_TEAMS
+        if target:selected=ALL_TEAMS
         return options, selected, False, "Choose a team"
 
-    def available_metrics(dataset, entity, team):
-        if not supported_dataset(dataset) or entity is None:
-            return []
-        frame = historical_frame(dataset)
-        frame = filter_team(frame, dataset["kind"], team)
-        selected = frame[frame["entity_id"] == entity]
-        return relevant_metrics(selected, dataset["sport"], dataset["kind"])
-
-    def select_categories(dataset, entity, team, previous_category, previous_metric,location_hash=None):
-        if location_hash and not historical_route(location_hash):raise PreventUpdate
+    def select_categories(dataset, entity, metrics, previous_category, previous_metric, target, linked_rows):
         if not supported_dataset(dataset):
             return [], None, True, "Load historical data — see source status above"
         if entity is None:
             return [], None, True, "Choose a team or player first"
-        try:
-            metrics = available_metrics(dataset, entity, team)
-        except DataSourceError:
+        if metrics is None:
             return [], None, True, "Reload the historical data"
         if not metrics:
             return [], None, True, "No relevant statistic types available"
@@ -436,28 +408,28 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
         categories = {option["value"] for option in options}
         preferred = previous_metric if previous_metric in metrics else preferred_metric(metrics)
         value = previous_category if previous_category in categories else statistic_category(preferred, dataset["sport"])
-        requested,linked=linked_metric(dataset,entity,metrics,location_hash)
-        if linked:value=statistic_category(requested,dataset['sport']) if requested else None
+        if linked_rows is not None:
+            requested = target_metric(target, metrics, linked_rows)
+            value = statistic_category(requested, dataset['sport']) if requested else None
         return options, value, False, "Choose a statistic type"
 
-    def select_metrics(dataset, entity, team, category, previous_metric,location_hash=None):
-        if location_hash and not historical_route(location_hash):raise PreventUpdate
+    def select_metrics(dataset, entity, metrics, category, previous_metric, target, linked_rows):
         if not supported_dataset(dataset):
             return [], None, True, "Load historical data — see source status above"
         if entity is None:
             return [], None, True, "Choose a team or player first"
         if category is None:
             return [], None, True, "Choose a statistic type first"
-        try:
-            metrics = available_metrics(dataset, entity, team)
-        except DataSourceError:
+        if metrics is None:
             return [], None, True, "Reload the historical data"
         metrics = [metric for metric in metrics if statistic_category(metric, dataset["sport"]) == category]
         if not metrics:
             return [], None, True, "Choose an available statistic type"
         value = previous_metric if previous_metric in metrics else preferred_metric(metrics)
-        requested,linked=linked_metric(dataset,entity,metrics,location_hash)
-        if linked and requested in metrics:value=requested
+        if linked_rows is not None:
+            requested = target_metric(target, metrics, linked_rows)
+            if requested in metrics:
+                value = requested
         return [{"label": metric_label(c, dataset["sport"]), "value": c} for c in metrics], value, False, "Choose a statistic"
 
     controls = ('player-team', 'entity', 'metric-group', 'metric')
@@ -466,6 +438,8 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
         Input('dataset', 'data'), Input('player-team', 'value'), Input('entity', 'value'),
         Input('metric-group', 'value'), State('metric', 'value'), Input('market-url', 'hash'))
     def historical_selectors(dataset, team, entity, category, metric, location_hash=None):
+        if location_hash and not historical_route(location_hash):
+            raise PreventUpdate
         # Resolve one coherent selection before asking the chart to render it.
         try:
             trigger = ctx.triggered_id
@@ -473,18 +447,37 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
                 trigger = None
         except MissingCallbackContextException:
             trigger = None
+        frame = None
+        if supported_dataset(dataset):
+            try:
+                frame = historical_frame(dataset)
+            except DataSourceError:
+                pass  # The individual controls report unavailable data.
+        target = historical_target(location_hash)
+        if frame is None or not matches_dataset(target, dataset):
+            target = None
+        linked_entity = target_entity(frame, target) if target else None
+
         unchanged = (no_update,) * 4
         teams = entities = groups = unchanged
         if trigger not in {'player-team', 'entity', 'metric-group'}:
-            teams = select_player_teams(dataset, team, location_hash)
+            teams = select_player_teams(dataset, frame, team, target)
             team = teams[1]
         if trigger not in {'entity', 'metric-group'}:
-            entities = select_options(dataset, team, entity, location_hash)
+            options_frame = filter_team(frame, dataset['kind'], team) if frame is not None and not target else frame
+            entities = select_options(dataset, options_frame, entity, target, linked_entity)
             entity = entities[1]
+        metrics = linked_rows = None
+        if frame is not None and entity is not None:
+            rows = frame.loc[frame['entity_id'].eq(entity)]
+            selected = filter_team(rows, dataset['kind'], team)
+            metrics = relevant_metrics(selected, dataset['sport'], dataset['kind'])
+            if linked_entity == entity:
+                linked_rows = rows
         if trigger != 'metric-group':
-            groups = select_categories(dataset, entity, team, category, metric, location_hash)
+            groups = select_categories(dataset, entity, metrics, category, metric, target, linked_rows)
             category = groups[1]
-        statistics = select_metrics(dataset, entity, team, category, metric, location_hash)
+        statistics = select_metrics(dataset, entity, metrics, category, metric, target, linked_rows)
         return (*teams, *entities, *groups, *statistics)
 
     @scoped_callback(app,'historical',Output("trend", "figure"), Output("forecast-summary", "children"),
@@ -520,7 +513,9 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
             return rendered(empty_figure(str(exc)), blank, [], [])
         try:trigger=ctx.triggered_id
         except MissingCallbackContextException:trigger=None
+        linked_frame = resolved = None
         if matches_dataset(target,dataset) and trigger in {'dataset','market-url','entity','nav-historical'}:
+            linked_frame = frame
             resolved=target_entity(frame,target)
             if trigger!='entity' or entity==resolved:
                 entity=resolved
@@ -559,7 +554,13 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
         if metric not in frame:
             return rendered(empty_figure('This statistic is unavailable in the loaded data'), blank, [], [])
         selected = frame[frame.entity_id.astype(str).eq(str(entity))]
-        if not matches_dataset(target,dataset) or target_entity(frame,target)!=entity:target=None
+        if matches_dataset(target,dataset):
+            if frame is not linked_frame:
+                resolved = target_entity(frame, target)
+            if resolved != entity:
+                target = None
+        else:
+            target = None
         if selected.empty or metric not in relevant_metrics(selected, dataset["sport"], dataset["kind"]):
             return rendered(empty_figure('No recorded games for this selection and statistic'), blank, [], [])
         season_history = bool(target and (target['market'] or target.get('season')))
