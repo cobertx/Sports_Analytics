@@ -12,22 +12,23 @@ import hashlib
 import json
 import tempfile
 from collections.abc import Mapping
+from threading import Lock
 
 import pandas as pd
 
-from .data import DataSourceError, HttpClient
-from .result_cache import atomic_text
+from .data import DataSourceError, HttpClient, NFL_SCHEDULE as SCHEDULE, NFL_SCHEDULE_MIRROR
+from .result_cache import _retry, atomic_text
 
 ROOT = Path(__file__).resolve().parent.parent
 DIRECTORY = ROOT / "data" / "modeling" / "nfl"
 RELEASES = "https://github.com/nflverse/nflverse-data/releases/download"
-SCHEDULE = "https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv"
 ALIASES = {"LA": "LAR", "STL": "LAR", "WAS": "WSH", "OAK": "LV", "SD": "LAC"}
 SCRIMMAGE = {"pass", "run", "qb_kneel", "qb_spike"}
 PBP_COLUMNS = {"game_id", "play_id", "posteam", "defteam", "play_type", "drive", "touchdown", "td_team",
                "extra_point_result", "two_point_conv_result", "two_point_attempt", "field_goal_result",
                "total_home_score", "total_away_score"}
 VERSION = 3
+_PREPARE_LOCK = Lock()
 
 
 def canonical_team(value):
@@ -170,14 +171,21 @@ class NflModelData:
         metadata = path.with_suffix(".source.json")
         years=re.findall(r'(20\d{2})',name)
         season=int(years[-1]) if years else active_season('NFL')
-        previous=json.loads(metadata.read_text()) if metadata.exists() else {}
+        previous=json.loads(_retry(metadata.read_text)) if metadata.exists() else {}
         if path.exists() and metadata.exists() and not refresh:
-            if source_fresh(path,'NFL',season,fetched_at=json.loads(metadata.read_text())["fetched_at"]):
+            if source_fresh(path,'NFL',season,fetched_at=previous["fetched_at"]):
                 return path
+        response_url = url
         try:
             headers={key:value for key,value in [('If-None-Match',previous.get('etag')),
-                     ('If-Modified-Since',previous.get('last_modified'))] if value}
-            response = self.client.get(url,headers=headers) if headers else self.client.get(url)
+                     ('If-Modified-Since',previous.get('last_modified'))] if value and previous.get('url')==url}
+            try:
+                response = self.client.get(url,headers=headers) if headers else self.client.get(url)
+            except DataSourceError:
+                if url != SCHEDULE:
+                    raise
+                response_url = NFL_SCHEDULE_MIRROR
+                response = self.client.get(response_url)
         except DataSourceError:
             if season>=active_season('NFL'):
                 raise DataSourceError(f'Current NFL {name} could not be refreshed; analysis requires current source data.')
@@ -200,13 +208,19 @@ class NflModelData:
             header = content.split(b"\n", 1)[0].decode("utf-8-sig").strip()
             if "game_id" not in header:
                 raise DataSourceError("NFL source did not return a game dataset; cached modeling files were preserved.")
-            temporary.replace(path)
+            if url == SCHEDULE and path.exists():
+                columns = ['game_id', 'home_score', 'away_score']
+                previous_games = pd.read_csv(path, usecols=columns, dtype={'game_id': str}).dropna()
+                next_games = pd.read_csv(temporary, usecols=columns, dtype={'game_id': str}).dropna()
+                if not set(previous_games.game_id) <= set(next_games.game_id):
+                    raise DataSourceError('The NFL schedule lost completed games; cached modeling files were preserved.')
+            _retry(lambda: temporary.replace(path))
         finally:
             if temporary:
                 temporary.unlink(missing_ok=True)
         response_headers=getattr(response,'headers',{})
         response_headers=response_headers if isinstance(response_headers,Mapping) else {}
-        atomic_text(metadata, json.dumps({"url": url, "fetched_at": datetime.now(timezone.utc).isoformat(),
+        atomic_text(metadata, json.dumps({"url": response_url, "fetched_at": datetime.now(timezone.utc).isoformat(),
             "sha256": hashlib.sha256(content).hexdigest(),'etag':response_headers.get('ETag'),
             'last_modified':response_headers.get('Last-Modified')}, indent=2))
         return path
@@ -221,6 +235,10 @@ class NflModelData:
         return pd.concat([*frames, recent], ignore_index=True).drop_duplicates(['game_id', 'team'], keep='last'), notices
 
     def prepare(self, seasons, refresh=False):
+        with _PREPARE_LOCK:
+            return self._prepare(seasons, refresh)
+
+    def _prepare(self, seasons, refresh):
         from .history_freshness import active_season, source_fresh
         seasons = sorted(set(seasons))
         if not seasons or any(not isinstance(year, int) or year < 2012 or year > datetime.now().year for year in seasons):
@@ -239,7 +257,7 @@ class NflModelData:
                 if 'game_type' in finals:finals=finals[finals.game_type.ne('PRE')]
                 expected=set(finals.game_id.astype(str))
             if prepared.exists() and manifest_path.exists() and not refresh:
-                manifest = json.loads(manifest_path.read_text())
+                manifest = json.loads(_retry(manifest_path.read_text))
                 if manifest.get("version") == VERSION and source_fresh(prepared,'NFL',year,fetched_at=manifest['prepared_at']):
                     saved=pd.read_csv(prepared, dtype={"game_id": str})
                     if expected<=set(saved.game_id.astype(str)):
@@ -270,7 +288,7 @@ class NflModelData:
                     continue
             else:
                 atomic_text(prepared, frame.to_csv(index=False))
-                sources = [json.loads(path.with_suffix(".source.json").read_text())
+                sources = [json.loads(_retry(path.with_suffix(".source.json").read_text))
                            for path in (schedule_path, pbp_path, box_path, snap_path)]
                 atomic_text(manifest_path, json.dumps({"version": VERSION, "prepared_at": datetime.now(timezone.utc).isoformat(),
                     "season": year, "games": frame["game_id"].nunique(), "sources": sources,

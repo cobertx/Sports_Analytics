@@ -1,5 +1,6 @@
 """Beta-binomial conversion uncertainty and game-level yardage residuals."""
 import numpy as np
+import pandas as pd
 from .errors import UsageOpportunityError
 from .opportunity_model import history_weights, observed
 
@@ -27,6 +28,19 @@ def conversion(frame, success, trial, config, rng, *, adjustment=None, team=None
     return draws, posterior, sample
 
 
+def yardage_history(frame, yards, count, config):
+    if config.sport == 'NFL' and {yards, count} <= set(frame):
+        # Lateral yardage can be credited without a reception or carry. Keep
+        # those box scores available to other fits and omit the undefined rate.
+        events = pd.to_numeric(frame[count], errors='coerce')
+        production = pd.to_numeric(frame[yards], errors='coerce')
+        frame = frame[~(events.eq(0) & production.notna() & production.ne(0)).fillna(False)]
+    sample = observed(frame, [yards, count], config.minimum_games, config.efficiency_window)
+    if sample[count].lt(0).any() or ((sample[count] == 0) & sample[yards].ne(0)).any():
+        raise UsageOpportunityError('Yardage needs nonnegative event counts and zero production at zero events.')
+    return sample
+
+
 def yards_per_event(frame, yards, count, projected_count, config, rng, *, adjustment=None, team=None):
     """Box-score conditional residual bootstrap; not a fake per-play gain feed.
 
@@ -34,9 +48,7 @@ def yards_per_event(frame, yards, count, projected_count, config, rng, *, adjust
     residuals retain asymmetric/explosive-game tails. Counts and yardage may be 0;
     net rushing/receiving yards may be negative. All output is integer settled.
     """
-    sample = observed(frame, [yards, count], config.minimum_games, config.efficiency_window)
-    if sample[count].lt(0).any() or ((sample[count] == 0) & sample[yards].ne(0)).any():
-        raise UsageOpportunityError('Yardage needs nonnegative event counts and zero production at zero events.')
+    sample = yardage_history(frame, yards, count, config)
     positive = sample[sample[count] > 0]
     if positive.empty:
         return np.zeros(config.simulations, dtype=int), dict(rate=0., positive_games=0), sample

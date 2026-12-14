@@ -270,6 +270,19 @@ class AutomaticHistoryChecks(TestCase):
         archive.write_text('game_id,pos_team,size,mean,sum\n11,Home,54,0.3,16.2\n11,Away,52,-0.1,-5.2\n')
         with self.assertRaisesRegex(DataSourceError,'Archived PPA differs'):
             attach_archived_ppa(college,['Home'],2026,archive)
+        new = dict(competition, id='12', date='2026-11-21T18:00:00Z')
+        new_header = dict(header, id='12', competitions=[new])
+        (raw/'espn_box_12.json').write_text(json.dumps(dict(header=new_header,boxscore=boxes)))
+        (raw/'espn_schedule_2026_1_2.json').write_text(json.dumps(
+            [dict(id='11',competitions=[competition]),dict(id='12',competitions=[new])]))
+        with patch('requests.sessions.Session.request',side_effect=AssertionError('Cached backfill must stay offline')):
+            prepare_espn(college,['Home'],'2026-11-22T18:00:00Z',cached_only=True,append_finals=True)
+            prepare_espn(college,['Home'],'2026-11-22T18:00:00Z',cached_only=True,append_finals=True)
+        team = pd.read_csv(college.team_path(2026,'Home'))
+        self.assertEqual(team.game_id.tolist(),[11,11,12,12])
+        self.assertEqual(team.loc[team.game_id.eq(11),'off_ppa'].round(1).tolist(),[.2,-.1])
+        self.assertTrue(team.loc[team.game_id.eq(12),'off_ppa'].isna().all())
+        self.assertEqual(pd.read_csv(college.player_path(2026,'Home')).game_id.tolist(),[11,12])
 
     def test_college_refresh_waits_for_games_and_retries_missing_final_statistics(self):
         from sports_analytics.ncaaf_model_data import school_token
@@ -357,6 +370,29 @@ class AutomaticHistoryChecks(TestCase):
             failed=self.data.load(query,refresh=True)
         self.assertEqual(failed.status,'stale cache')
         self.assertEqual(failed.frame.game_id.tolist(),['one','two'])
+
+    def test_nfl_schedule_outage_cannot_publish_undated_box_scores(self):
+        from sports_analytics.data import NFL_SCHEDULE, NFL_SCHEDULE_MIRROR, load_nfl
+        boxes = SimpleNamespace(text='season_type,week,game_id,team,opponent_team\nREG,1,2026_01_BAL_CLE,BAL,CLE\n')
+        schedule = SimpleNamespace(text='game_id,gameday,away_team,home_team,away_score,home_score\n'
+                                       '2026_01_BAL_CLE,2026-09-12,BAL,CLE,27,20\n')
+        client = Mock()
+        def get(url):
+            if url == NFL_SCHEDULE:
+                raise DataSourceError('Schedule release unavailable')
+            return schedule if url == NFL_SCHEDULE_MIRROR else boxes
+        client.get.side_effect = get
+        query = Query('NFL', 2026, 'team')
+        frame = load_nfl(query, client)
+        self.assertEqual(frame.event_date.iloc[0], pd.Timestamp('2026-09-12', tz='UTC'))
+        self.assertEqual((frame.pf.iloc[0], frame.pa.iloc[0]), (27, 20))
+        with patch('sports_analytics.service.fetch',return_value=frame):
+            self.data.load(query, refresh=True)
+        schedule.text = schedule.text.replace('2026-09-12', '')
+        with patch('sports_analytics.service.fetch',side_effect=lambda q:load_nfl(q,client)):
+            retained = self.data.load(query, refresh=True)
+        self.assertEqual(retained.status, 'stale cache')
+        self.assertEqual(retained.frame.event_date.iloc[0], pd.Timestamp('2026-09-12', tz='UTC'))
 
     def test_nfl_prepared_cache_checks_for_new_finals_even_within_the_ttl(self):
         from sports_analytics.nfl_model_data import NflModelData, VERSION

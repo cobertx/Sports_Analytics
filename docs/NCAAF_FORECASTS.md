@@ -8,6 +8,8 @@ its player boxes for market forecasts.
 
 ## Scope and saved files
 
+When CollegeFootballData is rate-limiting refreshes, the ESPN backfill can append missing current-season finals to a selected school's saved team and player history. It keeps already prepared rows and their recorded data sources. EPA uses a new game only once corresponding validated PPA inputs are available.
+
 Selecting a school prepares the selected season and two prior seasons. Market
 forecasts reuse saved CSVs even when their next refresh is due. Game models
 prepare missing team inputs independently from player boxes. One school's advanced defense supplies its

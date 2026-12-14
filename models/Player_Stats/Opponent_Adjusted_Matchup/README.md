@@ -154,6 +154,8 @@ Negative net yardage remains observed data. A positive expected denominator is
 required for a multiplicative label. The model does not relabel per-game yards
 allowed as a per-carry or per-target defensive efficiency.
 
+The shared NFL per-event simulation omits box-score yardage observations with zero credited receptions or carries, which can occur on laterals. The original workload observations remain available to the matchup model.
+
 ## 4. Positional matchups and sparse samples
 
 NFL RB/WR/TE/QB cohorts are aggregated from actual player rows joined to exact

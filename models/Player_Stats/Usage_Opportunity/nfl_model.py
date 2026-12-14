@@ -4,7 +4,7 @@ Receiver catches/yardage are the common pools for QB completions/passing yards.
 No invented route, snap or red-zone data; TD/order props remain unavailable.
 """
 import numpy as np
-from .efficiency_model import conversion, yards_per_event
+from .efficiency_model import conversion, yardage_history, yards_per_event
 from .opportunity_model import share_rows, allocate, observed
 from .simulation import SimulationResult, team_states, integer_pool
 from .errors import UsageOpportunityError
@@ -45,6 +45,8 @@ def simulate_nfl(players, teams, config, rng, *, adjustment=None, environment=No
                 # are unavailable rather than silently inferred to be zero.
                 observed(frame, ['receptions', 'receiving_yards', 'rushing_yards', 'completions', 'interceptions'],
                          config.minimum_games, config.efficiency_window)
+                yardage_history(frame, 'receiving_yards', 'receptions', config)
+                yardage_history(frame, 'rushing_yards', 'carries', config)
                 ids.append(identity); roles.append(role); frames[identity]=frame; samples[identity]=sample
             except UsageOpportunityError as exc:
                 result.errors[identity] = str(exc)

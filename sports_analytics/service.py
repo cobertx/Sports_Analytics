@@ -102,8 +102,13 @@ class DataService:
         return [row[0] for row in rows]
 
     def compatible(self,query,cached):
-        return not ((query.entity_type=='player' and 'position' not in cached.frame) or 'matchup' not in cached.frame or
-                    (query.sport=='NFL' and query.entity_type=='team' and not {'pf','pa'}<=set(cached.frame)))
+        frame = cached.frame
+        if 'matchup' not in frame or (query.entity_type == 'player' and 'position' not in frame):
+            return False
+        if query.sport not in {'NBA', 'NFL'}:
+            return True
+        required = ['event_date', 'pf', 'pa'] if (query.sport, query.entity_type) == ('NFL', 'team') else ['event_date']
+        return set(required) <= set(frame) and not frame[required].isna().any().any()
 
     def fresh(self,query,cached):
         ttl=self.ttl_hours*3600

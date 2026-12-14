@@ -16,7 +16,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from scripts.callback_fixtures import callback_functions,historical_choices,wire_value
 from sports_analytics.data import DataSourceError,Query,fetch
 from sports_analytics.historical_links import history_href
-from sports_analytics.nba_espn import load,identities,IDENTITIES
+from sports_analytics.nba_espn import final_box,load,identities,IDENTITIES,IDENTITIES_MIRROR
 from sports_analytics.service import DataService
 from app.dashboard import create_app
 from app.sections.historical.callbacks import ALL_TEAMS, career_figure
@@ -121,6 +121,40 @@ class NBASeasonHistoryChecks(TestCase):
             with patch.object(career,'available_seasons') as seasons:
                 with self.assertRaises(DataSourceError):career.load('NBA','espn:3992','James Harden','pts','regular')
                 seasons.assert_not_called()
+
+    def test_registry_mirror_preserves_known_player_ids(self):
+        client=client_for(boxes())
+        primary=client.get.side_effect
+        def get(url):
+            if url==IDENTITIES:
+                raise DataSourceError('Primary registry unavailable')
+            if url==IDENTITIES_MIRROR:
+                return SimpleNamespace(text=REGISTRY)
+            return primary(url)
+        client.get.side_effect=get
+        source=load(self.query,client)
+        self.assertEqual(source[source.entity_name.eq('James Harden')].iloc[0].entity_id,'201935')
+
+    def test_recent_final_requires_matching_scores_and_retains_mixed_kickoff_formats(self):
+        raw=boxes().rename(columns={'home_away':'team_home_away'})
+        sides=[dict(id=team_id,homeAway=venue,score=score,team=dict(abbreviation=team,displayName=team))
+               for team_id,venue,score,team in [('5','away','110','CLE'),('20','home','115','PHI')]]
+        game=dict(id='final',competitors=sides,status={'type':{'name':'STATUS_FINAL'}})
+        event=dict(id='final',date=f'{SEASON}-10-23T23:00Z',competitions=[game])
+        shooting={'fieldGoalsMade-fieldGoalsAttempted':'40-80','threePointFieldGoalsMade-threePointFieldGoalsAttempted':'10-25',
+                  'freeThrowsMade-freeThrowsAttempted':'20-20','offensiveRebounds':'8','defensiveRebounds':'25','turnovers':'10'}
+        def summary_side(side,free_throws):
+            values={**shooting,'freeThrowsMade-freeThrowsAttempted':free_throws}
+            return dict(team=side['team'] | {'id':side['id']},statistics=[dict(name=k,displayValue=v) for k,v in values.items()])
+        summary=dict(header={'competitions':[game]},boxscore={'teams':[summary_side(sides[0],'20-20'),summary_side(sides[1],'25-25')]})
+        final=pd.DataFrame(final_box(event,summary,'team'))
+        with patch('sports_analytics.nba_espn.recent_final_boxes',return_value=final):
+            source=load(Query('NBA',SEASON,'team'),client_for(raw))
+        self.assertEqual(source.event_date.isna().sum(),0)
+        self.assertEqual(source.loc[source.game_id.eq('espn:final'),'pts'].tolist(),[110,115])
+        summary['boxscore']['teams'].pop()
+        with self.assertRaises(ValueError):
+            final_box(event,summary,'team')
 
     def test_current_season_uses_published_boxes_before_slow_nba_stats(self):
         client=client_for(boxes())

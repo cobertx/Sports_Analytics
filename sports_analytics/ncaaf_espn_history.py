@@ -86,8 +86,8 @@ def observed_box(game_id, year, school_id, payload, names):
     return game, dict(id=game_id, teams=teams), dict(id=game_id, teams=[dict(team=schools[school_id], categories=players)])
 
 
-def prepare_espn(college, displays, start, *, cached_only=False):
-    """Populate missing school-season CSVs and retain existing prepared data."""
+def prepare_espn(college, displays, start, *, cached_only=False, append_finals=False):
+    """Populate missing school-season CSVs or append newly completed games."""
     raw = college.directory / 'raw'
     catalog = json.loads((college.directory / 'schools.json').read_text(encoding='utf-8'))
     names = {str(team['id']): team['school'] for team in catalog if team.get('id')}
@@ -98,7 +98,7 @@ def prepare_espn(college, displays, start, *, cached_only=False):
 
     def source(name, endpoint, params):
         path = raw / name
-        if path.is_file():
+        if path.is_file() and (cached_only or not append_finals or 'schedule' not in endpoint):
             return json.loads(path.read_text(encoding='utf-8'))
         if cached_only:
             raise DataSourceError(f'Missing saved ESPN archive {name}.')
@@ -112,9 +112,10 @@ def prepare_espn(college, displays, start, *, cached_only=False):
         for display in displays:
             school = college.resolve_school(display)
             school_id = ids[school]
-            for year in seasons_for_start(start):
+            seasons = seasons_for_start(start)
+            for year in seasons[-1:] if append_finals else seasons:
                 paths = [college.team_path(year, school), college.player_team_path(year, school), college.player_path(year, school)]
-                if all(path.is_file() for path in paths):
+                if not append_finals and all(path.is_file() for path in paths):
                     continue
                 game_ids = set()
                 for phase in (2, 3):
@@ -123,6 +124,16 @@ def prepare_espn(college, displays, start, *, cached_only=False):
                     game_ids.update(str(event['id']) for event in schedule
                                     if event['competitions'][0]['status']['type']['completed'] is True
                                     and pd.Timestamp(event['competitions'][0]['date']) < before)
+                existing = {}
+                if append_finals:
+                    for path in paths:
+                        if path.is_file():
+                            existing[path] = pd.read_csv(path, dtype={'game_id': str, 'entity_id': str, 'team_id': str})
+                    if len(existing) == len(paths):
+                        game_ids.difference_update(set.intersection(*(set(frame.game_id) for frame in existing.values())))
+                    if not game_ids:
+                        report.append(f'{school} {year}: saved history covers all completed ESPN games.')
+                        continue
 
                 def load(game_id):
                     try:
@@ -143,14 +154,24 @@ def prepare_espn(college, displays, start, *, cached_only=False):
                     athletes = model_frame(athletes)
                 for path, frame, keys in zip(paths, (paired, totals, athletes),
                                              (['game_id', 'team'], ['game_id', 'team'], ['game_id', 'entity_id'])):
-                    if frame.empty or path.exists():
+                    if frame.empty or (path.is_file() and not append_finals):
                         continue
-                    save_results(path, frame.assign(history_source='ESPN'), keys)
+                    rows = frame.assign(history_source='ESPN')
+                    if path in existing:
+                        previous = existing[path]
+                        rows = rows[~rows.game_id.isin(previous.game_id)]
+                        if rows.empty:
+                            continue
+                        rows = pd.concat([previous, rows], ignore_index=True)
+                    save_results(path, rows, keys)
                     if path == paths[0]:
-                        manifest = dict(version=1, school=school, season=year, games=frame.game_id.nunique(),
-                                        fetched_at=datetime.now(timezone.utc).isoformat(), source='ESPN completed team boxes',
+                        metadata = path.with_suffix('.manifest.json')
+                        manifest = json.loads(metadata.read_text(encoding='utf-8')) if append_finals and metadata.is_file() else {}
+                        manifest.setdefault('source','ESPN completed team boxes')
+                        manifest.update(version=1, school=school, season=year, games=rows.game_id.nunique(),
+                                        fetched_at=datetime.now(timezone.utc).isoformat(),
                                         availability='Game start + 8 hours unless the final was already observed')
-                        atomic_text(path.with_suffix('.manifest.json'), json.dumps(manifest, indent=2))
+                        atomic_text(metadata, json.dumps(manifest, indent=2))
                 report.append(f'{school} {year}: {paired.game_id.nunique() if not paired.empty else 0} paired games, '
                               f'{len(athletes)} player rows, {len(game_ids) - len(available)} incomplete boxes skipped.')
     return report
@@ -214,10 +235,12 @@ def main():
     parser.add_argument('--teams', nargs='+', required=True)
     parser.add_argument('--start', required=True, help='Matchup start with timezone.')
     parser.add_argument('--cached-only', action='store_true')
+    parser.add_argument('--append-finals', action='store_true')
     parser.add_argument('--ppa-archive', type=Path, help='School-season CFBD play-archive aggregates to validate and attach.')
     args = parser.parse_args()
     college = NcaafModelData()
-    for message in prepare_espn(college, args.teams, args.start, cached_only=args.cached_only):
+    for message in prepare_espn(college, args.teams, args.start, cached_only=args.cached_only,
+                                append_finals=args.append_finals):
         print(message)
     if args.ppa_archive:
         for message in attach_archived_ppa(college, args.teams, seasons_for_start(args.start)[-1], args.ppa_archive):

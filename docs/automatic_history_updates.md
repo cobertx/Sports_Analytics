@@ -16,6 +16,20 @@ Refresh failures preserve saved data for inspection, but current forecast paths 
 
 Inspect `data/cache/history_updates.json` or the dashboard's `/api/history-updates` endpoint for each source's last attempt, last success, latest available game, pending state and error. Windows Task Scheduler reports the unattended worker's exit result. A nonzero exit means at least one source needs retry.
 
+## NBA source coverage
+
+Current-season box history starts with the ESPN SportsDataverse release. The updater also checks the recent ESPN scoreboard and fills pending archive releases with final box scores. Both team scores must agree with the final game header. Player boxes require matching scoring and shooting totals before the appearances can enter history. If the NBA identity registry's primary URL fails, the loader checks its mirror before falling back to ESPN IDs. The usual completeness checks protect saved appearances and first-seen availability. NBA EPA additionally requires the possession and play-by-play archives and can lag the box-score methods when events are still unpublished or fail reconciliation.
+
+## NFL source coverage
+
+Weekly player and team boxes join to the official nflverse schedule release. The source repository provides a fallback copy. A box refresh is successful only when every game has a schedule date, and every team box also requires its final points for and against. A failed refresh preserves the saved data. The prepared forecast pipeline verifies final scores against play-by-play and preserves the previously published schedule when a replacement drops completed games.
+
+## College football source coverage
+
+When CollegeFootballData rate-limits a refresh, the ESPN backfill can append missing current-season finals for specific schools. Run `python -m sports_analytics.ncaaf_espn_history --append-finals --teams "North Texas" UTSA --start <timezone-aware-cutoff>` for the affected schools. The backfill keeps existing team and player rows and their original availability. ESPN supplies final scores, team opportunity totals and player boxes. EPA still needs validated CollegeFootballData PPA for those games.
+
+## Running the updater manually
+
 Run a manual catch-up from the workspace:
 
 ```powershell

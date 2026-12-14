@@ -175,6 +175,8 @@ not multiply independent marginal prop probabilities to form combinations.
 
 ## 5. NFL generation
 
+NFL boxes can credit lateral yardage without a carry or reception. The per-event yardage fit skips those metric observations and keeps the same minimum number of usable games. The box score remains available for workload and conversion estimates.
+
 `nfl_model.py` uses team attempts, carries and sacks as a consistent observed
 offensive-play accounting baseline. Historical carries already include recorded
 QB scrambles and kneel-downs. Dropback probability is

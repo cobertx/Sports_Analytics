@@ -82,6 +82,10 @@ def implementation_notes(method, sport, folder):
         readiness = folder / 'NBA_EPA_SETUP.md'
         sources.append(readiness)
         selected.update(chapters(readiness.read_text(encoding='utf-8')))
+    history = ROOT / 'docs/automatic_history_updates.md'
+    coverage = f'{sport} source coverage'
+    selected[coverage] = chapters(history.read_text(encoding='utf-8'))[coverage]
+    sources.append(history)
     return format_chapters(selected), sources
 
 

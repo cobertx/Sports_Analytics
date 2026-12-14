@@ -33,6 +33,8 @@ SOURCES = {
     "NFL": ("nflverse", "https://github.com/nflverse/nflverse-data"),
     "NCAAF": ("CollegeFootballData", "https://collegefootballdata.com"),
 }
+NFL_SCHEDULE = "https://github.com/nflverse/nflverse-data/releases/download/schedules/games.csv"
+NFL_SCHEDULE_MIRROR = "https://raw.githubusercontent.com/nflverse/nfldata/refs/heads/master/data/games.csv"
 PLAYER_SPORTS = {"NBA", "NFL"}
 META = ["sport", "season", "season_type", "game_id", "event_date", "week",
         "team", "opponent", "entity_type", "entity_id", "entity_name", "position", "matchup"]
@@ -147,7 +149,7 @@ def normalize(frame, query):
         frame[column] = frame[column].astype("string")
     if frame[["game_id", "entity_id", "entity_name"]].isna().any().any():
         raise DataSourceError("The source response is missing required game or entity identifiers.")
-    frame["event_date"] = pd.to_datetime(frame["event_date"], errors="coerce", utc=True)
+    frame["event_date"] = pd.to_datetime(frame["event_date"], errors="coerce", utc=True, format="mixed")
     frame["week"] = pd.to_numeric(frame["week"], errors="coerce")
     stats = [c for c in frame if c not in META and pd.api.types.is_numeric_dtype(frame[c])]
     stats = [c for c in stats if frame[c].notna().any()]
@@ -217,6 +219,13 @@ def nfl_team_scoring(frame, schedule):
     return result
 
 
+def nfl_schedule_response(client):
+    try:
+        return client.get(NFL_SCHEDULE)
+    except DataSourceError:
+        return client.get(NFL_SCHEDULE_MIRROR)
+
+
 def load_nfl(query, client):
     kind = query.entity_type
     url = f"https://github.com/nflverse/nflverse-data/releases/download/stats_{kind}/stats_{kind}_week_{query.season}.csv"
@@ -242,17 +251,16 @@ def load_nfl(query, client):
         # The nflverse game ID encodes away/home order; dates come from its schedule.
         parts = frame["game_id"].str.split("_")
         frame["matchup"] = parts.str[-2] + " @ " + parts.str[-1]
-        schedule = None
         try:
-            schedule = pd.read_csv(StringIO(client.get(
-                "https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv").text),
+            schedule = pd.read_csv(StringIO(nfl_schedule_response(client).text),
                 dtype={"game_id": str}, usecols=lambda column: column in {
                     "game_id", "gameday", "away_team", "home_team", "home_score", "away_score"})
-            dates = schedule.drop_duplicates("game_id").set_index("game_id")["gameday"]
-            frame["event_date"] = frame["game_id"].map(dates)
-        except (DataSourceError, KeyError, ValueError):
-            # A failed schedule download must never invent dates or discard box scores.
-            frame["event_date"] = None
+            dates = schedule.drop_duplicates("game_id", keep=False).set_index("game_id")["gameday"]
+            frame["event_date"] = pd.to_datetime(frame["game_id"].map(dates), utc=True, errors="coerce")
+        except (DataSourceError, KeyError, ValueError) as exc:
+            raise DataSourceError("The NFL schedule could not be loaded. Saved results were preserved.") from exc
+        if frame["event_date"].isna().any():
+            raise DataSourceError("The NFL schedule is missing dates for published box scores. Saved results were preserved.")
         excluded = set(META) | {"player_id", "player_name", "player_display_name",
                                 "headshot_url", "position", "position_group", "recent_team",
                                 "opponent_team", "jersey_number"}
@@ -262,6 +270,8 @@ def load_nfl(query, client):
         frame = pd.concat([frame, pd.DataFrame(stats, index=raw.index)], axis=1)
         if kind == "team":
             frame = nfl_team_scoring(frame, schedule)
+            if frame[["pf", "pa"]].isna().any().any():
+                raise DataSourceError("The NFL schedule is missing final scores for published boxes. Saved results were preserved.")
     except (KeyError, ValueError, pd.errors.ParserError) as exc:
         raise DataSourceError("nflverse returned an unexpected schema. Its dataset may have changed.") from exc
     result = normalize(frame, query)

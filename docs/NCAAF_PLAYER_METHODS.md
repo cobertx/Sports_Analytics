@@ -8,6 +8,8 @@ Forecast Method independently controls PPP/EPA/ELO for spreads and totals.
 
 ## Inputs and saved-data reuse
 
+The ESPN backfill can append missing current-season finals when CollegeFootballData is rate-limited. It imports completed team opportunity totals and recorded player statistics while retaining already prepared observations and their availability.
+
 `NcaafModelData.prepare_player_inputs` requests CFBD `/games/teams` only for
 the two matchup schools, the current football season and two prior seasons.
 It reuses saved `/games` schedules and writes paired, official totals to

@@ -8,7 +8,7 @@ Use Weighted Historical Performance as a transparent benchmark for NBA player pr
 
 ### Implementation
 
-Prepare NBA player-game box scores, resolve player and team identity, and restrict records to those available before the saved quote cutoff. The shared WHP engine fits weighted production or workload estimates and uses earlier forecast errors for uncertainty. The prediction service records probabilities, fair odds, edge, inputs, and the saved snapshot identity.
+Prepare NBA player-game box scores, supplement the bulk archive with reconciled recent ESPN finals, and resolve player and team identity before applying the saved quote cutoff. The shared WHP engine fits weighted production or workload estimates and uses earlier forecast errors for uncertainty. The prediction service records probabilities, fair odds, edge, inputs, and the saved snapshot identity.
 
 ## WHP NFL
 
@@ -16,7 +16,7 @@ Use Weighted Historical Performance as a baseline for football volume, yardage, 
 
 ### Implementation
 
-The NFL history adapter supplies saved player boxes and workload fields. WHP uses expected workload where the market supports it and a weighted direct estimate where applicable. The pricing layer uses observed forecast errors and separates pushes from wins and losses at an integer line. Verify source availability and sample eligibility before interpreting a missing estimate.
+The NFL history adapter supplies saved player boxes and workload fields after validating the game dates against the nflverse schedule. WHP uses expected workload where the market supports it and a weighted direct estimate where applicable. The pricing layer uses observed forecast errors and separates pushes from wins and losses at an integer line. Verify source availability and sample eligibility before interpreting a missing estimate.
 
 ## WHP NCAAF
 
@@ -24,7 +24,7 @@ Use Weighted Historical Performance to benchmark player props for the selected c
 
 ### Implementation
 
-Prepare saved college boxes and relevant transfer data. The college adapter supplies scoped player history to WHP and uses point-in-time eligibility. Missing school-season files can be backfilled with completed ESPN player boxes and observed athlete IDs. The saved-game prediction service prices supported props after the same college coverage checks.
+Prepare saved college boxes and relevant transfer data. The college adapter supplies scoped player history to WHP and uses point-in-time eligibility. Completed ESPN player boxes and observed athlete IDs can fill missing school-season files or append missing current-season games. The saved-game prediction service prices supported props after the same college coverage checks.
 
 ## UO NBA
 
@@ -40,7 +40,7 @@ Usage & Opportunity models the path from team plays to pass or rush volume, play
 
 ### Implementation
 
-The NFL adapter prepares ordered team and player history. Team play and play-type scenarios feed position-appropriate carries, attempts, targets and receiving opportunities, then apply sampled efficiency and yardage. The saved-market service derives prop probabilities and fair odds from the simulated distribution at the recorded line.
+The NFL adapter prepares ordered team and player history. Team play and play-type scenarios feed position-appropriate carries, attempts, targets and receiving opportunities, then apply sampled efficiency and yardage. The per-event fit skips lateral yardage with zero credited receptions or carries. The saved-market service derives prop probabilities and fair odds from the simulated distribution at the recorded line.
 
 ## UO NCAAF
 
@@ -64,7 +64,7 @@ Opponent-Adjusted Matchup separates defensive effects on how many chances an off
 
 ### Implementation
 
-Fit chronological schedule-adjusted actual-versus-expected football components from saved team and player data. Neutralize prior performance before applying the upcoming defense's shrunk effect once. The NFL implementation uses position-aware profiles where eligible and passes adjusted opportunity and efficiency distributions to prop pricing.
+Fit chronological schedule-adjusted actual-versus-expected football components from saved team and player data. Neutralize prior performance before applying the upcoming defense's shrunk effect once. The NFL implementation uses position-aware profiles where eligible. Its shared yardage simulation requires credited receptions or carries for observations with nonzero yards.
 
 ## OAM NCAAF
 
@@ -88,7 +88,7 @@ Pace & Game Environment examines how team volume and lead or trail scenarios aff
 
 ### Implementation
 
-The NFL path uses saved play-by-play to identify play types, sacks and scrambles when available, and labels the team box-score fallback. It fits regulation volume, samples paired opponent scenarios and allocates opportunities under the simulated game script. Prop probabilities come from the final seeded distribution.
+The NFL path uses saved play-by-play to identify play types, sacks and scrambles when available, and labels the team box-score fallback. It fits regulation volume, samples paired opponent scenarios and allocates opportunities under the simulated game script. The per-event yardage fit skips lateral yardage with zero credited receptions or carries. Prop probabilities come from the final seeded distribution.
 
 ## PGE NCAAF
 

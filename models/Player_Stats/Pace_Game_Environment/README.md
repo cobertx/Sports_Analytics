@@ -227,6 +227,8 @@ root of event count. Negative yardage remains possible. QB completions exactly
 equal generated receiver catches across quoted players and Other; QB passing
 yards equal receiver yardage. Interceptions cannot exceed incompletions.
 
+NFL lateral yardage without a credited reception or carry is retained in the box history and excluded from the shared per-event yardage fit.
+
 The paper's attempt example is 65 * 0.59 * (1 - 0.07 - 0.05 - 0.01) = 33.3645.
 The model estimates these rates from history rather than reusing the example.
 TD, anytime, first/last scorer and scorer-order markets remain unavailable:

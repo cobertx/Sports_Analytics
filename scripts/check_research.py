@@ -40,6 +40,25 @@ def callbacks_for(service):
 
 
 class ResearchChecks(TestCase):
+    def test_nfl_lateral_yardage_is_excluded_from_the_per_event_fit(self):
+        from models.Player_Stats.Usage_Opportunity.config import UsageOpportunityConfig
+        from models.Player_Stats.Usage_Opportunity.efficiency_model import yards_per_event
+        from models.Player_Stats.Usage_Opportunity.errors import UsageOpportunityError
+
+        config = UsageOpportunityConfig.for_sport('NFL')
+        history = pd.DataFrame(dict(game_id=list('abcd'), event_date=pd.date_range('2026-11-01', periods=4, tz='UTC'),
+                                    receptions=[2, 0, 0, 1], receiving_yards=[20, 0, 80, -1]))
+        counts = np.ones(config.simulations, dtype=int)
+        counts[0] = 0
+        rng = np.random.default_rng(config.seed)
+        outcomes, fit, sample = yards_per_event(history, 'receiving_yards', 'receptions', counts, config, rng)
+        self.assertEqual(sample.game_id.tolist(), ['a', 'b', 'd'])
+        self.assertEqual(history.receiving_yards.tolist(), [20, 0, 80, -1])
+        self.assertEqual(fit['positive_games'], 2)
+        self.assertEqual(outcomes[0], 0)
+        with self.assertRaisesRegex(UsageOpportunityError, 'only 2 available'):
+            yards_per_event(history.iloc[:3], 'receiving_yards', 'receptions', counts, config, rng)
+
     def test_simulation_mass_counts_match_sorted_reference(self):
         from models.Player_Stats.Usage_Opportunity.distributions import UsageOpportunityForecast
 
