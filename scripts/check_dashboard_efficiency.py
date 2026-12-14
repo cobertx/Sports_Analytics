@@ -51,8 +51,8 @@ class GameDataMonitorChecks(TestCase):
     def test_nba_quick_scan_reads_validated_history_without_waiting_for_refresh(self):
         data = DataService()
         query = Query('NBA', 2026, 'team', 'regular')
-        dataset = Dataset(data.key(query), pd.DataFrame({'matchup':['CHI @ IND']}),
-                          'Saved box scores', '2026-11-27T00:00:00+00:00', 'cached')
+        frame = pd.DataFrame({'matchup': ['CHI @ IND'], 'event_date': [pd.Timestamp('2026-11-25T00:00:00Z')]})
+        dataset = Dataset(data.key(query), frame, 'Saved box scores', '2026-11-27T00:00:00+00:00', 'cached')
         with patch.object(data,'read',return_value=dataset) as read, patch.object(data,'fresh',return_value=False), \
              patch.object(data,'_load',side_effect=DataSourceError('The public source is unavailable.')) as fetch:
             result = run_forecasts({'team':lambda:data.load(query)}, 'NBA', use_saved_history=True)['team']
