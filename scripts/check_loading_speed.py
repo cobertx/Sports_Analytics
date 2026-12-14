@@ -99,16 +99,31 @@ class LoadingSpeedChecks(TestCase):
     def test_cold_history_source_failure_stops_pending_and_refresh_can_retry(self):
         service=DataService(self.root/'cold.sqlite3');self.queue(service)
         query=Query('NBA',2025,'player')
-        with patch('sports_analytics.service.fetch',side_effect=DataSourceError('Source offline')):
-            self.assertEqual(service.load(query,local_first=True).status,'loading cache')
+        release=Event()
+
+        def unavailable(_):
+            if not release.wait(5):
+                raise AssertionError('Source was not released')
+            raise DataSourceError('Source offline')
+
+        with patch('sports_analytics.service.fetch',side_effect=unavailable) as source:
+            try:
+                self.assertEqual(service.load(query,local_first=True).status,'loading cache')
+            finally:
+                release.set()
             service._refresh.tasks.join()
             with self.assertRaisesRegex(DataSourceError,'Source offline'):service.load(query,local_first=True)
-        frame=pd.DataFrame(dict(entity_id=['1'],position=['G'],matchup=['A @ B'],pts=[20]))
-        with patch('sports_analytics.service.fetch',return_value=frame):
+            source.assert_called_once_with(query)
+        frame=pd.DataFrame(dict(entity_id=['1'],position=['G'],matchup=['A @ B'],game_id=['001'],pts=[20],
+                                event_date=pd.to_datetime(['2025-10-20'],utc=True)))
+        with patch('sports_analytics.service.fetch',return_value=frame) as source:
             refreshed=service.load(query,refresh=True,local_first=True)
             self.assertEqual(refreshed.status,'downloaded')
-            self.assertNotIn('available_at',refreshed.frame)
-        self.assertEqual(service.load(query,local_first=True).frame.pts.iloc[0],20)
+            cached=service.load(query,local_first=True)
+            self.assertEqual(cached.status,'cached')
+            self.assertEqual(cached.frame.pts.tolist(),[20])
+            self.assertEqual(cached.revision,refreshed.revision)
+            source.assert_called_once_with(query)
 
     def test_nba_shows_selected_season_while_older_saved_games_load(self):
         service, query, frame = self.history()
