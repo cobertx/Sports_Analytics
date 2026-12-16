@@ -6,6 +6,7 @@ future lineups, action outcomes and target pace never enter a prediction.
 """
 
 from dataclasses import dataclass
+from hashlib import sha256
 import math
 
 import numpy as np
@@ -159,24 +160,29 @@ class NBAEPAModel(NBAPPPModel):
                            "home_error": float(h.points-means[0]), "away_error": float(a.points-means[1])})
         return errors
 
+    def _epv_calibration(self, history, dataset, state_key):
+        folds = CalibrationRows(history)
+        weeks = history.event_date.dt.strftime("%G-%V")
+        def evaluate(held):
+            cutoff = held.event_date.min()
+            training = folds.before(cutoff)
+            if training.game_id.nunique() < self.config.minimum_training_games:
+                return []
+            return cached_calculation(self, 'epv_validation_fold', lambda: (folds.key(training), folds.key(held), cutoff, state_key),
+                lambda: self._validation_fold(training, held, cutoff, dataset, state_key))
+        return calibration_tail(history, weeks, self.config.maximum_calibration_games, evaluate)
+
     def predict(self, dataset, home_team, away_team, as_of, neutral=False):
         history = self._history(dataset.games, as_of)
         required = {"offensive_points", "additional_points", "offensive_possessions", "defensive_possessions"} | {prefix+x for prefix in ("start_", "def_start_") for x in FEATURES}
         if not required <= set(history) or not np.isfinite(history[sorted(required)].to_numpy(float)).all():
             raise PPPError("Prepare reconciled NBA EPV states and possession contexts before fitting EPA.")
-        # The changing dataset.games is already represented by each training
-        # frame. Fingerprint the shared sufficient statistics once per forecast.
-        state_key = fingerprint((dataset.game_ids, dataset.state_xx, dataset.state_xy))
-        folds = CalibrationRows(history)
-        weeks = history.event_date.dt.strftime("%G-%V")
-        def evaluate(held):
-            cutoff = held.event_date.min()
-            training = history[history.available_at.lt(cutoff) & history.event_date.lt(cutoff)]
-            if training.game_id.nunique() < self.config.minimum_training_games:
-                return []
-            return cached_calculation(self, 'epv_validation_fold', lambda: (folds.key(training), folds.key(held), cutoff, state_key),
-                lambda: self._validation_fold(training, held, cutoff, dataset, state_key))
-        errors = calibration_tail(history, weeks, self.config.maximum_calibration_games, evaluate)
+        # Include game ordering and both state arrays without traversing the
+        # complete ID list again for every week in this calibration.
+        states = fingerprint((dataset.game_ids, dataset.state_xx, dataset.state_xy))
+        state_key = sha256(repr(states).encode()).digest()
+        errors = cached_calculation(self, 'epv_calibration', (history, state_key),
+                                    lambda: self._epv_calibration(history, dataset, state_key))
         if len(errors) < self.config.minimum_calibration_games:
             raise PPPError(f"NBA EPA needs {self.config.minimum_calibration_games} chronological validation games; found {len(errors)}.")
         residuals = np.asarray([[x["home_error"],x["away_error"]] for x in errors])

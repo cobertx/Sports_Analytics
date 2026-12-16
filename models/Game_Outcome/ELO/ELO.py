@@ -19,11 +19,11 @@ if __name__ == "__main__":
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from models.replay import CalibrationRows, FoldTeamStats, replay_memoized
+from models.replay import CalibrationRows, FoldTeamStats, replay_instance, replay_memoized, reverse_dates
 from models.season_weights import calendar_weights, season_ids
 from models.weighted_design import normal_equations
 from models.Game_Outcome.PPP.PPP import PPPError, PPPForecast
-from models.Game_Outcome.PPP.NBA_PPP import NBAPPPForecast, NBAPPPModel
+from models.Game_Outcome.PPP.NBA_PPP import NBAPPPForecast, NBAPPPModel, opposite_sides
 
 
 class ELOError(PPPError):
@@ -105,6 +105,12 @@ def reconcile_scores(total, margin):
     return np.asarray([(total + margin) / 2, (total - margin) / 2])
 
 
+class _EloPrefix:
+    """One run-local checkpoint before the final block of complete event dates."""
+    def __init__(self, config):
+        self.games = None
+
+
 class ELOModel:
     def __init__(self, config=None):
         self.config = config or ELOConfig()
@@ -141,15 +147,15 @@ class ELOModel:
                 not frame.neutral.isin([0, 1]).all() or
                 not np.allclose(frame.offensive_points + frame.non_offensive_points, frame.points)):
             raise ELOError("ELO requires positive opportunities and reconciled scoring components.")
-        paired = frame.merge(frame, on="game_id", suffixes=("", "_other"))
-        paired = paired[paired.team.ne(paired.team_other)]
-        if (not np.allclose(paired.offensive_drives, paired.defensive_drives_other) or
-                not paired.season.eq(paired.season_other).all() or
-                not paired.neutral.eq(paired.neutral_other).all() or
-                not paired.available_at.eq(paired.available_at_other).all()):
+        # The shared history validator already checked pair alignment.
+        other = opposite_sides(frame)
+        if (not np.allclose(frame.offensive_drives, other.defensive_drives) or
+                not frame.season.eq(other.season).all() or
+                not frame.neutral.eq(other.neutral).all() or
+                not frame.available_at.eq(other.available_at).all()):
             raise ELOError("ELO paired games disagree on volume, season, venue or availability.")
         if self.config.sport == "NFL" and (not np.isfinite(frame.week.to_numpy(float)).all() or
-                not paired.week.eq(paired.week_other).all()):
+                not frame.week.eq(other.week).all()):
             raise ELOError("NFL ELO requires consistent game weeks.")
         return frame
 
@@ -180,21 +186,46 @@ class ELOModel:
         columns = ["event_date", "game_id", "season", "team", "opponent", "neutral",
                    "points", "points_allowed", "available_at"]
         games = history.loc[history.is_home.eq(1), columns].sort_values(["event_date", "game_id"])
-        for when, group in groupby(games.itertuples(index=False), key=attrgetter("event_date")):
-            publish(when)
-            dated_games = list(group)
-            for season in sorted({game.season for game in dated_games}):
-                transition(int(season))
-            for h in dated_games:
-                home, away = ratings.get(h.team, 1500.), ratings.get(h.opponent, 1500.)
-                probability = elo_probability(home, away, 0 if h.neutral else self.config.home_elo, self.config.elo_scale)
-                result = .5 if h.points == h.points_allowed else float(h.points > h.points_allowed)
-                pending.append((h.available_at, h.team, h.opponent, self.config.k_factor * (result-probability)))
+        def advance(rows):
+            for when, group in groupby(rows.itertuples(index=False), key=attrgetter("event_date")):
+                publish(when)
+                dated_games = list(group)
+                for season in sorted({game.season for game in dated_games}):
+                    transition(int(season))
+                for h in dated_games:
+                    home, away = ratings.get(h.team, 1500.), ratings.get(h.opponent, 1500.)
+                    probability = elo_probability(home, away, 0 if h.neutral else self.config.home_elo, self.config.elo_scale)
+                    result = .5 if h.points == h.points_allowed else float(h.points > h.points_allowed)
+                    pending.append((h.available_at, h.team, h.opponent, self.config.k_factor * (result-probability)))
+
+        # Neighboring folds often differ by only a handful of games. Align
+        # blocks to a whole date and compare every consumed field before reuse.
+        # Save pending changes too, before publishing at the forecast cutoff.
+        boundary = ((len(games) - 1) // 256) * 256
+        if boundary > 0:
+            split = games.event_date.searchsorted(games.event_date.iloc[boundary])
+            prefix = games.iloc[:split]
+            checkpoint = replay_instance(_EloPrefix, self.config)
+            if prefix.equals(checkpoint.games):
+                ratings = checkpoint.ratings.copy()
+                pending = checkpoint.pending.copy()
+                current_season = checkpoint.season
+            else:
+                advance(prefix)
+                checkpoint.games = prefix.copy()
+                checkpoint.ratings = ratings.copy()
+                checkpoint.pending = pending.copy()
+                checkpoint.season = current_season
+            games = games.iloc[split:]
+        advance(games)
         publish(pd.Timestamp(cutoff))
         transition(self._season(pd.Timestamp(cutoff)))
         return ratings
 
     @replay_memoized
+    def _forecast_fit(self, history, cutoff):
+        return self._fit(history, cutoff)
+
     def _fit(self, history, cutoff):
         if history.game_id.nunique() < self.config.minimum_training_games:
             raise ELOError("Not enough earlier league games for ELO/power fitting.")
@@ -350,15 +381,20 @@ class ELOModel:
         history = self._history(observations, as_of)
         return self._predict_history(history, home_team, away_team, as_of, neutral)
 
-    def _predict_history(self, history, home_team, away_team, as_of, neutral):
+    @replay_memoized
+    def _calibration(self, history):
         folds = CalibrationRows(history)
         errors = []
-        grouping = [history.season, history.week] if self.config.sport in {"NFL", "NCAAF"} else history.event_date
+        if self.config.sport == "NBA":
+            batches = reverse_dates(history)
+        else:
+            weeks = history.groupby([history.season, history.week], sort=True)
+            batches = (held for _, held in reversed(list(weeks)))
         # Only the latest eligible calibration pairs are needed. Evaluate folds
         # newest-first, while each fit still sees strictly earlier information.
-        for _, held in reversed(list(history.groupby(grouping, sort=True))):
+        for held in batches:
             cutoff = held.event_date.min()
-            training = history[history.available_at.lt(cutoff) & history.event_date.lt(cutoff)]
+            training = folds.before(cutoff)
             if training.game_id.nunique() < self.config.minimum_training_games:
                 continue
             errors.extend(folds.fold(self,self._validation_fold,training,held,cutoff))
@@ -367,8 +403,11 @@ class ELOModel:
         errors = sorted(errors, key=lambda row: (row["date"], row["game_id"]))[-self.config.maximum_calibration_games:]
         if len(errors) < self.config.minimum_calibration_games:
             raise ELOError(f"ELO requires {self.config.minimum_calibration_games} chronological calibration games; found {len(errors)}.")
-        calibrated = self._calibrate(errors)
-        raw = self._raw(history, self._fit(history, as_of), home_team, away_team, as_of, neutral)
+        return errors, self._calibrate(errors)
+
+    def _predict_history(self, history, home_team, away_team, as_of, neutral):
+        errors, calibrated = self._calibration(history)
+        raw = self._raw(history, self._forecast_fit(history, as_of), home_team, away_team, as_of, neutral)
         p = raw["elo_probability"]
         logit = calibrated["logistic"][0]+calibrated["logistic"][1]*math.log(p/(1-p))
         p = 1/(1+math.exp(-max(-20., min(20., logit))))

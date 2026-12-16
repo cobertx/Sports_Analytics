@@ -150,14 +150,28 @@ def replay_memoized(function):
 class CalibrationRows:
     """Use precomputed row hashes for unmodified subsets of one fold source."""
     def __init__(self,frame):
+        self.frame=frame
         self.index=frame.index
         self.hashes=None
+        self.events=pd.DatetimeIndex(frame.event_date)
+        self.available=pd.DatetimeIndex(frame.available_at)
         if _active.get() is not None and self.index.is_unique:
             try:self.hashes=pd.util.hash_pandas_object(frame,index=True).to_numpy()
             except (TypeError,ValueError):pass
 
+    def before(self,cutoff):
+        """Retain the strict publication test even within a sorted event prefix."""
+        if not self.events.is_monotonic_increasing:
+            return self.frame.loc[(self.events<cutoff)&(self.available<cutoff)]
+        end=self.events.searchsorted(cutoff,side='left')
+        rows=self.frame.iloc[:end]
+        eligible=self.available[:end]<cutoff
+        return rows if eligible.all() else rows.iloc[eligible]
+
     def key(self,rows):
         if self.hashes is None:return rows
+        if rows.index.equals(self.index[:len(rows)]):
+            return frame_key(rows,self.hashes[:len(rows)])
         positions=self.index.get_indexer(rows.index)
         if (positions<0).any():return rows
         return frame_key(rows,self.hashes[positions])
@@ -202,6 +216,15 @@ class FoldTeamStats:
         return self.averages[key]
 
 
+def repository_scope(sport, start, teams):
+    """Identify the seasonal source files used by the replay repositories."""
+    if sport == 'NCAAF':
+        from sports_analytics.ncaaf_model_data import seasons_for_start
+        return sport, tuple(seasons_for_start(start)), tuple(teams)
+    from models.Player_Stats.Weighted_Historical_Performance.historical_data import seasons_for
+    return sport, tuple(seasons_for(sport, start)), ()
+
+
 def replay_repository(function):
     """Load the same saved seasonal sources once, then filter at each cutoff.
 
@@ -213,17 +236,23 @@ def replay_repository(function):
         cache = _active.get()
         if cache is None:
             return function(self, sport, start, teams)
-        from models.Player_Stats.Weighted_Historical_Performance.historical_data import seasons_for
-        if sport == 'NCAAF':
-            from sports_analytics.ncaaf_model_data import seasons_for_start
-            years = seasons_for_start(start)
-        else:
-            years = seasons_for(sport, start)
-        # NBA/NFL repositories read league-wide seasons regardless of matchup.
-        cohort = tuple(teams) if sport == 'NCAAF' else ()
-        key = (self, function.__qualname__, sport, tuple(years), cohort)
+        key = (self, function.__qualname__, repository_scope(sport, start, teams))
         return cache.compute(key, lambda: function(self, sport, start, teams), source=True)
+    wrapped.repository_scope = repository_scope
     return wrapped
+
+
+def reverse_dates(history):
+    """Yield whole event batches newest first, materializing only visited dates."""
+    dates = pd.DatetimeIndex(history.event_date)
+    if not dates.is_monotonic_increasing:
+        for _, held in reversed(list(history.groupby("event_date", sort=True))):
+            yield held
+        return
+    end = len(history)
+    for start in np.flatnonzero(~dates.duplicated())[::-1]:
+        yield history.iloc[start:end]
+        end = start
 
 
 def calibration_tail(history, grouping, maximum, evaluate):
@@ -235,6 +264,15 @@ def calibration_tail(history, grouping, maximum, evaluate):
     """
     def record_key(row):
         return row['date'], row['game_id']
+    # With UTC event batches an older fold can never displace a result from
+    # a newer one. Finish the entire boundary batch before applying the ID tie-break.
+    if isinstance(grouping, str) and grouping == 'event_date' and str(history.event_date.dt.tz) == 'UTC':
+        errors = []
+        for held in reverse_dates(history):
+            errors.extend(evaluate(held))
+            if len(errors) >= maximum:
+                break
+        return sorted(errors, key=record_key)[-maximum:]
     folds = []
     for _, held in history.groupby(grouping, sort=True):
         if held.empty:

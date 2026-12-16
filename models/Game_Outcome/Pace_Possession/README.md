@@ -1,5 +1,7 @@
 # NBA Pace & Possession (PACE)
 
+Backtests start with the newest regulation tipoffs and finish each simultaneous group before applying the calibration limit. The training rows for a group must have both earlier event times and earlier publication times. The replay reuses matching calibration errors separately from the fit at the forecast cutoff.
+
 PACE estimates a matchup's shared possessions per team over 48 minutes and forecasts two opposing scoring efficiencies. The historical inputs are the NBA team box scores already used by the app. Averaging both sides' estimated possessions and accounting for observed game duration puts regulation and overtime results on the same pace scale. ESPN games without team minutes use player minute totals when both sides reconcile to their team box scores. Those games become eligible only after both team and player boxes are available. Games with unknown or conflicting duration are excluded from estimation.
 
 A recency-weighted ridge fit estimates team tempo effects. A separate weighted regression of log points per possession estimates offensive strength, opposing defense, and home advantage. The league intercept is unpenalized. Older seasons receive less weight, and neutral games omit the home advantage. Each calibration game is predicted using results available strictly before that game's start. Held-forward pace errors estimate pace bias and variance. Regulation score errors conditional on observed possessions supply the corresponding scoring bias and paired covariance, avoiding double counting pace variation.

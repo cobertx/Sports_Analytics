@@ -29,6 +29,8 @@ overtime forecast.
 
 ## Run against a saved snapshot
 
+For an all-player backtest, each matchup uses one joint rotation simulation. The replay indexes individual histories only for players still to score. All players in the original matchup pool remain eligible for the simulation, including when a run resumes mid-game. Roster resolution still uses the full eligible league history.
+
 ```powershell
 python -m models.Player_Stats.Playing_Time_Rotation saved_snapshot.json
 ```

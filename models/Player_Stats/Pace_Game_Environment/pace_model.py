@@ -3,7 +3,7 @@ from itertools import islice
 
 import numpy as np
 import pandas as pd
-from models.replay import replay_memoized
+from models.replay import CalibrationRows, cached_calculation
 from models.Player_Stats.Usage_Opportunity.opportunity_model import weights
 from models.season_weights import season_factors_from_ids, season_ids
 
@@ -61,7 +61,6 @@ class PaceModel:
         w = self._weights(seasons, 2*self.config.scenario_half_life)*len(rows)
         return np.linalg.solve(x.T@(w[:,None]*x)+self.config.ridge*np.eye(2),x.T@(w*y))
 
-    @replay_memoized
     def _validation_batch(self, prefix, batch, training):
         coefficients = self._fit(training)
         features = self._feature_lookup(prefix)
@@ -96,16 +95,28 @@ class PaceModel:
             self.training,self.residuals = [],[]
         # Every target-date batch is predicted from strictly earlier available
         # results, before that batch's targets enter any coefficient fit.
+        if offset < len(rows):
+            folds = CalibrationRows(rows)
         for when,batch in rows.iloc[offset:].groupby('event_date',sort=True):
-            prefix = rows[rows.available_at.lt(when) & rows.event_date.lt(when)]
+            prefix = folds.before(when)
             if prefix.game_id.nunique() < self.config.minimum_league_games:
                 continue
-            # _fit only uses this suffix. Exclude older, unused records before
-            # fingerprinting the memoized fold; retain the full audit history.
-            newest = (record for record in reversed(self.training) if record['available_at'] < when)
-            training = list(islice(newest, 2*self.config.league_window))
-            training.reverse()
-            additions, residuals = self._validation_batch(prefix, batch, training)
+            def key():
+                # The ordered source through this batch determines every earlier
+                # training record. Include delayed rows for invalidation only.
+                # Hashing the derived training dictionaries again is unnecessary.
+                if folds.events.is_monotonic_increasing:
+                    end = folds.events.searchsorted(when, side='right')
+                    return folds.key(rows.iloc[:end])
+                return folds.key(rows.loc[rows.event_date.le(when)])
+
+            def calculate():
+                newest = (record for record in reversed(self.training) if record['available_at'] < when)
+                training = list(islice(newest, 2*self.config.league_window))
+                training.reverse()
+                return self._validation_batch(prefix, batch, training)
+
+            additions, residuals = cached_calculation(self, 'pace_validation_batch', key, calculate)
             self.residuals.extend(residuals)
             self.training.extend(additions)
         if len({r['game_id'] for r in self.residuals}) < self.config.minimum_league_games:

@@ -8,7 +8,7 @@ Use Weighted Historical Performance as a transparent benchmark for NBA player pr
 
 ### Implementation
 
-Prepare NBA player-game box scores, supplement the bulk archive with reconciled recent ESPN finals, and resolve player and team identity before applying the saved quote cutoff. The shared WHP engine fits weighted production or workload estimates and uses earlier forecast errors for uncertainty. The prediction service records probabilities, fair odds, edge, inputs, and the saved snapshot identity.
+Prepare NBA player-game box scores, supplement the bulk archive with reconciled recent ESPN finals, and resolve player and team identity before applying the saved quote cutoff. The shared WHP engine fits weighted production or workload estimates and uses earlier forecast errors for uncertainty. The prediction service records probabilities, fair odds, edge, inputs, and the saved snapshot identity. In backtests, each walk-forward estimate selects prior values and minutes by game time and result availability. Older appearances remain separate from the recent window.
 
 ## WHP NFL
 
@@ -16,7 +16,7 @@ Use Weighted Historical Performance as a baseline for football volume, yardage, 
 
 ### Implementation
 
-The NFL history adapter supplies saved player boxes and workload fields after validating the game dates against the nflverse schedule. WHP uses expected workload where the market supports it and a weighted direct estimate where applicable. The pricing layer uses observed forecast errors and separates pushes from wins and losses at an integer line. Verify source availability and sample eligibility before interpreting a missing estimate.
+The NFL history adapter supplies saved player boxes and workload fields after validating the game dates against the nflverse schedule. WHP uses expected workload where the market supports it and a weighted direct estimate where applicable. The pricing layer uses observed forecast errors and separates pushes from wins and losses at an integer line. Verify source availability and sample eligibility before interpreting a missing estimate. Replay aligns statistics with their historical workloads before estimating each held-out appearance. It excludes results that arrived after the forecast cutoff.
 
 ## WHP NCAAF
 
@@ -24,7 +24,7 @@ Use Weighted Historical Performance to benchmark player props for the selected c
 
 ### Implementation
 
-Prepare saved college boxes and relevant transfer data. The college adapter supplies scoped player history to WHP and uses point-in-time eligibility. Completed ESPN player boxes and observed athlete IDs can fill missing school-season files or append missing current-season games. The saved-game prediction service prices supported props after the same college coverage checks.
+Prepare saved college boxes and relevant transfer data. The college adapter supplies scoped player history to WHP and uses point-in-time eligibility. Completed ESPN player boxes and observed athlete IDs can fill missing school-season files or append missing current-season games. The saved-game prediction service prices supported props after the same college coverage checks. At each replay cutoff, the estimator uses the same eligible appearances for target values, season discounts and recorded workload, including gaps from late results.
 
 ## UO NBA
 
@@ -32,7 +32,7 @@ Usage & Opportunity separates team volume, player minutes and allocation, and co
 
 ### Implementation
 
-Build the NBA opportunity and efficiency inputs from saved team and player boxes. The model jointly samples team pools and player shares, allocates integer opportunities, and draws conversion and other rate uncertainty before settling simulated totals at the saved line. Shared scenarios preserve dependence across a player's component statistics.
+Build the NBA opportunity and efficiency inputs from saved team and player boxes. The model jointly samples team pools and player shares, allocates integer opportunities, and draws conversion and other rate uncertainty before settling simulated totals at the saved line. Shared scenarios preserve dependence across a player's component statistics. A replay prepares the season history once and checks availability and lookback at each tipoff. All scored players in a matchup share one joint simulation.
 
 ## UO NFL
 
@@ -40,7 +40,7 @@ Usage & Opportunity models the path from team plays to pass or rush volume, play
 
 ### Implementation
 
-The NFL adapter prepares ordered team and player history. Team play and play-type scenarios feed position-appropriate carries, attempts, targets and receiving opportunities, then apply sampled efficiency and yardage. The per-event fit skips lateral yardage with zero credited receptions or carries. The saved-market service derives prop probabilities and fair odds from the simulated distribution at the recorded line.
+The NFL adapter prepares ordered team and player history. Team play and play-type scenarios feed position-appropriate carries, attempts, targets and receiving opportunities, then apply sampled efficiency and yardage. The per-event fit skips lateral yardage with zero credited receptions or carries. The saved-market service derives prop probabilities and fair odds from the simulated distribution at the recorded line. Backtests index the saved season history once and apply the publication cutoff and individual lookback at each kickoff.
 
 ## UO NCAAF
 
@@ -48,7 +48,7 @@ Use college Usage & Opportunity to separate team workload, a player's opportunit
 
 ### Implementation
 
-The college adapter bootstraps saved team workloads and player role shares with recency weights, then simulates conversion and yardage. Shared bootstrap quantiles couple the two teams' volume scenarios. Completed ESPN boxes can backfill missing player rows and observed team workloads. The method still requires sufficient workload and role history.
+The college adapter bootstraps saved team workloads and player role shares with recency weights, then simulates conversion and yardage. Shared bootstrap quantiles couple the two teams' volume scenarios. Completed ESPN boxes can backfill missing player rows and observed team workloads. The method still requires sufficient workload and role history. Replay keeps the prepared inputs specific to the selected schools and seasons, then applies the kickoff cutoff to each player and team.
 
 ## OAM NBA
 
@@ -56,7 +56,7 @@ Opponent-Adjusted Matchup estimates changes in opportunities and efficiency afte
 
 ### Implementation
 
-The NBA adapter supplies earlier team and player boxes to the schedule-adjusted defense and opportunity models. Actual-versus-expected component histories are constructed chronologically. Shrunk defensive effects adjust neutralized opportunities and conversion when generating simulated outcomes. The saved prediction service records the applied matchup information and final probabilities.
+The NBA adapter supplies earlier team and player boxes to the schedule-adjusted defense and opportunity models. Actual-versus-expected component histories are constructed chronologically. Shrunk defensive effects adjust neutralized opportunities and conversion when generating simulated outcomes. The saved prediction service records the applied matchup information and final probabilities. Replays preserve the full matchup pool for the joint simulation. Repeated season weights use the ordered season years of each defense window.
 
 ## OAM NFL
 
@@ -64,7 +64,7 @@ Opponent-Adjusted Matchup separates defensive effects on how many chances an off
 
 ### Implementation
 
-Fit chronological schedule-adjusted actual-versus-expected football components from saved team and player data. Neutralize prior performance before applying the upcoming defense's shrunk effect once. The NFL implementation uses position-aware profiles where eligible. Its shared yardage simulation requires credited receptions or carries for observations with nonzero yards.
+Fit chronological schedule-adjusted actual-versus-expected football components from saved team and player data. Neutralize prior performance before applying the upcoming defense's shrunk effect once. The NFL implementation uses position-aware profiles where eligible. Its shared yardage simulation requires credited receptions or carries for observations with nonzero yards. Replay reuses recency weights for matching sequences of season years while retaining component and position histories for each defense.
 
 ## OAM NCAAF
 
@@ -72,7 +72,7 @@ Use college Opponent-Adjusted Matchup to evaluate how the next defense changes a
 
 ### Implementation
 
-The college path fits lagged actual-versus-expected defense components for pass share, completion, receiving and rushing efficiency, and interceptions. It neutralizes historical rates, then applies uncertain shrunk opponent effects using eligible defense games. Completed ESPN boxes can backfill missing history. Both upcoming defenses need usable profiles.
+The college path fits lagged actual-versus-expected defense components for pass share, completion, receiving and rushing efficiency, and interceptions. It neutralizes historical rates, then applies uncertain shrunk opponent effects using eligible defense games. Completed ESPN boxes can backfill missing history. Both upcoming defenses need usable profiles. The replay keeps school-specific inputs separate and reuses only weights that match the season sequence, half-life and prior-season discount.
 
 ## PGE NBA
 
@@ -80,7 +80,7 @@ Pace & Game Environment estimates how expected possessions, game script and poss
 
 ### Implementation
 
-Fit regulation volume using lagged NBA team and opponent data, with historical duration and possession inputs. Sample paired volume and score-script scenarios, then condition player opportunity and conversion on each scenario. The saved service uses the simulated distribution to price the quote and records the settings and input fingerprint.
+Fit regulation volume using lagged NBA team and opponent data, with historical duration and possession inputs. Sample paired volume and score-script scenarios, then condition player opportunity and conversion on each scenario. The saved service uses the simulated distribution to price the quote and records the settings and input fingerprint. Replay pairs team boxes once per game in each history and uses the later publication time. Prior date batches can be reused when their source rows and settings match.
 
 ## PGE NFL
 
@@ -88,7 +88,7 @@ Pace & Game Environment examines how team volume and lead or trail scenarios aff
 
 ### Implementation
 
-The NFL path uses saved play-by-play to identify play types, sacks and scrambles when available, and labels the team box-score fallback. It fits regulation volume, samples paired opponent scenarios and allocates opportunities under the simulated game script. The per-event yardage fit skips lateral yardage with zero credited receptions or carries. Prop probabilities come from the final seeded distribution.
+The NFL path uses saved play-by-play to identify play types, sacks and scrambles when available, and labels the team box-score fallback. It fits regulation volume, samples paired opponent scenarios and allocates opportunities under the simulated game script. The per-event yardage fit skips lateral yardage with zero credited receptions or carries. Prop probabilities come from the final seeded distribution. A replay checks both team rows before selecting the play source. Changes to earlier inputs invalidate affected volume fits.
 
 ## PGE NCAAF
 
@@ -96,7 +96,7 @@ Use college Pace & Game Environment to test how paired play volume and score scr
 
 ### Implementation
 
-Fit the lagged and partially pooled college pace model on paired full-game NCAA plays and score margins. Reuse held-forward paired residuals to simulate volume and game script before sampling player roles. Completed ESPN boxes can backfill missing player and team observations. The full-game source includes college overtime within the recorded volume.
+Fit the lagged and partially pooled college pace model on paired full-game NCAA plays and score margins. Reuse held-forward paired residuals to simulate volume and game script before sampling player roles. Completed ESPN boxes can backfill missing player and team observations. The full-game source includes college overtime within the recorded volume. Replay identifies each fitted date by the ordered college inputs through that date. Training still requires both an earlier kickoff and an earlier result.
 
 ## PTR NBA
 
@@ -104,7 +104,7 @@ Playing-Time Rotation treats a player's minutes and chance to appear as distinct
 
 ### Implementation
 
-Sample complete historical team rotations, normalize recorded overtime and reallocate the 240 regulation minutes under per-player caps. Scale each player's shares with sampled minutes and allocate integer team event pools. Report participation and conditional minutes separately from the prop's win, loss, and push probabilities.
+Sample complete historical team rotations, normalize recorded overtime and reallocate the 240 regulation minutes under per-player caps. Scale each player's shares with sampled minutes and allocate integer team event pools. Report participation and conditional minutes separately from the prop's win, loss, and push probabilities. Backtests prepare the season history once, then resolve rosters at each tipoff and share the matchup simulation across scored appearances.
 
 ## ILA NBA
 
@@ -112,7 +112,7 @@ Injury & Lineup Adjustment evaluates NBA player-prop sensitivity to teammates be
 
 ### Implementation
 
-Resolve the latest eligible timestamped injury packet and an optional saved lineup scenario at the quote cutoff. Build feasible 240-minute rotations, infer role and shooting changes from historical teammate-presence cohorts, and shrink sparse evidence toward pooled rates. Save source timestamps, matched role weight, participation and minutes estimates for replay.
+Resolve the latest eligible timestamped injury packet and an optional saved lineup scenario at the quote cutoff. Build feasible 240-minute rotations, infer role and shooting changes from historical teammate-presence cohorts, and shrink sparse evidence toward pooled rates. Save source timestamps, matched role weight, participation and minutes estimates for replay. Replay can reuse the season box scores while selecting injury evidence and lineup scenarios separately for each matchup cutoff.
 
 ## PPP NBA
 
@@ -120,7 +120,7 @@ Forecast NBA matchups by combining scoring efficiency per possession with a comm
 
 ### Implementation
 
-The NBA PPP module estimates possessions from team boxes, fits the NBA-specific opponent-adjusted efficiency baseline and projects a shared pace. The saved NBA service calibrates score errors chronologically and returns moneyline, spread and total probabilities with sport-specific settlement rules.
+The NBA PPP module estimates possessions from team boxes, fits the NBA-specific opponent-adjusted efficiency baseline and projects a shared pace. The saved NBA service calibrates score errors chronologically and returns moneyline, spread and total probabilities with sport-specific settlement rules. Replay evaluates complete tipoff groups from newest to oldest until the calibration sample is full. Each fit still excludes results unavailable at its tipoff.
 
 ## PPP NFL
 
@@ -128,7 +128,7 @@ Forecast NFL scoring by separating offensive scoring per play from the chances c
 
 ### Implementation
 
-Prepare NFL play and drive observations and fit the joint log-link offensive and defensive scoring-per-play ratings. Estimate shared drive and play opportunities, account for eligible non-offensive scoring, and fit chronological score errors for margin and total probabilities. The saved-market service prices the actual quote and stores the input context.
+Prepare NFL play and drive observations and fit the joint log-link offensive and defensive scoring-per-play ratings. Estimate shared drive and play opportunities, account for eligible non-offensive scoring, and fit chronological score errors for margin and total probabilities. The saved-market service prices the actual quote and stores the input context. Within a replay, matchups with identical eligible observations can share weekly validation errors. The scoring fit retains its own cutoff weights.
 
 ## PPP NCAAF
 
@@ -136,7 +136,7 @@ Use college PPP to compare opponent-adjusted scoreboard scoring per play and pro
 
 ### Implementation
 
-The college PPP module fits regularized log-link scoring per play from saved team rows. Its play forecast averages own offensive plays and opposing defensive plays. Completed ESPN boxes can backfill eligible game pairs using observed passing and rushing attempts. The college calibration path fits score errors chronologically and prices football margins and totals with integer pushes.
+The college PPP module fits regularized log-link scoring per play from saved team rows. Its play forecast averages own offensive plays and opposing defensive plays. Completed ESPN boxes can backfill eligible game pairs using observed passing and rushing attempts. The college calibration path fits score errors chronologically and prices football margins and totals with integer pushes. Replay reuses weekly calibration only for identical college histories and settings. A changed school cohort or lookback can require a new fit.
 
 ## EPA NBA
 
@@ -144,7 +144,7 @@ Use event-based expected possession value to evaluate how on-court events change
 
 ### Implementation
 
-Reconcile saved public event feeds with scoreboard and box totals before reconstructing possession labels. Fit expected remaining possession value from pre-action state, derive signed team residual rates, and combine the resulting efficiencies with a shared-pacing model. The NBA EPA service uses distinct inputs, archives and chronological score-error calibration.
+Reconcile saved public event feeds with scoreboard and box totals before reconstructing possession labels. Fit expected remaining possession value from pre-action state, derive signed team residual rates, and combine the resulting efficiencies with a shared-pacing model. The NBA EPA service uses distinct inputs, archives and chronological score-error calibration. A replay can reuse validation errors only when the eligible rows, ordered game IDs, possession-state statistics and settings match.
 
 ## EPA NFL
 
@@ -152,7 +152,7 @@ Expected Points Added measures changes in expected scoring across plays. Use sep
 
 ### Implementation
 
-Aggregate signed NFL passing and rushing EPA with qualifying play exposures. Fit weighted ridge team effects and the EPA-specific scoring bridge, then combine projected play mix and volume. Earlier held-forward score errors determine uncertainty and support push-aware pricing of the saved line.
+Aggregate signed NFL passing and rushing EPA with qualifying play exposures. Fit weighted ridge team effects and the EPA-specific scoring bridge, then combine projected play mix and volume. Earlier held-forward score errors determine uncertainty and support push-aware pricing of the saved line. Replay shares weekly validation errors across matching histories while each forecast retains its own time weights.
 
 ## EPA NCAAF
 
@@ -160,7 +160,7 @@ Use college PPA to translate signed provider play efficiency into pregame scorin
 
 ### Implementation
 
-The NCAAF EPA module uses saved CFBD game PPA and provider-defined qualifying plays. It retains negative observations, estimates offense and opposing defense effects, and fits a nonnegative scoring-per-play bridge. A CFBD play archive can provide missing PPA after its counts and aggregates match saved official results. Chronological college calibration produces probability estimates from the saved quotes.
+The NCAAF EPA module uses saved CFBD game PPA and provider-defined qualifying plays. It retains negative observations, estimates offense and opposing defense effects, and fits a nonnegative scoring-per-play bridge. A CFBD play archive can provide missing PPA after its counts and aggregates match saved official results. Chronological college calibration produces probability estimates from the saved quotes. Replay can share weekly validation errors across identical eligible PPA histories, including their season and week assignments.
 
 ## ELO NBA
 
@@ -168,7 +168,7 @@ Use Elo and power ratings as a transparent NBA team-strength benchmark. The rati
 
 ### Implementation
 
-The NBA configuration updates sequential neutral ratings from prior results and fits weighted regularized point margins. A separate positive scoring and shared-pacing model supplies the score and total signal. Chronological calibration reconciles the first-stage forecasts and keeps NBA archives and settings scoped to the sport.
+The NBA configuration updates sequential neutral ratings from prior results and fits weighted regularized point margins. A separate positive scoring and shared-pacing model supplies the score and total signal. Chronological calibration reconciles the first-stage forecasts and keeps NBA archives and settings scoped to the sport. Replay checks the ordered game history before resuming Elo updates. It keeps simultaneous tipoffs together and releases pending scores only after their availability time.
 
 ## ELO NFL
 
@@ -176,7 +176,7 @@ Use Elo to benchmark NFL win strength and compare how point-margin and per-oppor
 
 ### Implementation
 
-Run the NFL Elo configuration on saved results in chronological order with regularized power margins and a separate positive efficiency and drive-based scoring engine. Fit the reconciliation on earlier prediction errors. The NFL forecast service preserves season settings, archived inputs and push-aware outputs.
+Run the NFL Elo configuration on saved results in chronological order with regularized power margins and a separate positive efficiency and drive-based scoring engine. Fit the reconciliation on earlier prediction errors. The NFL forecast service preserves season settings, archived inputs and push-aware outputs. Replay retains pending updates across a reusable stretch of identical games. Each weekly validation fit observes the original cutoff and season carry.
 
 ## ELO NCAAF
 
@@ -184,7 +184,7 @@ Use college-specific Elo and power margins as a selected-school rating baseline.
 
 ### Implementation
 
-The college Elo configuration applies its own seasonal carry, ridge scoring margins, and reconciliation. Positive scoring rates are measured per play through a shared scoring adapter. Completed ESPN boxes can backfill paired team games using observed passing and rushing attempts. College CSV drive fields retain their original definitions and probabilities use the college chronological score errors.
+The college Elo configuration applies its own seasonal carry, ridge scoring margins, and reconciliation. Positive scoring rates are measured per play through a shared scoring adapter. Completed ESPN boxes can backfill paired team games using observed passing and rushing attempts. College CSV drive fields retain their original definitions and probabilities use the college chronological score errors. A replay can reuse sequential ratings for an unchanged stretch of college games, including delayed results and season transitions.
 
 ## PACE NBA
 
@@ -192,7 +192,7 @@ Pace & Possession forecasts an NBA game's shared regulation pace and the two tea
 
 ### Implementation
 
-Prepare duration-aware team boxes and estimate possessions from shooting, rebounding and turnovers. Fit regularized team tempo and log-efficiency regressions, estimate held-forward pace errors and correlated scoring errors, then simulate seeded score pairs with time-scaled overtime. Store integer score and margin counts for probability, push and interval calculations.
+Prepare duration-aware team boxes and estimate possessions from shooting, rebounding and turnovers. Fit regularized team tempo and log-efficiency regressions, estimate held-forward pace errors and correlated scoring errors, then simulate seeded score pairs with time-scaled overtime. Store integer score and margin counts for probability, push and interval calculations. Replay visits the latest regulation tipoff groups first and finishes the entire boundary group before selecting calibration errors.
 
 ## AODE NBA
 
@@ -200,7 +200,7 @@ Adjusted Offensive & Defensive Efficiency expresses offense and defense in point
 
 ### Implementation
 
-Fit additive ridge offense, opposing defense and venue terms to duration-aware NBA observations. Use the shared PACE estimator for possessions and held-forward regulation games for paired scoring-rate calibration. Simulate score pairs, shared volume and time-scaled overtime, then archive rated inputs, settings and push-aware market outputs.
+Fit additive ridge offense, opposing defense and venue terms to duration-aware NBA observations. Use the shared PACE estimator for possessions and held-forward regulation games for paired scoring-rate calibration. Simulate score pairs, shared volume and time-scaled overtime, then archive rated inputs, settings and push-aware market outputs. Replay selects regulation calibration games in complete tipoff groups and reuses their errors only when the underlying observations and settings agree.
 
 ## FF NBA
 
@@ -208,4 +208,4 @@ Four Factors explains NBA scoring through shooting, turnovers, offensive rebound
 
 ### Implementation
 
-Fit factor-specific exposure-weighted regularized offense, defense and venue effects. Combine projected factors and free-throw accuracy with the box-score scoring and possession identities. Draw paired factor and pace errors from held-forward games, reconcile efficiency with shared pace, and simulate seeded full-game score pairs for pricing.
+Fit factor-specific exposure-weighted regularized offense, defense and venue effects. Combine projected factors and free-throw accuracy with the box-score scoring and possession identities. Draw paired factor and pace errors from held-forward games, reconcile efficiency with shared pace, and simulate seeded full-game score pairs for pricing. Replay checks factor exposures for the entire tipoff group before selecting the most recent eligible paired errors.

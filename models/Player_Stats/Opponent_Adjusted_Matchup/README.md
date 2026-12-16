@@ -266,6 +266,8 @@ and credit logs are not changed. Reading or changing methods makes no HTTP calls
 
 ## 8. Preparation and historical evaluation
 
+Backtests reuse season and recency weights for the same ordered sequence of season years, half-life and discount. Each defense still uses its own earlier published records and component exposures. Legacy rows without numeric seasons use the original date inference. The scored appearance filter does not narrow the joint simulation pool.
+
 ```powershell
 python -m models.Player_Stats.Opponent_Adjusted_Matchup --sport NBA --prepare --start "2026-10-25T23:00:00Z"
 python -m models.Player_Stats.Opponent_Adjusted_Matchup --sport NFL --prepare --start "2026-10-25T17:00:00Z"

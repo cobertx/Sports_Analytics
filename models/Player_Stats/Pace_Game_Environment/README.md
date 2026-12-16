@@ -286,6 +286,8 @@ historical publication archive.
 
 ## 9. Evaluation, code map and remaining limits
 
+Replay groups team boxes by game ID and checks reciprocal opponents, event times, margins and volume. The later of the two publication times controls eligibility. Each validation batch is identified by its ordered source rows through the held date and the model settings. That identity includes delayed observations to detect corrections. Only earlier, already published observations can contribute to a fit. The same rule applies when using the most recent training records for the ridge regression.
+
 `backtesting.py` reuses frozen-quote replay with strictly pregame snapshots and
 actual player outcomes. It reports mean error, MAE/RMSE, 90% interval coverage,
 Brier/reliability diagnostics, three-outcome log loss and empirical CRPS.

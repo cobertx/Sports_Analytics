@@ -20,7 +20,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from models.replay import CalibrationRows, replay_memoized, calibration_tail, input_digest
-from models.season_weights import calendar_weights
+from models.season_weights import calendar_weights, season_ids
 from models.Game_Outcome.PPP.PPP import MarketProbability, PPPError, PPPForecast
 
 
@@ -66,6 +66,11 @@ def matchup_ppp(offense, opposing_defense, league):
     return result
 
 
+def opposite_sides(rows):
+    """Align the other team in each sorted two-row game to the same index."""
+    return rows.iloc[np.arange(len(rows)) ^ 1].set_axis(rows.index)
+
+
 class NBAPPPModel:
     def __init__(self, config=None):
         self.config = config or NBAPPPConfig()
@@ -90,18 +95,26 @@ class NBAPPPModel:
                 (numeric[:, :2] < 0).any() or (numeric[:, 2] <= 0).any() or
                 not result.groupby("game_id").size().eq(2).all() or not result.is_home.isin([0, 1]).all()):
             raise PPPError("NBA observations must contain complete, unique, finite pairs of team box scores.")
-        paired = result.merge(result, on="game_id", suffixes=("", "_other"))
-        paired = paired[paired.team.ne(paired.team_other)]
-        if (len(paired) != len(result) or not paired.team.eq(paired.opponent_other).all() or
-                not paired.opponent.eq(paired.team_other).all() or
-                not paired.points.eq(paired.points_allowed_other).all() or
-                not paired.is_home.ne(paired.is_home_other).all() or
-                not paired.event_date.eq(paired.event_date_other).all() or
-                not np.allclose(paired.possessions, paired.possessions_other)):
+        # Validate the alignment itself before using adjacent rows. Games with
+        # disagreeing dates may no longer be adjacent after chronological sorting.
+        result = result.sort_values(["event_date", "game_id", "is_home"])
+        if len(result) % 2:
             raise PPPError("NBA team rows disagree on opponent, score, date, venue or possessions.")
-        return result.sort_values(["event_date", "game_id", "is_home"])
+        other = opposite_sides(result[["game_id", "team", "points_allowed", "is_home", "event_date", "possessions"]])
+        if (not result.game_id.equals(other.game_id) or not result.team.ne(other.team).fillna(False).all() or
+                not result.opponent.eq(other.team).all() or
+                not result.points.eq(other.points_allowed).all() or
+                not result.is_home.ne(other.is_home).all() or
+                not result.event_date.eq(other.event_date).all() or
+                not np.allclose(result.possessions, other.possessions)):
+            raise PPPError("NBA team rows disagree on opponent, score, date, venue or possessions.")
+        return result
 
     @replay_memoized
+    def _forecast_ratings(self, history, as_of):
+        # Calibration already caches the complete fold, including its fit.
+        return self._ratings(history, as_of)
+
     def _ratings(self, history, as_of):
         if history.game_id.nunique() < self.config.minimum_training_games:
             raise PPPError("Not enough completed NBA games for PPP ratings.")
@@ -154,7 +167,7 @@ class NBAPPPModel:
         # Refit by held-out date. Actual target pace/scores never enter a mean.
         def evaluate(held):
             held_date = held.event_date.iloc[0]
-            training = history[history.available_at.lt(held_date) & history.event_date.lt(held_date)]
+            training = folds.before(held_date)
             if training.game_id.nunique() < self.config.minimum_training_games:
                 return []
             return folds.fold(self,self._validation_fold,training,held,held_date)
@@ -179,6 +192,10 @@ class NBAPPPModel:
         if not owner:
             return pending.result()
         try:
+            # Season inference is row-local. Compute missing source years
+            # once instead of parsing the same event dates in every fold.
+            if "season" not in history:
+                history = history.assign(season=season_ids(history, "NBA"))
             errors = self._calculate_calibration(history)
             with self._calibration_lock:
                 self._calibrations[key] = errors
@@ -202,7 +219,7 @@ class NBAPPPModel:
         total_var = float(covariance.sum())
         if min(margin_var, total_var) <= 0:
             raise PPPError("NBA held-out residuals do not support a nonzero score distribution.")
-        means, details = self._means(self._ratings(history, as_of), home_team, away_team)
+        means, details = self._means(self._forecast_ratings(history, as_of), home_team, away_team)
         bias = residuals.mean(axis=0)
         # Home/away empirical bias is learned from prior games only. Neutral
         # venues retain common bias without the learned home differential.

@@ -1,6 +1,7 @@
 """Chronological actual/expected defense ratios with neutralized offense priors."""
 from collections import defaultdict, deque
 from functools import lru_cache
+from operator import itemgetter
 import heapq
 import math
 import numpy as np
@@ -28,8 +29,12 @@ def _season_recency(seasons, half_life, discount):
 def record_weights(records, half_life, config):
     # Fitted records already carry integer season-start years. Legacy archives
     # may need the original date/string inference, so retain that fallback.
-    seasons = tuple(r.get('season') for r in records)
-    if seasons and all(isinstance(year, (int, np.integer)) for year in seasons):
+    try:
+        seasons = tuple(map(itemgetter('season'), records))
+        years = set(seasons)
+    except (KeyError, TypeError):
+        years = set()
+    if years and all(isinstance(year, (int, np.integer)) for year in years):
         return _season_recency(seasons, half_life, config.baseline.prior_season_weight).copy()
     return apply_season_weights(recency(len(records), half_life), pd.DataFrame(records),
                                 config.baseline.sport, config.baseline.prior_season_weight)

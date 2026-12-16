@@ -61,6 +61,88 @@ def saved_game_report(run_id='a'*64,created='2025-10-01T12:00:00Z'):
 
 
 class ReplayChecks(TestCase):
+    def test_pair_selection_matches_grouped_reference_with_ties_and_incomplete_games(self):
+        frame=team_history().sample(frac=1,random_state=8).assign(season_type='regular')
+        now=pd.Timestamp('2026-01-01',tz='UTC')
+        lower=pd.Timestamp('2025-08-08',tz='UTC')
+        frame.loc[frame.game_id.eq('21-1'),'is_home']=1
+        frame.loc[frame.game_id.eq('20-1')&frame.team.eq('D'),'available_at']=now
+        frame.loc[frame.game_id.eq('21-0')&frame.team.eq('A'),'event_date']+=pd.Timedelta(hours=2)
+        frame=pd.concat([frame,frame[frame.game_id.eq('19-0')].head(1)])
+        # Repeated source indices must not duplicate either side of a selected game.
+        frame.index=np.arange(len(frame))%7
+        for entity in ['__all__','A','D','unknown']:
+            expected=[]
+            rows=frame[frame.event_date.ge(lower)&frame.available_at.lt(now)]
+            for _,pair in rows.groupby('game_id'):
+                if len(pair)!=2 or sorted(pair.is_home)!=[0,1]:continue
+                if entity=='__all__' or pair.team.eq(entity).any():expected.append(pair)
+            expected.sort(key=lambda pair:(pair.event_date.min(),str(pair.game_id.iloc[0])))
+            for limit in [None,1,7]:
+                actual=eligible_pairs(frame,entity,lower,now,now,limit)
+                wanted=expected if limit is None else expected[-limit:]
+                self.assertEqual(len(actual),len(wanted))
+                for left,right in zip(actual,wanted):pd.testing.assert_frame_equal(left,right)
+            with tempfile.TemporaryDirectory() as path:
+                service=BacktestingService(path,now=lambda:now,publish_latest=False)
+                service.game_inputs=lambda *_:(frame,None)
+                coverage=service.available_games('NBA','game-outcome','ppp',entity,start=lower,coverage=True)
+                self.assertEqual(coverage,dict(games=len(expected),
+                    through=expected[-1].event_date.max().isoformat() if expected else None))
+
+    def test_date_tail_finishes_boundary_batch_and_uses_strict_publication(self):
+        frame=team_history()
+        last=frame.event_date.max()
+        frame.loc[frame.game_id.eq('19-0'),'available_at']=last
+        frame.loc[frame.game_id.eq('18-1'),'available_at']=pd.NaT
+        for rows in [frame,frame.sample(frac=1,random_state=3)]:
+            folds=CalibrationRows(rows)
+            expected=rows[rows.event_date.lt(last)&rows.available_at.lt(last)]
+            pd.testing.assert_frame_equal(folds.before(last),expected)
+            def evaluate(batch):
+                return [dict(date=r.event_date.isoformat(),game_id=r.game_id)
+                        for r in batch.itertuples() if r.is_home and r.game_id!='20-1']
+            counted=Mock(side_effect=evaluate)
+            self.assertEqual(calibration_tail(rows,'event_date',4,counted),
+                             full_calibration(rows,'event_date',4,evaluate))
+            self.assertEqual(counted.call_count,3)
+
+    def test_elo_prefix_reuses_only_unchanged_dates_and_preserves_pending_results(self):
+        from models.Game_Outcome.ELO import ELO
+        model=game_model('NBA','elo')
+        # Three games per date put the 256-game boundary inside a batch.
+        dates=pd.date_range('2025-07-08',periods=94,tz='UTC').repeat(3)
+        games=pd.DataFrame(dict(event_date=dates,game_id=np.arange(len(dates)),
+            team=np.tile(['A','C','E'],94),opponent=np.tile(['B','D','F'],94),
+            points=104,points_allowed=96,is_home=1,neutral=0,
+            season=np.where(dates.month<10,2024,2025),available_at=dates+pd.Timedelta(hours=9)))
+        games.loc[254,'available_at']=dates[267]
+        revised=games.copy()
+        revised.loc[12,'points']=82
+        variants=[games.iloc[:270],games,games.iloc[:267],revised,revised.iloc[6:]]
+        cutoffs=[rows.event_date.max()+pd.Timedelta(days=1) for rows in variants]
+        expected=[model._elo(rows,cutoff) for rows,cutoff in zip(variants,cutoffs)]
+        with replay_cache(),patch.object(ELO,'elo_probability',wraps=ELO.elo_probability) as probability:
+            for i,(rows,cutoff) in enumerate(zip(variants,cutoffs)):
+                probability.reset_mock()
+                self.assertEqual(model._elo(rows,cutoff),expected[i])
+                if i==1:self.assertEqual(probability.call_count,len(rows)-255)
+                if i in [3,4]:self.assertEqual(probability.call_count,len(rows))
+
+    def test_paired_validation_rejects_misaligned_dates_and_inconsistent_reciprocals(self):
+        frame=team_history().sample(frac=1,random_state=5)
+        cutoff=pd.Timestamp('2026-01-01',tz='UTC')
+        for key in ['ppp','elo']:
+            model=game_model('NBA',key)
+            self.assertEqual(len(model._history(frame,cutoff)),len(frame))
+            for field,new in [('opponent','OTHER'),('points',-1),('points_allowed',300),
+                              ('event_date',frame.event_date.min()+pd.Timedelta(hours=1)),
+                              ('possessions',80),('is_home',0)]:
+                with self.subTest(key=key,field=field):
+                    bad=frame.copy()
+                    bad.loc[bad.index==4,field]=new
+                    with self.assertRaises(ValueError):model._history(bad,cutoff)
+
     def test_team_breakdown_counts_both_sides_and_uses_the_selected_target(self):
         from app.sections.backtesting.backtesting_results import accuracy_breakdown,render
         from sports_analytics.backtesting_service import evaluated_records
@@ -748,6 +830,51 @@ class ReplayChecks(TestCase):
                               for phase in ('regular', 'postseason')])
             repository.load('NBA', '2026-10-01T00:00:00Z', ['A', 'C'])
             self.assertEqual(players.load.call_count, 2)
+
+    def test_prepared_player_sources_recheck_time_and_lookback_for_each_matchup(self):
+        from models.replay import replay_repository
+        from sports_analytics.backtesting_service import _bounded_player_loader,season_phases,model_frame
+        rows=team_history().assign(season_type='regular')
+        rows['entity_name']=rows['entity_id']=rows.team
+        rows.loc[rows.game_id.eq('11-0'),'season_type']='postseason'
+        cutoff=rows.event_date.unique()[14]
+        rows.loc[rows.game_id.eq('12-0'),'available_at']=cutoff-pd.Timedelta(microseconds=1)
+        rows=rows.sample(frac=1,random_state=41)
+        calls=[]
+        class Repository:
+            @replay_repository
+            def load(self,sport,start,teams):
+                calls.append((sport,start,teams))
+                return rows.copy(),rows.copy()
+        for sport in ['NBA','NFL','NCAAF']:
+            with replay_cache():
+                calls.clear()
+                load=_bounded_player_loader(Repository().load,{},3,False)
+                source=season_phases(model_frame(rows),sport,{})
+                # Include a later date followed by an earlier one and change the
+                # matchup. The college repository additionally scopes by schools.
+                for when,clubs in [(cutoff,['A','B']),(cutoff+pd.Timedelta(days=2),['A','B']),
+                                   (cutoff,['C','D'])]:
+                    players,teams=load(sport,when,clubs)
+                    for actual,identity in [(players,'entity_id'),(teams,'team')]:
+                        expected=estimation_history(source[source.season_type.eq('regular')],
+                            when-pd.Timedelta(microseconds=1),3,entity=identity)
+                        pd.testing.assert_frame_equal(actual,expected)
+                        actual.loc[:,'points']=-1
+                self.assertEqual(len(calls),2 if sport=='NCAAF' else 1)
+                load(sport,cutoff+pd.Timedelta(days=365),['C','D'])
+                self.assertEqual(len(calls),3 if sport=='NCAAF' else 2)
+
+    def test_custom_player_source_is_not_assumed_constant_through_the_season(self):
+        from sports_analytics.backtesting_service import _bounded_player_loader
+        rows=team_history().assign(season_type='regular')
+        rows['entity_name']=rows['entity_id']=rows.team
+        def load(sport,start,teams):
+            return rows.assign(points=start.day),rows
+        bounded=_bounded_player_loader(load,{},None,True)
+        for date in pd.date_range('2025-12-01',periods=2,tz='UTC'):
+            players,_=bounded('NBA',date,['A','B'])
+            self.assertTrue(players.points.eq(date.day).all())
 
     def test_pace_batches_match_independent_refits(self):
         frame = team_history()

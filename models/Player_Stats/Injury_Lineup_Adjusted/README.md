@@ -53,6 +53,8 @@ the affected team.
 
 ## Run and replay
 
+A replay indexes the saved season history once and selects eligible boxes at each tipoff. Players in a matchup share one simulation. The full rotation pool and the evidence cutoff stay the same when scoring resumes partway through the matchup. Injury and lineup archives are checked separately for each forecast.
+
 ```powershell
 python -m models.Player_Stats.Injury_Lineup_Adjusted saved_snapshot.json
 ```

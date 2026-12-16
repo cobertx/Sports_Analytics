@@ -63,6 +63,8 @@ python -m sports_analytics.ncaaf_espn_history --teams UTSA "North Texas" --start
 
 ## Separate college methods
 
+Backtests rank completed pairs before applying the sample limit. PPP and EPA can each reuse their own weekly validation errors for unchanged eligible inputs and settings. Elo can resume from a matching stretch of prior games, retaining the season and unpublished rating updates. Revised observations, changes to the cohort and moving windows are checked before reuse.
+
 `models/Game_Outcome/PPP/NCAAF_PPP.py` fits opponent-adjusted log-link total
 scoring per play, with recency weights and ridge shrinkage. Projected plays
 average own offensive plays and opponent defensive plays. It models scoreboard
@@ -100,6 +102,8 @@ Input/code/config changes invalidate affected estimates. Future-only additions
 do not change an earlier snapshot's inputs.
 
 ## Player history and coverage
+
+WHP replays use aligned arrays for observed targets, recorded opportunities and season years. The estimator omits results still unavailable at the held-out kickoff, including late results between otherwise eligible appearances. The recent window and older player prior remain disjoint.
 
 WHP prefers college CSVs to legacy JSON histories. Its college configuration
 uses up to 12 recent appearances, at least four target observations and four

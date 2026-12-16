@@ -5,6 +5,7 @@ player adapter so the Historical Data team-only interface is preserved.
 """
 
 from datetime import datetime, timezone
+from functools import lru_cache
 from hashlib import sha256
 import json
 import os
@@ -22,7 +23,14 @@ ROOT = Path(__file__).resolve().parents[3] / "data" / "modeling" / "player_stats
 
 
 def identity_name(value):
-    text = unicodedata.normalize("NFKD", str(value)).encode("ascii", "ignore").decode().lower()
+    return _normalized_name(str(value))
+
+
+@lru_cache(maxsize=4096)
+def _normalized_name(value):
+    # Only string normalization is shared. A player's ID, team and eligibility
+    # are still resolved from the observations available at the forecast time.
+    text = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode().lower()
     words = re.sub(r"[^a-z0-9]+", " ", text).strip().split()
     while words and words[-1] in {"jr", "sr", "ii", "iii", "iv"}:
         words.pop()

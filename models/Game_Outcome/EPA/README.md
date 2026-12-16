@@ -649,6 +649,8 @@ effects of quarantined-game selection before relying on the probabilities.
 
 ## 11. Validation and differences from the complete PDF system
 
+Within a run, weekly validation errors can be reused when eligible inputs and model settings match. NFL folds recompute the weights at the start of each held-out week. NBA reuse also requires matching ordered game IDs and both arrays of possession-state statistics. A change in either array invalidates that calibration even if the box scores match.
+
 Run `python -m unittest discover -s tests -q`. NFL EPA tests cover signed reward
 examples, bridge arithmetic, missing EPA rejection, cutoff filtering, covariance,
 cache separation and method-dependent UI/Edge behavior. NBA preparation tests

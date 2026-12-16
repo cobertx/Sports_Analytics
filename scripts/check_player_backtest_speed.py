@@ -1,4 +1,4 @@
-"""Exact equivalence of optimized OAM/PGE history preparation; no HTTP."""
+"""Exact equivalence of optimized player history preparation without HTTP."""
 from dataclasses import asdict,replace
 from contextlib import nullcontext
 from pathlib import Path
@@ -84,6 +84,72 @@ def history():
 
 
 class PlayerBacktestSpeedChecks(TestCase):
+    def test_whp_array_calibration_matches_individual_calendar_fits(self):
+        from models.Player_Stats.Weighted_Historical_Performance.core import WHPConfig, WeightedHistoricalPerformance
+        dates = pd.date_range('2025-09-01', periods=24, freq='3D', tz='UTC')
+        rows = pd.DataFrame(dict(game_id=range(24), event_date=dates,
+                                 available_at=dates+pd.Timedelta(hours=3),
+                                 value=np.arange(24)**2 % 31, opportunity=np.arange(24)+10))
+        # A late result leaves a gap in some training windows, including a tie
+        # at the exact publication time. Older games still inform the prior.
+        rows.loc[10, 'available_at'] = dates[16]
+        model = WeightedHistoricalPerformance(WHPConfig(window=7, weighting='calendar', beta=.6))
+        expected = []
+        for when in dates:
+            past = rows[rows.event_date.lt(when) & rows.available_at.lt(when)]
+            if len(past) >= model.config.minimum_games:
+                expected.append(model._point(past, when)[0]['adjusted_mean'])
+        for dtype in ('float64', 'string'):
+            with self.subTest(dtype=dtype), replay_cache():
+                forecast = model.forecast(rows.astype({'opportunity': dtype}), dates[-1]+pd.Timedelta(days=1))
+                actual = [r['predicted'] for r in forecast.diagnostics['calibration_records']]
+                self.assertEqual(actual, expected)
+
+    def test_paired_volumes_keep_lags_overtime_and_football_sources(self):
+        from models.Player_Stats.Pace_Game_Environment.features import volume_rows
+        date=pd.Timestamp('2025-10-12',tz='UTC')
+        rows=history().iloc[:8].copy()
+        rows['event_date']=date
+        rows['available_at']=[date+pd.Timedelta(hours=h) for h in [6,9]*4]
+        rows=rows.assign(fga=90.,fta=25.,oreb=10.,tov=12.,min=265.,
+                         pts=[102.,100.]*4,plus_minus=np.nan)
+        rows.loc[2,'min']=240.  # Mismatched minutes.
+        rows.loc[4,'opponent']='missing'
+        rows.loc[6,'plus_minus']=3.  # Non-reciprocal margins.
+        rows.index=[0,1]*4
+        nba=volume_rows('NBA',rows.iloc[::-1])
+        self.assertEqual(nba.team.tolist(),['A','B'])
+        self.assertEqual(nba.volume.tolist(),[103.*48/53]*2)
+        self.assertEqual(nba.extra.tolist(),[5.,5.])
+        self.assertEqual(nba.margin.tolist(),[2.,-2.])
+        self.assertEqual(nba.available_at.tolist(),[date+pd.Timedelta(hours=9)]*2)
+        football=rows.assign(pge_reg_plays=[60.,58.,np.nan,57.]*2,pge_ot_plays=[4.,5.]*4,
+                             attempts=30.,carries=24.,sacks_suffered=2.)
+        nfl=volume_rows('NFL',football.iloc[::-1])
+        self.assertEqual(nfl.volume.tolist(),[60.,58.,56.,56.])
+        self.assertEqual(nfl.allowed_volume.tolist(),[58.,60.,56.,56.])
+        self.assertEqual(nfl.extra.tolist(),[4.,5.,0.,0.])
+        self.assertIn('proxy',nfl.source.iloc[-1])
+        with self.assertRaisesRegex(ValueError,'paired team boxes'):
+            volume_rows('NBA',rows.iloc[2:])
+
+    def test_pace_batch_keys_cover_earlier_publications_and_same_date_corrections(self):
+        config=replace(PaceConfig(),minimum_league_games=4,league_window=12)
+        rows=history()
+        delayed=rows.copy()
+        delayed.loc[24:27,'available_at']=rows.event_date.iloc[40]
+        revised=delayed.copy()
+        revised.loc[51,'volume']+=10.
+        shuffled=revised.sample(frac=1,random_state=43)
+        with replay_cache() as cache:
+            for variant in [rows,delayed,revised,rows,shuffled]:
+                expected=reference_fit(config,variant)
+                fit=pace.PaceModel(config).fit(variant)
+                self.assertEqual(fit.training,expected.training)
+                self.assertEqual(fit.residuals,expected.residuals)
+                np.testing.assert_array_equal(fit.coefficients,expected.coefficients)
+            self.assertGreater(cache.hits,0)
+
     def test_incremental_forecasts_preserve_full_distributions_and_live_persistence(self):
         from scripts.check_research import player_inputs
         from models.Player_Stats.Opponent_Adjusted_Matchup import prediction_service as matchup

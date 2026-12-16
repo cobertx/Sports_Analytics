@@ -1,5 +1,7 @@
 # NBA Four Factors (FF)
 
+Backtests fit each held-out tipoff group using only earlier available games. The replay includes the entire boundary group before selecting the newest qualifying paired errors by date and game ID. Both sides still need positive factor exposures for a game to supply an error.
+
 The model fits opponent-adjusted effective field-goal percentage, turnover rate, offensive rebound share and free-throw attempts per field-goal attempt. Separate regressions estimate free-throw accuracy and rebound opportunities per field-goal attempt. Each fit uses a league intercept and regularized team offense, opposing defense and venue terms. Its weights reflect the factor's own box-score exposure, recency and the app's prior-season discount.
 
 Offensive rebound share is multiplied by the predicted rebound opportunities per field-goal attempt to obtain offensive rebounds per attempt. The scoring identity uses estimated possessions of FGA + 0.44 FTA − ORB + TOV and points of 2 FGM + 3PM + FTM. Forecasts enter that identity directly. AODE remains a separate comparison method.

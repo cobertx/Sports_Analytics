@@ -176,6 +176,11 @@ class NBAPaceModel(NBAPPPModel):
         return history
 
     @replay_memoized
+    def _forecast_fit(self, history, cutoff):
+        # Validation folds are memoized as a whole. Only forecast fits need
+        # their own entry for other matchups at the same cutoff.
+        return self._fit(history, cutoff)
+
     def _fit(self, history, cutoff):
         home = history.loc[history.is_home.eq(1)]
         if len(home) < self.config.minimum_training_games:
@@ -251,7 +256,7 @@ class NBAPaceModel(NBAPPPModel):
 
         def evaluate(held):
             cutoff = held.event_date.iloc[0]
-            training = history.loc[history.event_date.lt(cutoff) & history.available_at.lt(cutoff)]
+            training = folds.before(cutoff)
             if len(training) < 2 * self.config.minimum_training_games:
                 return []
             return folds.fold(self, self._validation_fold, training, held, cutoff)
@@ -267,7 +272,7 @@ class NBAPaceModel(NBAPPPModel):
         records = self._calibration(history)
         errors = np.asarray([record["score_error"] for record in records])
         pace_errors = np.asarray([record["pace_error"] for record in records])
-        fit = self._fit(history, as_of)
+        fit = self._forecast_fit(history, as_of)
         pace, rates = self._project(fit, home_team, away_team, neutral)
         pace = max(1., float(pace + pace_errors.mean()))
         bias = errors.mean(axis=0)

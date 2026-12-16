@@ -8,6 +8,8 @@ Forecast Method independently controls PPP/EPA/ELO for spreads and totals.
 
 ## Inputs and saved-data reuse
 
+A backtest keeps prepared history specific to the requested schools and source seasons. At each kickoff the replay checks event and publication times, then applies the requested lookback. OAM retains the ordered season years in each weight calculation. PGE checks the source rows through each date before reusing validation batches. The full matchup simulation is shared across the appearances scored for that game.
+
 The ESPN backfill can append missing current-season finals when CollegeFootballData is rate-limited. It imports completed team opportunity totals and recorded player statistics while retaining already prepared observations and their availability.
 
 `NcaafModelData.prepare_player_inputs` requests CFBD `/games/teams` only for

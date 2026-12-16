@@ -366,6 +366,8 @@ new betting quotes and can consume Odds API credits.
 
 ## 8. Validation and remaining limitations
 
+For long histories the replay saves one intermediate Elo state per configuration, aligned to a complete event date near a 256-game boundary. It compares the ordered inputs through that boundary before continuing. The state includes ratings, the current season and pending updates. A revision or a moving window that changes the earlier rows forces a fresh pass. The final publication and season transition still use the requested cutoff.
+
 Offline tests check logistic examples, zero-sum updates, season carry, score
 accounting, pushes/no-tie settlement, cutoff and unpublished-result exclusion,
 duplicate/insufficient input rejection, separate scoring-driven totals,

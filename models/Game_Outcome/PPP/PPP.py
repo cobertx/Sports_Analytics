@@ -282,13 +282,8 @@ class PPPModel:
                            "home_error": float(h["points"] - means[0]), "away_error": float(a["points"] - means[1])})
         return errors
 
-    def predict(self, observations, home_team, away_team, as_of, neutral=False):
-        if home_team == away_team:
-            raise PPPError("Choose two different NFL teams.")
-        history = self._history(observations, as_of)
-        # Outer weights differ for each forecast. The calibration fold computes
-        # its own weights, so prepare the unweighted source once.
-        calibration = history.drop(columns="weight")
+    @replay_memoized
+    def _calibration(self, calibration):
         folds = CalibrationRows(calibration)
         # Entire game weeks are held out: no observation from a predicted week
         # enters its fit. Residuals are genuinely forward predictions, not fit errors.
@@ -298,7 +293,15 @@ class PPPModel:
             if training["game_id"].nunique() < self.config.minimum_training_games:
                 return []
             return folds.fold(self,self._validation_fold,training,held_out,cutoff)
-        errors = calibration_tail(calibration, ["season", "week"], self.config.maximum_calibration_games, evaluate)
+        return calibration_tail(calibration, ["season", "week"], self.config.maximum_calibration_games, evaluate)
+
+    def predict(self, observations, home_team, away_team, as_of, neutral=False):
+        if home_team == away_team:
+            raise PPPError("Choose two different NFL teams.")
+        history = self._history(observations, as_of)
+        # Each fold computes its own weights. Only the unweighted history
+        # determines whether validation can be shared with the next forecast.
+        errors = self._calibration(history.drop(columns="weight"))
         if len(errors) < self.config.minimum_calibration_games:
             raise PPPError(f"PPP needs at least {self.config.minimum_calibration_games} chronological validation games; found {len(errors)}.")
         residuals = np.array([[row["home_error"], row["away_error"]] for row in errors])

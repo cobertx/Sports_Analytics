@@ -222,7 +222,7 @@ class NBAFourFactorsModel(NBAPaceModel):
         if neutral:
             exchange_sides = [0, *range(1 + N_FACTORS, 1 + 2 * N_FACTORS), *range(1, 1 + N_FACTORS), -1, -2]
             errors = np.vstack([errors, errors[:, exchange_sides]])
-        fit = self._fit(history, as_of)
+        fit = self._forecast_fit(history, as_of)
         pace, latent = self._project(fit, home_team, away_team, neutral)
         parameters = dict(pace=pace, matchup_latent=latent.tolist(), paired_errors=errors.tolist(),
                           rate_shift=[0., 0.], availability_covariance=[[0., 0.], [0., 0.]],

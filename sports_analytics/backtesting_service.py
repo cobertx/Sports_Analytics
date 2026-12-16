@@ -16,7 +16,7 @@ from uuid import uuid4
 from pathlib import Path
 import numpy as np
 import pandas as pd
-from models.replay import replay_scope,fingerprint
+from models.replay import replay_scope,fingerprint,repository_scope
 
 from .data import DataSourceError
 from .nba_model_data import NBA_PACE_INPUT_METHODS
@@ -387,18 +387,26 @@ def evaluated_records(result,target='margin'):
     return records
 
 
-def eligible_pairs(frame,entity,lower,upper,now,limit=None):
-    """Newest eligible matchups in the requested scope, retaining both sides.
-
-    Apply the cap only after selecting the team's complete games. Never cap
-    league history first or reduce the training frame to the evaluation sample.
-    """
+def _eligible_matchups(frame,entity,lower,upper,now):
+    """Rank complete games without constructing a DataFrame per matchup."""
     candidates=frame[frame.event_date.ge(lower)&frame.event_date.lt(upper)&frame.available_at.lt(now)]
     if entity!='__all__':
         candidates=candidates[candidates.game_id.isin(candidates[candidates.team.eq(entity)].game_id)]
-    games=[g for _,g in candidates.groupby('game_id') if len(g)==2 and g.is_home.eq(1).sum()==1 and g.is_home.eq(0).sum()==1]
-    games=sorted(games,key=lambda g:(g.event_date.min(),str(g.iloc[0].game_id)))
-    return games[-limit:] if limit is not None else games
+    sides=candidates[['game_id','event_date']].assign(home=candidates.is_home.eq(1),away=candidates.is_home.eq(0))
+    grouped=sides.groupby('game_id')
+    dates=grouped.event_date.agg(['min','max'])
+    complete=grouped.size().eq(2)&grouped.home.sum().eq(1)&grouped.away.sum().eq(1)
+    dates=dates.loc[complete]
+    return candidates,dates.assign(tie=dates.index.map(str)).sort_values(['min','tie'])
+
+
+def eligible_pairs(frame,entity,lower,upper,now,limit=None):
+    """Cap only the team's complete games, keeping both sides in source order."""
+    candidates,dates=_eligible_matchups(frame,entity,lower,upper,now)
+    ids=dates.index if limit is None else dates.index[-limit:]
+    selected=candidates[candidates.game_id.isin(ids)]
+    pairs={key:rows for key,rows in selected.groupby('game_id',sort=False)}
+    return [pairs[key] for key in ids]
 
 
 def season_phases(frame,sport,known=None,default=None):
@@ -453,6 +461,32 @@ class ReplayHistory:
         eligible=self.available[:end]<cutoff
         if not eligible.all():rows=rows.iloc[eligible]
         return bound_history(rows,lookback,entity,paired)
+
+
+def _bounded_player_loader(load,phases,lookback,include_playoffs):
+    """Index a single repository snapshot, then apply each pregame cutoff."""
+    allowed=['regular','postseason'] if include_playoffs else ['regular']
+    prepared=None
+
+    def prepare(rows,sport):
+        rows=season_phases(model_frame(rows),sport,phases)
+        return ReplayHistory(rows[rows.season_type.isin(allowed)])
+
+    def bounded_load(sport,start,teams):
+        nonlocal prepared
+        # Only repositories that declare the same seasonal scope as the raw
+        # input cache can reuse an index. Custom loaders can vary by kickoff.
+        scope=(repository_scope(sport,start,teams)
+               if getattr(load,'repository_scope',None) is repository_scope else None)
+        if scope is None or prepared is None or prepared[0]!=scope:
+            players,clubs=load(sport,start,teams)
+            prepared=scope,prepare(players,sport),prepare(clubs,sport)
+        _,players,clubs=prepared
+        cutoff=pd.Timestamp(start)-pd.Timedelta(microseconds=1)
+        return (players.before(cutoff,lookback,entity='entity_id'),
+                clubs.before(cutoff,lookback,entity='team'))
+
+    return bounded_load
 
 
 def evaluation_bounds(start,end,now):
@@ -688,9 +722,9 @@ class BacktestingService:
         frame=season_phases(frame,sport)
         frame=frame[frame.season_type.isin(['regular','postseason'] if include_playoffs else ['regular'])]
         if group=='game-outcome':
-            games=eligible_pairs(frame,team_filter or entity,lower,upper,self.now())
-            return (dict(games=len(games),through=games[-1].event_date.max().isoformat() if games else None)
-                    if coverage else len(games))
+            _,dates=_eligible_matchups(frame,team_filter or entity,lower,upper,self.now())
+            return (dict(games=len(dates),through=dates['max'].iloc[-1].isoformat() if len(dates) else None)
+                    if coverage else len(dates))
         spec=stat_spec(sport,market or '')
         if spec is None or not set(spec.fields)<=set(frame):return dict(games=0,through=None) if coverage else 0
         selected=frame if entity=='__all__' else frame[frame.entity_id.eq(str(entity))]
@@ -1018,7 +1052,7 @@ class BacktestingService:
                       inputs=sha256((repr(fingerprint(frame))+json.dumps(source_state)).encode()).hexdigest())
         if workspace=='research' or team_filter is not None:identity.update(workspace=workspace,team_filter=team_filter)
         if group=='player-stats':identity['player_cohort']=PLAYER_COHORTS[sport]
-        identity['evaluation_games']=[str((g.iloc[0] if group=='game-outcome' else g).game_id) for g in games]
+        identity['evaluation_games']=[str(g.game_id.iloc[0] if group=='game-outcome' else g.game_id) for g in games]
         if group=='player-stats':identity['evaluation_inputs']=repr(fingerprint(candidates))
         if sport=='NBA' and group=='game-outcome' and key in NBA_PACE_INPUT_METHODS | {'epa'}:
             identity['evaluation_inputs']=repr(fingerprint(targets))
@@ -1107,10 +1141,13 @@ class BacktestingService:
     def _players(self,result,sport,key,frame,selected,games,spec,market,line,progress=None,*,checkpoint=None,start_at=0):
         from models.Player_Stats.Weighted_Historical_Performance.core import WHPConfig,WeightedHistoricalPerformance
         service=self.player_service(key) if key!='whp' else None
-        team_games,_=self.game_inputs(sport,'ppp') if service else (None,None)
-        pairs={str(game_id):pair for game_id,pair in team_games.groupby('game_id')} if service else {}
+        remaining=games[start_at:]
         whp=WeightedHistoricalPerformance(configured(WHPConfig.for_sport(sport),result['config'])) if key=='whp' else None
         if service:
+            team_games,_=self.game_inputs(sport,'ppp')
+            ids={row.game_id for row in remaining}
+            targets=team_games[team_games.game_id.astype(str).isin({str(game_id) for game_id in ids})]
+            pairs={str(game_id):pair for game_id,pair in targets.groupby('game_id')}
             service.config=configured(player_config(sport,key),result['config'])
             service.persist=False
             # Overlapping replays can forecast the same historical matchup.
@@ -1122,7 +1159,6 @@ class BacktestingService:
         if service and aggregate:
             # Preserve the joint forecast's original player pool. A held-out
             # minutes or snaps threshold only decides which forecasts are scored.
-            ids={row.game_id for row in games}
             pool=selected[selected.game_id.isin(ids)&selected.value.notna()]
             if context.get('team_filter'):pool=pool[pool.team.eq(context['team_filter'])]
             if sport=='NFL':
@@ -1130,25 +1166,21 @@ class BacktestingService:
             subjects={str(game_id):sorted(rows.entity_name.unique()) for game_id,rows in pool.groupby('game_id')}
         joint_id=None;joint_forecast=None;joint_error=None
         if service:
-            load=service.repository.load
             phases=self.phase_map(sport)
             phases.update(frame.set_index('game_id').season_type.to_dict())
-            def bounded_load(sport,start,teams):
-                players,clubs=load(sport,start,teams)
-                def bounded(rows,identity):
-                    rows=model_frame(rows)
-                    rows=season_phases(rows,sport,phases)
-                    rows=rows[rows.season_type.isin(['regular','postseason'] if context['include_playoffs'] else ['regular'])]
-                    return estimation_history(rows,pd.Timestamp(start)-pd.Timedelta(microseconds=1),lookback,entity=identity)
-                return bounded(players,'entity_id'),bounded(clubs,'team')
-            service.repository.load=bounded_load
+            service.repository.load=_bounded_player_loader(service.repository.load,phases,lookback,context['include_playoffs'])
         if sport in {'NBA','NFL'}:
             module=import_module('.nba_markets' if sport=='NBA' else '.nfl_markets',package='sports_analytics')
             codes=getattr(module,sport+'_TEAM_CODES');names={v:k for k,v in codes.items()}
         else:names={}
-        player_histories={str(entity):ReplayHistory(rows[rows.value.notna()])
-                          for entity,rows in selected.groupby('entity_id',sort=False)}
-        for number,game in enumerate(games[start_at:],start_at+1):
+        # Only the individual baseline and WHP consume these histories. Keep
+        # the league and the joint simulation's subject pool above intact.
+        players={row.entity_id for row in remaining}
+        columns=['game_id','entity_id','event_date','available_at','value']
+        if whp:columns.extend(c for c in ('season','opportunity') if c in selected)
+        individual=selected.loc[selected.entity_id.isin(players)&selected.value.notna(),columns]
+        player_histories={str(entity):ReplayHistory(rows) for entity,rows in individual.groupby('entity_id',sort=False)}
+        for number,game in enumerate(remaining,start_at+1):
             previous_records,previous_skips=len(result['records']),len(result['skipped'])
             try:
                 cutoff=game.event_date
@@ -1158,16 +1190,16 @@ class BacktestingService:
                     if progress:progress(number-1,len(games),f'Calculating WHP: {game.entity_name} ({number:,}/{len(games):,})')
                     fitted=whp.forecast(past,cutoff,nonnegative=spec.nonnegative,count=spec.count)
                 else:
-                    pair=pairs.get(str(game.game_id))
-                    if pair is None or len(pair)!=2:raise DataSourceError('No saved paired matchup teams for this player appearance.')
-                    h=pair[pair.is_home.eq(1)].iloc[0];a=pair[pair.is_home.eq(0)].iloc[0]
-                    row=dict(subject=game.entity_name,market_key=market,market=market,line=line if line is not None else 0,
-                             selection='Over',odds=None,group='Player Stats',updated='Not reported')
-                    rows=[dict(row,subject=name) for name in subjects[str(game.game_id)]] if aggregate else [row]
-                    snapshot=dict(sport=sport,game_id=str(game.game_id),home_team=names.get(h.team,h.team),
-                        away_team=names.get(a.team,a.team),pulled_at=(cutoff-pd.Timedelta(microseconds=1)).isoformat(),
-                        commence_time=cutoff.isoformat(),rows=rows)
                     if not aggregate or joint_id!=str(game.game_id):
+                        pair=pairs.get(str(game.game_id))
+                        if pair is None or len(pair)!=2:raise DataSourceError('No saved paired matchup teams for this player appearance.')
+                        h=pair[pair.is_home.eq(1)].iloc[0];a=pair[pair.is_home.eq(0)].iloc[0]
+                        row=dict(subject=game.entity_name,market_key=market,market=market,line=line if line is not None else 0,
+                                 selection='Over',odds=None,group='Player Stats',updated='Not reported')
+                        rows=[dict(row,subject=name) for name in subjects[str(game.game_id)]] if aggregate else [row]
+                        snapshot=dict(sport=sport,game_id=str(game.game_id),home_team=names.get(h.team,h.team),
+                            away_team=names.get(a.team,a.team),pulled_at=(cutoff-pd.Timedelta(microseconds=1)).isoformat(),
+                            commence_time=cutoff.isoformat(),rows=rows)
                         if progress:progress(number-1,len(games),f'Calculating {key.upper()}: {a.team} @ {h.team} ({number:,}/{len(games):,} appearances)')
                         joint_id=str(game.game_id);joint_error=None
                         try:

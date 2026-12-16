@@ -1094,6 +1094,13 @@ The benchmark compares cold calculations with run-local reuse and checks exact
 equality of evaluated records and skipped-game reasons. Timings exclude input
 loading and rendering and depend on your saved history and selected model.
 
+To time a complete local calculation, including input loading and report
+exports, use `python scripts/benchmark_backtesting.py --sport NBA --model ppp --games 25 --full-run --repeat 3`.
+For player stats, use `--model whp --market player_points` with the same NBA options.
+Each trial writes to its own temporary directory. Repetitions share one cutoff,
+check the output digest and report the median time. The benchmark leaves saved
+runs alone and excludes worker startup, downloads and dashboard rendering.
+
 Saved-season decoding reuses at most four payloads, keyed by their exact contents.
 Each cache lookup returns an independent frame; expiry checks, manual refreshes
 and stale-data notices still apply. Statistic filtering operates across numeric

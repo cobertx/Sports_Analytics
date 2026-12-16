@@ -185,6 +185,8 @@ The forecast command prints audit-ready JSON. The research API exposes `WHPConfi
 
 ## 12. Validation scope and remaining research
 
+For walk-forward validation the engine indexes event times, result availability, values, season years and workload together. A contiguous history can use array slices. A delayed result leaves a gap, so the estimator selects the eligible indices instead. Both paths retain the same recent window, disjoint older prior and calendar-age calculation. Imported workload text is converted separately within each sample.
+
 Unit tests reproduce the PDF examples and validate recency weighting, workload algebra, count/normal/empirical settlements, signed yardage, integer pushes, prior-season carry, minimum samples, duplicates, future-result exclusion, canonical identity matching, combination covariance, CFBD source parsing, all-three-league persistence, paid-pull deduplication, credit sport labels and actual Dash callbacks. Browser verification covers prop columns, criteria and expansion with saved/local inputs. None of those checks spends Odds API credits.
 
 `walk_forward_backtest` repeatedly fits the entire uncertainty pipeline from earlier observations, then evaluates the next unseen result. It reports MAE, RMSE, bias, settled-game Brier/log loss and ten reliability bins. Integer pushes are excluded from conditional binary probability scores. Set `evaluation_start` to reserve a final test interval. The CLI also truncates all data at `--as-of` before replay. The utility does not optimize hyperparameters; if searching half-lives/windows/beta/families, use earlier folds and preserve the final interval.

@@ -263,6 +263,8 @@ existing public adapters; no new credentials or Python dependencies are required
 
 ## 8. Validation and historical replay
 
+The replay indexes saved player and team rows once per source season scope. Each matchup still filters on event and publication times before applying the requested lookback. The simulation includes the full set of relevant subjects even when only some appearances qualify for scoring. Resuming partway through a matchup reconstructs the same subject list.
+
 `backtesting.py` replays an explicitly supplied JSON archive of canonical pregame
 snapshots against an actuals CSV. Actuals contain `game_id, subject, market, value`.
 The market key may include the alternate suffix. Snapshot pull time must precede

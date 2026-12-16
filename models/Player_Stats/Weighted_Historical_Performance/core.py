@@ -127,23 +127,32 @@ class WeightedHistoricalPerformance:
             season_years = season_ids(history, self.config.sport).to_numpy(dtype=float)
         ages = ((pd.Timestamp(as_of) - sample["event_date"]).dt.total_seconds() / 86400
                 if self.config.weighting == "calendar" else None)
+        opportunities = (pd.to_numeric(sample["opportunity"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+                         if "opportunity" in sample else None)
+        result, w = self._estimate(history.value.to_numpy(), season_years, as_of, ages, opportunities,
+                                   opportunity_override)
+        return result, sample, w
+
+    def _estimate(self, values, season_years, as_of, ages, opportunities, opportunity_override=None):
+        """Apply the same estimator to a full history or an eligible calibration prefix."""
+        sample = values[-self.config.window:]
         w = recency_weights(len(sample), self.config.half_life, self.config.weighting, ages=ages)
         w = w * season_factors_from_ids(season_years[-len(sample):], self.config.sport,
                                         discount=self.config.prior_season_weight)
         w = w / w.sum()
-        result = summarize(sample["value"], w)
+        result = summarize(sample, w)
         # Disjoint older appearances form an empirical player prior. Never add
         # invented rookie or cross-position production when this pool is absent.
-        prior_sample = history.iloc[:-len(sample)]
+        prior_sample = values[:-len(sample)]
         prior_factors = season_factors_from_ids(season_years[:-len(sample)], self.config.sport, as_of,
                                                 self.config.prior_season_weight)
-        prior = float(np.average(prior_sample["value"], weights=prior_factors)) if len(prior_sample) >= 3 else None
+        prior = float(np.average(prior_sample, weights=prior_factors)) if len(prior_sample) >= 3 else None
         opportunity = {}
-        if "opportunity" in sample:
-            o = pd.to_numeric(sample["opportunity"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+        if opportunities is not None:
+            o = opportunities[-len(sample):]
             if np.isfinite(o).all() and (o >= 0).all() and float(w @ o) > 0:
                 projected = float(w @ o) if opportunity_override is None else opportunity_override
-                opportunity = rate_projection(sample["value"], o, w, projected)
+                opportunity = rate_projection(sample, o, w, projected)
         if opportunity_override is not None and not opportunity:
             raise WHPError("A workload override needs complete historical opportunities.")
         if self.config.beta < 1 and not opportunity:
@@ -154,7 +163,7 @@ class WeightedHistoricalPerformance:
         alpha = result["effective_n"] / (result["effective_n"] + prior_strength)
         result.update(adjusted_mean=alpha * blended + (1-alpha) * (prior or 0),
                       prior=prior, prior_games=len(prior_sample), alpha=alpha, **opportunity)
-        return result, sample, w
+        return result, w
 
     def forecast(self, frame, as_of, *, nonnegative=True, count=False, opportunity_override=None):
         history = eligible_history(frame, as_of)
@@ -171,6 +180,9 @@ class WeightedHistoricalPerformance:
         available_times = history.available_at.array.as_unit('ns').asi8
         values = history.value.to_numpy()
         opportunities = history.opportunity.to_numpy() if 'opportunity' in history else None
+        numeric_opportunities = (history.opportunity.to_numpy(dtype=float, na_value=np.nan)
+                                 if opportunities is not None and pd.api.types.is_numeric_dtype(history.opportunity)
+                                 else None)
         seasons = history.season.to_numpy() if 'season' in history else None
         columns = ['game_id', 'event_date', 'value']
         for game in history[columns].tail(self.config.maximum_calibration).itertuples(index=False):
@@ -178,17 +190,24 @@ class WeightedHistoricalPerformance:
             positions = np.flatnonzero(available_times[:end] < game.event_date.value)
             if len(positions) < self.config.minimum_games:
                 continue
+            eligible = slice(len(positions)) if positions[-1]+1 == len(positions) else positions
             def calculate():
-                # Most histories have a contiguous eligible prefix. A slice
-                # avoids copying every box-score column; delayed results still
-                # use the exact noncontiguous set of eligible observations.
-                past = (history.iloc[:len(positions)] if positions[-1]+1 == len(positions)
-                        else history.iloc[positions])
-                return self._point(past, game.event_date, season_years=season_years[positions])[0]['adjusted_mean']
+                # Retain per-window numeric parsing for imported text. Numeric
+                # histories need only the aligned arrays, even for late results.
+                if opportunities is not None and numeric_opportunities is None:
+                    return self._point(history.iloc[eligible], game.event_date,
+                                       season_years=season_years[eligible])[0]['adjusted_mean']
+                ages = None
+                if self.config.weighting == "calendar":
+                    dates = history.event_date.iloc[positions[-self.config.window:]]
+                    ages = (game.event_date - dates).dt.total_seconds() / 86400
+                workload = numeric_opportunities[eligible] if numeric_opportunities is not None else None
+                return self._estimate(values[eligible], season_years[eligible], game.event_date,
+                                      ages, workload)[0]['adjusted_mean']
             predicted = cached_calculation(self, 'calibration_point',
-                lambda: (event_times[positions], values[positions],
-                         seasons[positions] if seasons is not None else None,
-                         opportunities[positions] if opportunities is not None else None, game.event_date),
+                lambda: (event_times[eligible], values[eligible],
+                         seasons[eligible] if seasons is not None else None,
+                         opportunities[eligible] if opportunities is not None else None, game.event_date),
                 calculate)
             records.append({"game_id": str(game.game_id), "event_date": game.event_date.isoformat(),
                             "actual": float(game.value), "predicted": predicted})
