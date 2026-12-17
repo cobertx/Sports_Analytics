@@ -2,6 +2,7 @@
 import json
 import math
 from collections import Counter, defaultdict
+from functools import lru_cache
 
 from dash import ALL, Input, Output, State, dcc, html
 from dash.exceptions import PreventUpdate
@@ -106,9 +107,17 @@ def prompt_key(row):
     if key=='alternate_spreads':key='winner' if row.get('line')==0 else 'spread'
     elif key=='alternate_totals':key='total'
     subject=row.get('subject','') if key.startswith('player_') or key in {'winner','spread','team_totals'} else ''
+    return _encode_prompt(key,subject)
+
+
+@lru_cache(maxsize=4096)
+def _encode_prompt(key,subject):
+    # Lines, sides and methods share this label. Never cache a quote or a
+    # user's settings here, only the deterministic JSON for two strings.
     return json.dumps([key,subject],ensure_ascii=False,separators=(',',':'))
 
 
+@lru_cache(maxsize=4096)
 def market_key(prompt):
     kind,_=json.loads(prompt)
     if kind in NBA_COMBO_ORDER:

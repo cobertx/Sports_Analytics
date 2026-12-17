@@ -3,12 +3,14 @@
 No HTTP or sportsbook request occurs here. Preparation is an explicit CLI step.
 """
 from dataclasses import asdict
+from copy import deepcopy
 from hashlib import sha256
 import json
 from pathlib import Path
 import numpy as np
 import pandas as pd
 from models.replay import replay_instance, input_digest
+from models.league_fit import LatestFit
 
 from sports_analytics.data import DataSourceError
 from sports_analytics.result_cache import load_json, save_json
@@ -58,6 +60,7 @@ class PaceGameEnvironmentMarketService:
         self.repository = repository or PaceHistoryRepository()
         self.config = config
         self.persist = persist
+        self._league_fit = LatestFit()
 
     def prepare(self, snapshot, refresh=False):
         return self.repository.prepare(snapshot['sport'], snapshot['commence_time'],
@@ -110,9 +113,17 @@ class PaceGameEnvironmentMarketService:
                         {tuple(record['key']): record['error'] for record in cached['errors']})
             except (KeyError, ValueError, TypeError):
                 pass
-        volumes = volume_rows(sport,all_teams)
-        model = replay_instance(PaceModel, config).fit(volumes)
-        valid_keys = set(zip(volumes.game_id,volumes.team))
+        def fit_league():
+            volumes = volume_rows(sport, all_teams)
+            model = PaceModel(config) if share else replay_instance(PaceModel, config)
+            return model.fit(volumes), frozenset(zip(volumes.game_id, volumes.team))
+
+        share = self.persist and sport == 'NBA'
+        if share:
+            key = signature, config, input_digest(all_teams)
+            model, valid_keys = self._league_fit.get(key, fit_league)
+        else:
+            model, valid_keys = fit_league()
         teams = teams[[key in valid_keys for key in zip(teams.game_id,teams.team)]].copy()
         result, matched, failed_players = PaceMarketForecast(), {}, {}
         players['_whp_name'] = player_names[subject_mask].to_numpy()
@@ -148,6 +159,7 @@ class PaceGameEnvironmentMarketService:
             environment = GameEnvironment(sport,model,clubs,config,np.random.default_rng(rng_seed+1))
             baseline = engine(matched,club_data,config.baseline,np.random.default_rng(rng_seed))
             simulation = engine(matched,club_data,config.baseline,np.random.default_rng(rng_seed),environment=environment)
+            diagnostics_by_team = {}
             for row in snapshot['rows']:
                 key = prop_key(row)
                 if key in result.forecasts or key in result.errors:
@@ -165,7 +177,9 @@ class PaceGameEnvironmentMarketService:
                     continue
                 values = sum(samples[field] for field in spec.fields)
                 club = matched[subject]['team']
-                env = environment.diagnostics(club)
+                if club not in diagnostics_by_team:
+                    diagnostics_by_team[club] = environment.diagnostics(club)
+                env = deepcopy(diagnostics_by_team[club])
                 baseline_values = baseline.players.get(subject,{})
                 diagnostics = {**simulation.diagnostics[subject], 'model_version': MODEL_VERSION,
                                'environment': env,

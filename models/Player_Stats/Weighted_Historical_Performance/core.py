@@ -167,6 +167,11 @@ class WeightedHistoricalPerformance:
 
     def forecast(self, frame, as_of, *, nonnegative=True, count=False, opportunity_override=None):
         history = eligible_history(frame, as_of)
+        return self._forecast_eligible(history, as_of, nonnegative=nonnegative, count=count,
+                                       opportunity_override=opportunity_override)
+
+    def _forecast_eligible(self, history, as_of, *, nonnegative, count, opportunity_override=None):
+        """Forecast from the exact validated history used for the saved input digest."""
         if (nonnegative or count or self.config.distribution == "count") and history["value"].lt(0).any():
             raise WHPError("A nonnegative count/statistic cannot contain negative observations.")
         if len(history) < self.config.minimum_games:

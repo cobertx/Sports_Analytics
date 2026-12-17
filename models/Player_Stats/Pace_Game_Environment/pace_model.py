@@ -24,17 +24,20 @@ class PaceModel:
 
     def _feature_lookup(self, history):
         """Share the same eligible league and team summaries within a date batch."""
-        config = self.config
-        last = slice(-2*config.league_window, None)
-        seasons = season_ids(history, config.baseline.sport).to_numpy(dtype=float)
+        seasons = season_ids(history, self.config.baseline.sport).to_numpy(dtype=float)
         teams = history.team.to_numpy(dtype=str)
         values = {column: history[column].to_numpy(float) for column in ('volume', 'allowed_volume', 'margin')}
+        return self._summaries(seasons, values, slice(-2*self.config.league_window, None),
+                               lambda club: np.flatnonzero(teams == club))
+
+    def _summaries(self, seasons, values, last, positions):
+        config = self.config
         league = float(np.average(values['volume'][last],
                                   weights=self._weights(seasons[last], 2*config.scenario_half_life)))
         summaries = {}
         def average(club, column):
             if club not in summaries:
-                rows = np.flatnonzero(teams == club)[-config.baseline.team_window:]
+                rows = positions(club)[-config.baseline.team_window:]
                 w = self._weights(seasons[rows], config.baseline.role_half_life) if len(rows) else None
                 summaries[club] = rows, w, 1/float(w@w) if w is not None else 0.
             rows, w, effective = summaries[club]
@@ -61,11 +64,10 @@ class PaceModel:
         w = self._weights(seasons, 2*self.config.scenario_half_life)*len(rows)
         return np.linalg.solve(x.T@(w[:,None]*x)+self.config.ridge*np.eye(2),x.T@(w*y))
 
-    def _validation_batch(self, prefix, batch, training):
+    def _validation_batch(self, features, batch, training):
         coefficients = self._fit(training)
-        features = self._feature_lookup(prefix)
         additions, residuals = [], []
-        for r in batch.itertuples(index=False):
+        for r in batch:
             league,x,margin = features(r.team,r.opponent)
             prediction = max(1.,float(league+x@coefficients))
             additions.append(dict(x=x.tolist(),y=float(r.volume-league),available_at=r.available_at,
@@ -96,10 +98,29 @@ class PaceModel:
         # Every target-date batch is predicted from strictly earlier available
         # results, before that batch's targets enter any coefficient fit.
         if offset < len(rows):
-            folds = CalibrationRows(rows)
-        for when,batch in rows.iloc[offset:].groupby('event_date',sort=True):
-            prefix = folds.before(when)
-            if prefix.game_id.nunique() < self.config.minimum_league_games:
+            self._validate_dates(rows, offset)
+        if len({r['game_id'] for r in self.residuals}) < self.config.minimum_league_games:
+            raise ValueError('PGE needs more chronological history for held-forward pace errors; prepare the prior season.')
+        self.coefficients = self._fit(self.training)
+        return self
+
+    def _validate_dates(self, rows, offset):
+        # All arrays use source positions, including when an older result was
+        # published late. Do not reorder rows inside a date or a team window.
+        folds = CalibrationRows(rows)
+        seasons = rows.season.to_numpy(dtype=float)
+        values = {name: rows[name].to_numpy(float) for name in ('volume','allowed_volume','margin')}
+        clubs = rows.groupby('team', sort=False).indices
+        records = list(rows.iloc[offset:].itertuples(index=False))
+        game_ids = rows.game_id.to_numpy()
+        ready = False
+        for when, group in rows.iloc[offset:].groupby('event_date', sort=True).indices.items():
+            eligible = (folds.events < when) & (folds.available < when)
+            positions = np.flatnonzero(eligible)
+            # Eligibility grows monotonically as we visit later timestamps.
+            if not ready:
+                ready = pd.Series(game_ids[positions]).nunique() >= self.config.minimum_league_games
+            if not ready:
                 continue
             def key():
                 # The ordered source through this batch determines every earlier
@@ -114,15 +135,17 @@ class PaceModel:
                 newest = (record for record in reversed(self.training) if record['available_at'] < when)
                 training = list(islice(newest, 2*self.config.league_window))
                 training.reverse()
-                return self._validation_batch(prefix, batch, training)
+                def team_positions(club):
+                    indices = clubs.get(club)
+                    if indices is None:
+                        return np.empty(0, dtype=int)
+                    return indices[eligible[indices]]
+                features = self._summaries(seasons, values, positions[-2*self.config.league_window:], team_positions)
+                return self._validation_batch(features, (records[i] for i in group), training)
 
             additions, residuals = cached_calculation(self, 'pace_validation_batch', key, calculate)
             self.residuals.extend(residuals)
             self.training.extend(additions)
-        if len({r['game_id'] for r in self.residuals}) < self.config.minimum_league_games:
-            raise ValueError('PGE needs more chronological history for held-forward pace errors; prepare the prior season.')
-        self.coefficients = self._fit(self.training)
-        return self
 
     def predict(self, team, opponent):
         league,x,margin = self._features(self.history,team,opponent)

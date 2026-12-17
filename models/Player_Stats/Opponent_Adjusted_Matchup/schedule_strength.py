@@ -40,16 +40,30 @@ def record_weights(records, half_life, config):
                                 config.baseline.sport, config.baseline.prior_season_weight)
 
 
-def shrunk_factor(actual, expected, weights=None, prior_strength=8):
+@lru_cache(maxsize=512)
+def _defense_weights(seasons, half_life, discount):
+    # Same two normalizations as record_weights followed by shrunk_factor.
+    weights = _season_recency(seasons, half_life, discount)
+    weights = weights / weights.sum()
+    weights.setflags(write=False)
+    return weights, 1/float(weights@weights)
+
+
+def shrunk_factor(actual, expected, weights=None, prior_strength=8, *, _prepared=None):
     a,e = np.asarray(actual,float),np.asarray(expected,float)
-    w = np.ones(len(a)) if weights is None else np.asarray(weights,float)
-    if (not len(a) or a.shape != e.shape or a.shape != w.shape
-            or not all(np.isfinite(x).all() for x in (a,e,w)) or (e <= 0).any()
-            or (w < 0).any() or w.sum() <= 0 or not math.isfinite(prior_strength) or prior_strength <= 0):
-        raise ValueError('Defense factors need aligned finite allowed/expected production and positive exposure weights.')
-    w=w/w.sum()
+    if _prepared is None:
+        w = np.ones(len(a)) if weights is None else np.asarray(weights,float)
+        if (not len(a) or a.shape != e.shape or a.shape != w.shape
+                or not all(np.isfinite(x).all() for x in (a,e,w)) or (e <= 0).any()
+                or (w < 0).any() or w.sum() <= 0 or not math.isfinite(prior_strength) or prior_strength <= 0):
+            raise ValueError('Defense factors need aligned finite allowed/expected production and positive exposure weights.')
+        w=w/w.sum()
+        effective=1/float(w@w)
+    else:
+        # Only the internal queue of finite observations with positive
+        # expectations supplies pre-normalized weights and effective size.
+        w,effective=_prepared
     raw=float(w@a)/float(w@e)
-    effective=1/float(w@w)
     alpha=effective/(effective+prior_strength)
     return dict(raw=raw,effective_n=effective,alpha=alpha,mean=alpha*raw+1-alpha)
 
@@ -58,7 +72,8 @@ def _prior_rate(rows, window, half_life, config):
     selected=list(rows)[-window:]
     if not selected:
         return None,0.
-    w=record_weights(selected,half_life,config)
+    # Continuation queues contain only fitted records with integer seasons.
+    w=_season_recency(tuple(map(itemgetter('season'),selected)),half_life,config.baseline.prior_season_weight)
     rate=float(w@np.array([r['neutral_actual'] for r in selected]))/float(w@np.array([r['exposure'] for r in selected]))
     return rate,1/float(w@w)
 
@@ -94,6 +109,7 @@ class ScheduleAdjustedDefense:
             self._components={};self.historical={}
         self._fit_config=cfg
         for component, frame in frames.items():
+            prior=cfg.position_prior if component.count(':')>1 else cfg.defense_prior
             state=self._components.get(component)
             if state is None:
                 state=dict(frame=frame.iloc[:0],records=[],league=deque(maxlen=cfg.league_window),
@@ -113,12 +129,18 @@ class ScheduleAdjustedDefense:
                     league_changed=True
                     if finished['expected'] > 0:
                         defense[finished['defense']].append(finished)
-                old=list(defense[row.defense])
-                prior=cfg.position_prior if component.count(':')>1 else cfg.defense_prior
-                factor=(shrunk_factor([r['actual'] for r in old],[r['expected'] for r in old],
-                                     record_weights(old,cfg.defense_half_life,cfg),prior)['mean']
-                        if len(old)>=cfg.minimum_defense_games else 1.)
-                factor=float(np.clip(factor,cfg.factor_floor,cfg.factor_ceiling))
+                old=defense[row.defense]
+                factor=1.
+                if len(old)>=cfg.minimum_defense_games:
+                    actual=[r['actual'] for r in old]
+                    expected=[r['expected'] for r in old]
+                    if not all(map(math.isfinite, actual)) or not all(map(math.isfinite,expected)):
+                        factor=shrunk_factor(actual,expected,record_weights(old,cfg.defense_half_life,cfg),prior)['mean']
+                    else:
+                        w,n=_defense_weights(tuple(map(itemgetter('season'),old)),cfg.defense_half_life,
+                                             cfg.baseline.prior_season_weight)
+                        factor=shrunk_factor(actual,expected,prior_strength=prior,_prepared=(w,n))['mean']
+                    factor=float(min(max(factor,cfg.factor_floor),cfg.factor_ceiling))
                 self.historical[(component,str(row.game_id),row.offense)]=factor
                 if league_changed:
                     league_rate,_=_prior_rate(league,cfg.league_window,cfg.baseline.efficiency_half_life,cfg)
@@ -138,6 +160,23 @@ class ScheduleAdjustedDefense:
         self.records=[record for name in sorted(self._components) for record in self._components[name]['records']]
         self._profile_records=None
         return self
+
+    def freeze_profiles(self):
+        """Keep only the exact window per profile after archiving a complete fit.
+
+        Historical neutralization still uses every game. Build the lookup
+        before publishing so concurrent market scans are read-only.
+        """
+        groups = defaultdict(list)
+        for record in self.records:
+            if record['expected'] > 0:
+                groups[record['defense'],record['component']].append(record)
+        order = itemgetter('event_date', 'game_id')
+        self._profile_records = {key: sorted(rows, key=order)[-self.config.defense_window:]
+                                 for key, rows in groups.items()}
+        self.records = [row for rows in self._profile_records.values() for row in rows]
+        self._components = {}
+        self._fit_config = None
 
     def profile(self, defense, component):
         cfg=self.config

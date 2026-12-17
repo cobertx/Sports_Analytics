@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import SimpleNamespace
 from unittest import TestCase, main
 from unittest.mock import Mock, patch
@@ -85,6 +86,55 @@ class AvailabilityChecks(TestCase):
         self.assertTrue(all(p[0]['reports'][0]['status']=='Out' for p in packets))
         self.assertEqual(packets[0][0]['reports'][0]['player_id'],'1')
         self.assertEqual(len(list((self.root/'availability/archive/nba').rglob('*.json'))),1)
+
+    def test_input_preparation_shares_only_matching_work_and_retries_failures(self):
+        game = snapshot()
+        cutoff = pd.Timestamp(game['pulled_at'])
+        entered, release, joined = Event(), Event(), Event()
+        def blocked(*args):
+            entered.set()
+            if not release.wait(10):
+                raise AssertionError('Input worker did not resume')
+            raise DataSourceError('History temporarily unavailable')
+        self.repo.load.side_effect = blocked
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(self.engine._inputs, game, cutoff)
+            try:
+                self.assertTrue(entered.wait(5))
+                pending = next(iter(self.engine._pending_inputs.values()))
+                wait = pending.result
+                def observe_join():
+                    joined.set()
+                    return wait()
+                with patch.object(pending, 'result', observe_join):
+                    second = pool.submit(self.engine._inputs, game, cutoff)
+                    self.assertTrue(joined.wait(5))
+            finally:
+                release.set()
+            for task in (first, second):
+                with self.assertRaises(DataSourceError):
+                    task.result()
+        self.repo.load.assert_called_once()
+        self.assertFalse(self.engine.input_cache)
+        self.assertFalse(self.engine._pending_inputs)
+        self.repo.load.side_effect = None
+        value = self.engine._inputs(game, cutoff)
+        self.assertIs(value, self.engine._inputs(game, cutoff))
+        self.assertEqual(self.repo.load.call_count, 2)
+        self.engine._inputs(dict(game, away_team='Atlanta Hawks'), cutoff)
+        self.engine._inputs(game, cutoff - pd.Timedelta(hours=1))
+        self.clock += timedelta(minutes=6)
+        self.engine._inputs(game, cutoff)
+        self.assertEqual(self.repo.load.call_count, 5)
+
+    def test_opponent_alignment_uses_game_and_team_and_excludes_missing_scores(self):
+        teams = self.teams.sample(frac=1, random_state=7)
+        missing = teams.game_id.eq('3') & teams.team.ne('BOS')
+        _, games, _ = inputs(self.players, teams[~missing], 'NBA', NOW)
+        self.assertNotIn('3', set(games.game_id))
+        scores = self.teams.set_index(['game_id','team']).pts.to_dict()
+        self.assertEqual(games.points_allowed.tolist(),
+                         [scores[row.game_id, row.opponent] for row in games.itertuples()])
 
     def test_public_feed_player_card_ids_and_active_status(self):
         source=payload('Active')

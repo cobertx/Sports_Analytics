@@ -36,6 +36,85 @@ are required.
 - The top three qualifying results remain visible; remaining results load in batches of
   50. Full rankings and saved Filtered Results still include every qualifying selection.
 
+## Quick Filtering measurements and accuracy checks
+
+Quick Filtering now reuses the JSON labels for repeated prompts and market types.
+Two process-local caches retain up to 4,096 labels each. They contain no quotes,
+probabilities or user settings. Consensus still requires estimates from every assigned
+method and checks both strict thresholds. It builds the per-method display records
+only for qualifying selections and orders the results by edge, probability and identity.
+
+NBA and NFL availability preparation aligns opponent scores by game and team in
+one pass. Concurrent forecasts can share a preparation when the sport, matchup,
+scheduled start, cutoff and input revisions agree. The existing four-entry limit
+remains. A failed preparation releases waiting callers and can be retried. Player
+adjustments resolve each requested name once per method across all eligible clubs
+before selecting the current team. The models, simulation counts, as-of rules
+and forecast distributions are unchanged.
+
+An offline comparison used the December 3, 2026 Chicago–Cleveland FanDuel snapshot,
+2,011 quotes and all 12 NBA methods. With the same method rankings supplied to
+both versions, the median time to plan prompts and rank selections fell from
+437 ms to 177 ms over 21 paired runs while other benchmarks were running.
+Repeating the 21 pairs after the forecast benchmarks finished gave 134 ms
+versus 39 ms. Execution order alternated, with probability
+thresholds of 80%, 75%, 70% and 0% cycled at a 5 percentage point edge. All
+results matched exactly, including 1,495 evaluated and 516 unavailable quotes.
+A separate permissive run at 0% probability and -100 percentage points of edge
+also returned all 1,495 qualifying selections in identical order.
+The measurement covers ranking after forecasts are available. Model fitting,
+browser rendering and saving reports are outside it. Full scans with forecast
+archive reads and writes disabled also produced byte-identical serialized quote
+rankings for each of the 12 methods. Their elapsed times were 617 and 421 seconds
+respectively, one sample apiece under varying load. Those times do not establish
+a reliable end-to-end speedup.
+
+On the same saved history the original and batched availability preparations
+produced identical DataFrames, including row order, types and values for 61,804
+player records, 5,716 team records and 61,662 participation records. With
+the raw frames already loaded, the updated, original and updated preparations
+took 1.05, 17.92 and 1.58 seconds in that order after the full scans finished.
+This small comparison covers input preparation only. The test fixtures
+below exercise the lookup, concurrent requests, failure recovery,
+thresholds, duplicate selections, and the offline accuracy audit.
+
+```powershell
+.\.venv\Scripts\python.exe scripts/check_availability.py
+.\.venv\Scripts\python.exe scripts/check_mispricing.py
+.\.venv\Scripts\python.exe scripts/check_quick_methods.py
+.\.venv\Scripts\python.exe scripts/check_quick_filter_audit.py
+.\.venv\Scripts\python.exe scripts/audit_quick_filter.py --season 2026
+```
+
+The audit reads the saved NBA FanDuel reports and regular-season boxes in
+`data/cache` using read-only SQLite connections. It uses the first qualifying
+pregame occurrence for each game, market and selection under the current season
+weighting policy. It scores half-point spreads and totals and displayed player
+milestones with a unique, participating player. Missing results, ambiguous players
+and unsupported outcomes are skipped. The Brier score is the mean squared error
+of the displayed lowest probability against the binary outcome. Lower is better.
+
+The December 16 review found 678 settled selections in 69 games. Game lines hit
+86.1% against an average lowest estimate of 86.8%. Player props hit 74.0% against
+84.5%. With each game weighted equally within the player category, the hit
+rate was 78.0% against 83.2%. The points plus rebounds market warrants closer
+review, with 54 hits in 84 selections across 25 games against an average
+estimate of 85.2%. The relationship between
+method disagreement and hit rate reversed between November and December.
+These selected lines share games and players, and historical runs may use different
+method sets or software versions. Test calibration on later games with each matchup
+kept together before adopting a new rule. No threshold was changed from this audit.
+
+An exploratory check subtracted the October and November player-prop mean
+overestimate of 6.62 percentage points (94 selections, 19 games) from the
+December estimates (217 selections, 27 other games), clipping to [0, 1].
+On the same December selections the Brier score fell from 0.2094 to 0.1976.
+Giving each game equal weight reduced the change to 0.1618 versus 0.1617.
+The 95% percentile interval for the reduction in selection-weighted Brier score
+was -0.0060 to +0.0289 when resampling whole December games 10,000 times with
+NumPy's default generator and seed 20261216. This comparison used archived
+qualifiers only and did not rerun selection. The correction remains unproven.
+
 ## Repeatable offline benchmark
 
 From the repository root, using the existing environment:

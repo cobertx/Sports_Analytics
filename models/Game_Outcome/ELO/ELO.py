@@ -19,7 +19,9 @@ if __name__ == "__main__":
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from models.replay import CalibrationRows, FoldTeamStats, replay_instance, replay_memoized, reverse_dates
+from models.league_fit import LatestFit
+from models.replay import CalibrationRows, FoldTeamStats, input_digest, replay_cache, replay_instance, replay_memoized, reverse_dates
+from sports_analytics.history_freshness import using_saved_nba_history
 from models.season_weights import calendar_weights, season_ids
 from models.weighted_design import normal_equations
 from models.Game_Outcome.PPP.PPP import PPPError, PPPForecast
@@ -114,6 +116,7 @@ class _EloPrefix:
 class ELOModel:
     def __init__(self, config=None):
         self.config = config or ELOConfig()
+        self._league_fit = LatestFit()
 
     def _season(self, cutoff):
         return cutoff.year - (cutoff.month < (10 if self.config.sport == "NBA" else 3))
@@ -406,7 +409,15 @@ class ELOModel:
         return errors, self._calibrate(errors)
 
     def _predict_history(self, history, home_team, away_team, as_of, neutral):
-        errors, calibrated = self._calibration(history)
+        if self.config.sport == 'NBA' and using_saved_nba_history():
+            # Share only chronological errors. The final ratings still use
+            # the individual quote time, venue and matchup.
+            with replay_cache():
+                errors, calibrated = self._league_fit.get(
+                    (self.config, input_digest(history)), lambda: self._calibration(history))
+            errors = [dict(row) for row in errors]
+        else:
+            errors, calibrated = self._calibration(history)
         raw = self._raw(history, self._forecast_fit(history, as_of), home_team, away_team, as_of, neutral)
         p = raw["elo_probability"]
         logit = calibrated["logistic"][0]+calibrated["logistic"][1]*math.log(p/(1-p))

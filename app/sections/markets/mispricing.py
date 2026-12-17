@@ -112,9 +112,11 @@ def run_forecasts(tasks, sport, report=None, *, use_saved_history=False):
     else:
         # Keep later methods from one scan out of the shared queue until a slot
         # opens so another game's scan can use a worker without waiting for them.
-        # PGE calibrates league-wide pace across many dates. Start it early
-        # so this work overlaps the shorter fits.
-        ordered = sorted(tasks.items(), key=lambda pair: pair[0] != 'PGE') if use_saved_history and sport == 'NBA' else tasks.items()
+        # Start long NBA league fits early so the second worker can finish
+        # shorter methods during the scan. Return the requested order below.
+        priority = {'PGE': 0, 'OAM': 1, 'ELO': 2}
+        ordered = (sorted(tasks.items(), key=lambda item: priority.get(item[0], 3))
+                   if use_saved_history and sport == 'NBA' else tasks.items())
         remaining = iter(ordered)
         pending = {_method_workers.submit(evaluate,task):key for key,task in islice(remaining,METHOD_WORKERS)}
         while pending:
@@ -139,11 +141,13 @@ def consensus_rankings(groups, criteria, selection_key):
         evaluated+=len(available)
         first=rankings[0][1]
         unavailable+=first['evaluated']+first['unavailable']-len(available)
-        for key in sorted(available):
-            estimates=[dict(method=method, probability=items[key]['probability'], edge=items[key]['edge']) for method, items in indexed]
-            probability=min(item['probability'] for item in estimates)
-            edge=min(item['edge'] for item in estimates)
+        # Keep every method in the intersection and materialize display
+        # details only for qualifying quotes. The final sort breaks all ties.
+        for key in available:
+            probability=min(items[key]['probability'] for _,items in indexed)
+            edge=min(items[key]['edge'] for _,items in indexed)
             if criteria_match(probability, edge, criteria):
+                estimates=[dict(method=method, probability=items[key]['probability'], edge=items[key]['edge']) for method, items in indexed]
                 matches.append({**indexed[0][1][key], 'probability':probability, 'edge':edge,
                                 'method':', '.join(method for method, _ in indexed), 'estimates':estimates})
     matches.sort(key=lambda item:(-item['edge'], -item['probability'], selection_key(item)))

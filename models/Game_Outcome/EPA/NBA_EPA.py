@@ -17,7 +17,9 @@ if __name__ == "__main__":
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from models.replay import CalibrationRows, FoldTeamStats, cached_calculation, fingerprint, calibration_tail
+from models.league_fit import LatestFit
+from models.replay import CalibrationRows, FoldTeamStats, cached_calculation, fingerprint, calibration_tail, input_digest
+from sports_analytics.history_freshness import using_saved_nba_history
 from models.season_weights import calendar_weights
 from models.Game_Outcome.PPP.PPP import PPPError
 from models.Game_Outcome.PPP.NBA_PPP import NBAPPPConfig, NBAPPPForecast, NBAPPPModel
@@ -66,6 +68,7 @@ class NBAEPAForecast(NBAPPPForecast):
 class NBAEPAModel(NBAPPPModel):
     def __init__(self, config=None):
         super().__init__(config or NBAEPAConfig())
+        self._league_fit = LatestFit()
 
     def _fit_epv(self, history, dataset, as_of):
         if history.game_id.nunique() < self.config.minimum_training_games:
@@ -181,10 +184,17 @@ class NBAEPAModel(NBAPPPModel):
         # complete ID list again for every week in this calibration.
         states = fingerprint((dataset.game_ids, dataset.state_xx, dataset.state_xy))
         state_key = sha256(repr(states).encode()).digest()
-        errors = cached_calculation(self, 'epv_calibration', (history, state_key),
-                                    lambda: self._epv_calibration(history, dataset, state_key))
-        if len(errors) < self.config.minimum_calibration_games:
-            raise PPPError(f"NBA EPA needs {self.config.minimum_calibration_games} chronological validation games; found {len(errors)}.")
+        def calibration():
+            errors = self._epv_calibration(history, dataset, state_key)
+            if len(errors) < self.config.minimum_calibration_games:
+                raise PPPError(f"NBA EPA needs {self.config.minimum_calibration_games} chronological validation games; found {len(errors)}.")
+            return errors
+
+        if using_saved_nba_history():
+            key = self.config, input_digest(history), state_key
+            errors = [dict(row) for row in self._league_fit.get(key, calibration)]
+        else:
+            errors = cached_calculation(self, 'epv_calibration', (history, state_key), calibration)
         residuals = np.asarray([[x["home_error"],x["away_error"]] for x in errors])
         covariance = np.cov(residuals, rowvar=False, ddof=1)
         margin_var = covariance[0,0]+covariance[1,1]-2*covariance[0,1]

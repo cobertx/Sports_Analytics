@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from models.replay import replay_instance, input_digest
+from models.league_fit import LatestFit
 
 from sports_analytics.data import DataSourceError
 from sports_analytics.result_cache import load_json, save_json
@@ -59,6 +60,7 @@ class OpponentAdjustedMarketService:
         self.config=config
         self.scenarios=list(scenarios)
         self.persist=persist
+        self._league_fit=LatestFit()
 
     def prepare(self,snapshot,refresh=False):
         return self.repository.prepare(snapshot['sport'],snapshot['commence_time'],
@@ -105,26 +107,38 @@ class OpponentAdjustedMarketService:
             except (ValueError,KeyError,TypeError):
                 pass
         fit_identity={k:v for k,v in identity.items() if k not in {'snapshot','scenarios'}}
-        fit_path=self.repository.root/'defense'/sport.lower()/(sha256(json.dumps(fit_identity,sort_keys=True).encode()).hexdigest()+'.json')
-        model=replay_instance(ScheduleAdjustedDefense,config)
-        restored=False
-        saved=load_json(fit_path,self.repository.root,fit_identity) if self.persist else None
-        if saved is not None:
-            try:
-                if saved['identity']==fit_identity:
-                    model.records=saved['records']
-                    model.historical={tuple(r[:3]):r[3] for r in saved['historical']}
-                    # A disk-restored fit has no continuation queues.
-                    model._components={};model._fit_config=None
-                    model._profile_records=None
-                    restored=True
-            except (ValueError,KeyError,TypeError):
-                pass
-        if not restored:
-            model.fit(feature_rows(sport,players,teams))
-            if self.persist:
-                save_json(fit_path,dict(identity=fit_identity,records=model.records,
-                                         historical=[[*key,value] for key,value in model.historical.items()]),self.repository.root)
+        share = sport == 'NBA' and self.persist
+        if share:
+            # NBA defense features consume only the eligible team boxes. The
+            # exact cutoff and player data still identify the final forecast.
+            fit_identity.pop('cutoff')
+            fit_identity['team_sha256'] = input_digest(teams)
+            fit_identity.pop('input_sha256')
+        fit_key = sha256(json.dumps(fit_identity,sort_keys=True).encode()).hexdigest()
+        fit_path = self.repository.root/'defense'/sport.lower()/(fit_key+'.json')
+
+        def fit_league():
+            model = ScheduleAdjustedDefense(config) if share else replay_instance(ScheduleAdjustedDefense,config)
+            saved = load_json(fit_path,self.repository.root,fit_identity) if self.persist else None
+            if saved is not None:
+                try:
+                    historical = {tuple(r[:3]):r[3] for r in saved['historical']}
+                    model.records = saved['records']
+                    model.historical = historical
+                    model._components = {}
+                    model._fit_config = model._profile_records = None
+                except (ValueError,KeyError,TypeError,IndexError):
+                    saved = None
+            if saved is None:
+                model.fit(feature_rows(sport,players,teams))
+                if self.persist:
+                    save_json(fit_path,dict(identity=fit_identity,records=model.records,
+                        historical=[[*key,value] for key,value in model.historical.items()]),self.repository.root)
+            if share:
+                model.freeze_profiles()
+            return model
+
+        model = self._league_fit.get(fit_key,fit_league) if share else fit_league()
         result,matched,failed_players=MatchupMarketForecast(),{},{}
         player_index=PlayerHistoryIndex(players)
         for row in snapshot['rows']:

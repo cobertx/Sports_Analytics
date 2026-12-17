@@ -182,11 +182,14 @@ class WHPMarketService:
                     except WHPError as exc:
                         failed_players[subject] = str(exc)
                         raise
-                player = players[subject].copy()
+                player = players[subject]
                 if not set(spec.fields) <= set(player):
                     raise WHPError("Missing historical target columns: " + ", ".join(set(spec.fields) - set(player)) +
                                    ". Missing statistics are not treated as zero.")
                 target = player[list(spec.fields)].apply(pd.to_numeric, errors="coerce")
+                columns = [c for c in ("game_id","entity_id","event_date","available_at","season","team",
+                                       "opportunity",spec.opportunity) if c and c in player]
+                player = player[list(dict.fromkeys(columns))].copy()
                 player["value"] = target.sum(axis=1, min_count=len(spec.fields))
                 # A combination is summed within each game, preserving covariance.
                 player = player[np.isfinite(player["value"])].copy()
@@ -203,7 +206,8 @@ class WHPMarketService:
                 stored = load_json(path,self.repository.root,identity,self._valid_saved)
                 forecast = WHPForecast(**stored['forecast']) if stored else None
                 if forecast is None:
-                    forecast = WeightedHistoricalPerformance(config).forecast(sample, cutoff, nonnegative=spec.nonnegative, count=spec.count)
+                    forecast = WeightedHistoricalPerformance(config)._forecast_eligible(
+                        sample, cutoff, nonnegative=spec.nonnegative, count=spec.count)
                     forecast.diagnostics.update(player_id=str(sample.iloc[-1]["entity_id"]),
                         player_name=row["subject"], sport=sport, market=key[1], input_sha256=fingerprint,
                         code_sha256=implementation, source_availability="Conservative result-time proxy unless explicit available_at was supplied.")

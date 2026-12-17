@@ -1,5 +1,6 @@
 """Shared injury-conditioned overlay for live game and player market forecasts."""
 from collections import OrderedDict
+from concurrent.futures import Future
 from copy import deepcopy
 from hashlib import sha256
 import math
@@ -47,7 +48,10 @@ def inputs(players, teams, sport, cutoff, snaps=None):
     scoring = 'pts' if sport == 'NBA' else 'pf'
     if scoring not in teams:return players, pd.DataFrame(), pd.DataFrame()
     teams['points'] = pd.to_numeric(teams[scoring], errors='coerce')
-    teams['points_allowed'] = [lookup[scoring].get((g, o), np.nan) for g, o in zip(teams.game_id, teams.opponent)]
+    # Align the opponent scores once in team-row order. Missing opponents
+    # still fall through to the NFL points-allowed field or the exclusion below.
+    opponents = pd.MultiIndex.from_arrays([teams.game_id, teams.opponent], names=lookup.index.names)
+    teams['points_allowed'] = lookup[scoring].reindex(opponents).tolist()
     if sport == 'NFL' and 'pa' in teams:teams['points_allowed'] = teams.points_allowed.fillna(teams.pa)
     teams['won'] = teams.points.gt(teams.points_allowed).astype(float)
     teams['is_home'] = [int(str(m).endswith(' @ '+str(t))) for m, t in zip(teams.get('matchup', teams.team), teams.team)]
@@ -191,6 +195,7 @@ class AvailabilityAdjuster:
         self.store = store or AvailabilityStore()
         self.nfl_directory = Path(nfl_directory or Path(__file__).resolve().parents[1]/'data/modeling/nfl/raw')
         self.lock = RLock(); self.cache = OrderedDict(); self.input_cache = OrderedDict()
+        self._pending_inputs = {}
 
     def revision(self, sport):
         return [VERSION, OVERLAY_VERSION, self.store.revision(sport), forecast_revision(self.repository, sport),
@@ -198,11 +203,37 @@ class AvailabilityAdjuster:
 
     def _inputs(self, snapshot, cutoff):
         sport = snapshot['sport']
-        key = repr((sport, snapshot['commence_time'], cutoff.isoformat(), self.revision(sport)))
+        matchup = (snapshot['home_team'], snapshot['away_team'])
+        key = repr((sport, matchup, snapshot['commence_time'], cutoff.isoformat(), self.revision(sport)))
         with self.lock:
             if key in self.input_cache:
                 self.input_cache.move_to_end(key)
                 return self.input_cache[key]
+            pending = self._pending_inputs.get(key)
+            owner = pending is None
+            if owner:
+                pending = self._pending_inputs[key] = Future()
+        if not owner:
+            return pending.result()
+        # Several methods can reach the same injury history concurrently.
+        # Build outside the lock so other games and revisions can progress.
+        try:
+            value = self._prepare_inputs(snapshot, cutoff)
+            with self.lock:
+                self.input_cache[key] = value
+                while len(self.input_cache) > 4:
+                    self.input_cache.popitem(last=False)
+            pending.set_result(value)
+            return value
+        except BaseException as exc:
+            pending.set_exception(exc)
+            raise
+        finally:
+            with self.lock:
+                self._pending_inputs.pop(key)
+
+    def _prepare_inputs(self, snapshot, cutoff):
+        sport = snapshot['sport']
         players, teams = self.repository.load(sport, snapshot['commence_time'], [snapshot['home_team'],snapshot['away_team']])
         snaps = None
         if sport == 'NFL':
@@ -210,11 +241,7 @@ class AvailabilityAdjuster:
             paths = [self.nfl_directory/f'snap_counts_{y}.csv' for y in (year-1,year)]
             frames = [pd.read_csv(p,dtype={'game_id':str,'pfr_player_id':str}) for p in paths if p.exists()]
             if frames:snaps = pd.concat(frames,ignore_index=True)
-        value = inputs(players,teams,sport,cutoff,snaps)
-        with self.lock:
-            self.input_cache[key] = value
-            while len(self.input_cache)>4:self.input_cache.popitem(last=False)
-        return value
+        return inputs(players,teams,sport,cutoff,snaps)
 
     def apply(self, snapshot, forecast, method):
         if forecast is None or snapshot.get('sport') not in {'NBA','NFL'}:return forecast
@@ -320,12 +347,22 @@ class AvailabilityAdjuster:
     def _players(self,snapshot,result,players,games,ledger,outs,cutoff,info):
         sport = snapshot['sport']
         team_histories = {}; workload_effects = {}
+        # A player may have many props. Resolve identity across all teams
+        # before taking the current club, once per normalized name.
+        subjects = {identity_name(subject) for subject, _ in result.forecasts}
+        candidates = players.loc[players['_name'].isin(subjects)]
+        histories = {}
+        for name, rows in candidates.groupby('_name', sort=False):
+            if rows.entity_id.nunique() != 1:
+                continue
+            ordered = rows.sort_values(['event_date', 'game_id'])
+            team = ordered.iloc[-1].team
+            histories[name] = team, ordered[ordered.team.eq(team)]
         for key, base in list(result.forecasts.items()):
             subject, market = key
-            player = players[players['_name'].eq(identity_name(subject))].sort_values(['event_date','game_id'])
-            if player.empty or player.entity_id.nunique()!=1:continue
-            team = player.iloc[-1].team
-            player = player[player.team.eq(team)]
+            resolved = histories.get(identity_name(subject))
+            if resolved is None:continue
+            team, player = resolved
             if team not in {club(snapshot[k],sport) for k in ('home_team','away_team')}:continue
             if team not in team_histories:
                 reports = [r for r in outs if club(r.get('team_code') or r['team'],sport)==team]
