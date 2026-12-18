@@ -18,6 +18,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sports_analytics.backtest_process import BacktestProcesses
 from sports_analytics.backtesting_service import BacktestingService
+from sports_analytics.dashboard_reports import DashboardBacktestingService
 from sports_analytics.data import Query
 from sports_analytics.service import DataService
 from app.dashboard import create_app
@@ -110,8 +111,9 @@ class ConcurrencyChecks(TestCase):
             self.assertTrue(all('Insufficient league history' in row['reason'] for row in result['skipped']))
 
     def test_dashboard_enables_cpu_isolation(self):
-        with patch('app.dashboard.BacktestingService', wraps=BacktestingService) as backend:
+        with patch('app.dashboard.DashboardBacktestingService', wraps=DashboardBacktestingService) as backend:
             application=create_app()
+        backend.assert_called_once()
         self.assertTrue(backend.call_args.kwargs['isolated'])
         self.assertIs(backend.call_args.kwargs['history_updater'],application._history_updates)
 
