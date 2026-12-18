@@ -13,6 +13,7 @@ const sameHistoryScope=(actual,expected)=>!!actual&&Object.keys(expected).every(
   (key==='team'&&expected.kind==='team') || actual[key]===expected[key]);
 window.dash_clientside = Object.assign({},window.dash_clientside,{
   market_transition: {
+    currentSport: () => shellLatest?.[1],
     shell: function(hash,sport,page) {
       if(window.location.hash&&hash!==window.location.hash)return window.dash_clientside.no_update;
       shellLatest=[hash,sport,page];
@@ -244,6 +245,7 @@ window.addEventListener('hashchange',()=>{
   if(!api?.set_props)return;
   if(shellLatest){
     const api=window.dash_clientside.market_transition,hash=window.location.hash;
+    if (shellLatest[0] === hash) return;
     for(const provider of ['market','kalshi','polymarket']){
       const state=guards[provider]?.slice()||[provider,hash,null,null,null];state[1]=hash;
       state[2]=api.destination(hash)?.sport||state[2];

@@ -29,6 +29,8 @@ overtime forecast.
 
 ## Run against a saved snapshot
 
+NBA Quick Filtering shares eligible boxes across methods for the same sources, revisions, matchup and cutoff. PTR reads its own copy, resolves roster membership and exclusions, and runs the full rotation simulation. Team observation checks for the diagnostics run once per team.
+
 For an all-player backtest, each matchup uses one joint rotation simulation. The replay indexes individual histories only for players still to score. All players in the original matchup pool remain eligible for the simulation, including when a run resumes mid-game. Roster resolution still uses the full eligible league history.
 
 ```powershell

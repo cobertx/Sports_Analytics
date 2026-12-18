@@ -133,4 +133,5 @@
   }
   if(document.getElementById('app-shell'))connect();
   else bootstrap.observe(document.documentElement,{childList:true,subtree:true});
+  window.addEventListener('sports-workspace-mounted',connect);
 })();

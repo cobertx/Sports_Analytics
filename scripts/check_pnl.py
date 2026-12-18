@@ -496,7 +496,8 @@ class PnlChecks(TestCase):
         self.ledger.save_kalshi_snapshot(pnl.stamp('2026-06-07'), 178, 0, 178, backfill=backfill)
 
         _, cb = self.app()
-        kpis, chart, bets, _ = cb['pnl_history']('PNL', None, '__all__', 0)
+        kpis, graph, bets, _ = cb['pnl_history']('PNL', None, '__all__', 0)
+        chart = graph.figure
         self.assertEqual([trace.name for trace in chart.data], ['FanDuel', 'Kalshi', 'Combined'])
         self.assertEqual([trace.y[0] for trace in chart.data], [70, 125, 195])
         self.assertEqual([trace.y[-1] for trace in chart.data], [100, 1.78, 101.78])

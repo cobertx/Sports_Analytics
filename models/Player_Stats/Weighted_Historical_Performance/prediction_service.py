@@ -16,6 +16,7 @@ from sports_analytics.data import DataSourceError
 from sports_analytics.nba_markets import NBA_TEAM_CODES
 from sports_analytics.nfl_markets import NFL_TEAM_CODES
 from sports_analytics.display_time import format_eastern
+from sports_analytics.history_freshness import using_saved_nba_history
 from sports_analytics.result_cache import load_json, save_json
 from models.replay import fingerprint as history_fingerprint, input_digest
 from .core import MODEL_VERSION, WHPConfig, WHPForecast, WeightedHistoricalPerformance, eligible_history
@@ -164,6 +165,16 @@ class WHPMarketService:
     def _calculate(self,snapshot,sport,cutoff,data,result,config,implementation,cache_key):
         players, failed_players = {}, {}
         index = PlayerHistoryIndex(data)
+        # A full NBA board can contain hundreds of distinct prop fits. Publish
+        # them atomically together, retaining each fit's own identity checks.
+        directory = self.repository.root / "forecasts" / sport.lower()
+        batch = sport == "NBA" and using_saved_nba_history()
+        if batch:
+            batch_path = directory / f"board_{cache_key}.json"
+            batch_identity = {"board": cache_key}
+            saved = load_json(batch_path, self.repository.root, batch_identity,
+                              lambda value: isinstance(value.get("fits"), dict))
+            fits = {}
         for row in snapshot["rows"]:
             if not row["market_key"].startswith("player_") or prop_key(row) in result.forecasts or prop_key(row) in result.errors:
                 continue
@@ -202,8 +213,16 @@ class WHPMarketService:
                             "sport": sport, "player": row["subject"], "market": key[1],
                             "cutoff": cutoff.isoformat(), "input_sha256": fingerprint, "config": asdict(config)}
                 digest = sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-                path = self.repository.root / "forecasts" / sport.lower() / f"{digest}.json"
-                stored = load_json(path,self.repository.root,identity,self._valid_saved)
+                if batch:
+                    stored = saved["fits"].get(digest) if saved else None
+                    try:
+                        if not isinstance(stored, dict) or stored.get("identity") != identity or not self._valid_saved(stored):
+                            stored = None
+                    except (KeyError, TypeError, ValueError, OverflowError):
+                        stored = None
+                else:
+                    path = directory / f"{digest}.json"
+                    stored = load_json(path,self.repository.root,identity,self._valid_saved)
                 forecast = WHPForecast(**stored['forecast']) if stored else None
                 if forecast is None:
                     forecast = WeightedHistoricalPerformance(config)._forecast_eligible(
@@ -211,11 +230,18 @@ class WHPMarketService:
                     forecast.diagnostics.update(player_id=str(sample.iloc[-1]["entity_id"]),
                         player_name=row["subject"], sport=sport, market=key[1], input_sha256=fingerprint,
                         code_sha256=implementation, source_availability="Conservative result-time proxy unless explicit available_at was supplied.")
-                    if not save_json(path,{"identity":identity,"forecast":asdict(forecast)},self.repository.root):
+                    stored = {"identity":identity,"forecast":asdict(forecast)}
+                    if not batch and not save_json(path,stored,self.repository.root):
                         forecast.diagnostics['cache_notice'] = 'Forecast available for this session; local storage could not be updated.'
+                if batch:
+                    fits[digest] = stored
                 result.forecasts[key] = forecast
             except WHPError as exc:
                 result.errors[key] = str(exc)
+        if batch and fits and (not saved or fits != saved["fits"]):
+            if not save_json(batch_path, {"identity":batch_identity, "fits":fits}, self.repository.root):
+                for forecast in result.forecasts.values():
+                    forecast.diagnostics['cache_notice'] = 'Forecast available for this session; local storage could not be updated.'
         # Audit the exact quote comparison without changing the original snapshot.
         evaluations = []
         quotes = {}

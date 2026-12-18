@@ -119,12 +119,19 @@ class PaceChecks(TestCase):
                 self.assertEqual(client.get("/_dash-layout").status_code, 200)
                 with client.get("/backtesting/docs/game-outcome/pace") as response:
                     self.assertEqual(response.status_code, 200)
+            prefixes = ("market", "kalshi", "polymarket", "summary")
+            self.assertEqual(app.layout["sport"].value, "NBA")
+            for prefix in prefixes:
+                dropdown = app.layout[prefix+"-quick-game-methods"]
+                self.assertEqual(dropdown.options, game_options("NBA"))
+                self.assertEqual(dropdown.value, list(game_methods("NBA")))
             from check_navigation_pipeline import node, run_client
             if node():
                 refs = [dict(output=prefix+"-quick-game-methods.options",
-                             args=[sport, ["PPP", "EPA", "ELO", "PACE"]],
+                             args=[sport, previous],
                              expected=[game_options(sport), list(game_methods(sport))])
-                        for prefix in ("market", "kalshi", "summary") for sport in ("NBA", "NFL", "NCAAF")]
+                        for prefix in prefixes for sport in ("NBA", "NFL", "NCAAF")
+                        for previous in (app.layout[prefix+"-quick-game-methods"].value, ["PPP", "EPA", "ELO", "PACE"])]
                 self.assertEqual(run_client(app, references=refs, steps=[])["checks"], len(refs))
 
     def test_pace_prices_sportsbook_and_exchange_quick_filters(self):

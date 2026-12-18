@@ -190,6 +190,18 @@ class NbaModelData:
         return frames
 
     def prepare_for_forecast(self, seasons):
+        from .history_freshness import scan_inputs
+        from .page_cache import forecast_revision
+        inputs = scan_inputs()
+        if (inputs is None or type(self) not in (NbaModelData, NbaPaceData)
+                or type(self.service) is not DataService):
+            return self._forecast_frame(seasons)
+        key = ('team boxes', type(self), self.directory, self.service.path, tuple(seasons),
+               repr(forecast_revision(self, 'NBA')))
+        frame, notices = inputs.get(key, lambda: self._forecast_frame(seasons))
+        return frame.copy(), list(notices)
+
+    def _forecast_frame(self, seasons):
         recent, notices = self.prepare(seasons)
         prepared = set(zip(recent.season, recent.season_type))
         frames = self.prepare_saved(max(seasons), exclude=prepared)

@@ -201,18 +201,20 @@ class NBAFourFactorsModel(NBAPaceModel):
     @replay_memoized
     def _validation_fold(self, training, held, cutoff):
         fit = self._fit(training, cutoff)
-        complete = held.loc[held[[*EXPOSURE_COLUMNS, *AWAY_EXPOSURE]].gt(0).all(axis=1)]
+        complete = (held[[*EXPOSURE_COLUMNS, *AWAY_EXPOSURE]].to_numpy() > 0).all(axis=1)
+        observed = held[[*LATENT_COLUMNS, *AWAY_LATENT]].to_numpy()
+        venues = held.neutral if "neutral" in held else np.zeros(len(held), dtype=bool)
         records = []
-        for row in complete.itertuples(index=False):
+        for i, (team, opponent, venue) in enumerate(zip(held.team, held.opponent, venues)):
+            if not complete[i]:
+                continue
             try:
-                venue = getattr(row, "neutral", False)
-                pace, latent = self._project(fit, row.team, row.opponent, bool(venue) if pd.notna(venue) else False)
+                pace, latent = self._project(fit, team, opponent, bool(venue) if pd.notna(venue) else False)
             except PPPError:
                 continue
-            observed = np.asarray([getattr(row, column) for column in (*LATENT_COLUMNS, *AWAY_LATENT)])
-            error = [row.possessions - pace, *(observed - latent.ravel()),
-                     row.shared_pace_rate_error, row.away_shared_pace_rate_error]
-            records.append(dict(game_id=row.game_id, date=row.event_date.isoformat(), error=error))
+            error = [held.possessions.iat[i] - pace, *(observed[i] - latent.ravel()),
+                     held.shared_pace_rate_error.iat[i], held.away_shared_pace_rate_error.iat[i]]
+            records.append(dict(game_id=held.game_id.iat[i], date=cutoff.isoformat(), error=error))
         return records
 
     def predict(self, frame, home_team, away_team, as_of, neutral=False):

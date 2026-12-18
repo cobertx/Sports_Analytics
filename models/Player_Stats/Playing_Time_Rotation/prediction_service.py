@@ -10,7 +10,7 @@ import pandas as pd
 
 from models.Player_Stats.Usage_Opportunity.distributions import UsageOpportunityForecast
 from models.Player_Stats.Usage_Opportunity.historical_data import (
-    TEAM_ALIASES, UsageHistoryRepository, eligible, identity_name, match_player, PlayerHistoryIndex,
+    TEAM_ALIASES, UsageHistoryRepository, eligible_history_pair, identity_name, match_player, PlayerHistoryIndex,
 )
 from models.Player_Stats.Usage_Opportunity.markets import market_spec, prop_key
 from models.Player_Stats.Usage_Opportunity.nba_model import simulate_nba
@@ -123,8 +123,7 @@ class PlayingTimeRotationMarketService:
         if not rows:
             return self.forecast_class()
 
-        players, teams = self.repository.load("NBA", snapshot["commence_time"], names)
-        players, teams = eligible(players, cutoff, "NBA"), eligible(teams, cutoff, "NBA")
+        players, teams = eligible_history_pair(self.repository, "NBA", snapshot["commence_time"], names, cutoff)
         latest = self._roster(players, clubs)
         availability = self._availability(snapshot, cutoff, clubs)
         excluded = {tuple(item) for item in availability.get("excluded", [])}

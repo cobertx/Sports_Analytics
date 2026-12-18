@@ -68,14 +68,30 @@ def shrunk_factor(actual, expected, weights=None, prior_strength=8, *, _prepared
     return dict(raw=raw,effective_n=effective,alpha=alpha,mean=alpha*raw+1-alpha)
 
 
-def _prior_rate(rows, window, half_life, config):
-    selected=list(rows)[-window:]
-    if not selected:
-        return None,0.
-    # Continuation queues contain only fitted records with integer seasons.
-    w=_season_recency(tuple(map(itemgetter('season'),selected)),half_life,config.baseline.prior_season_weight)
-    rate=float(w@np.array([r['neutral_actual'] for r in selected]))/float(w@np.array([r['exposure'] for r in selected]))
-    return rate,1/float(w@w)
+class _RateWindow:
+    """Chronological offense or league priors, updated only on publication."""
+    def __init__(self, size):
+        self.size = size
+        self.seasons = ()
+        self.values = np.empty((2, size), dtype=float)
+
+    def __len__(self):
+        return len(self.seasons)
+
+    def append(self, record):
+        if len(self) == self.size:
+            self.values[:, :-1] = self.values[:, 1:]
+            self.seasons = self.seasons[1:]
+        self.values[:, len(self)] = record['neutral_actual'], record['exposure']
+        self.seasons += (record['season'],)
+
+    def prior(self, baseline):
+        if not self.seasons:
+            return None, 0.
+        w = _season_recency(self.seasons, baseline.efficiency_half_life, baseline.prior_season_weight)
+        # Keep both dot products contiguous and in the original record order.
+        production, exposure = self.values[:, :len(self)]
+        return float(w @ production) / float(w @ exposure), 1 / float(w @ w)
 
 
 class ScheduleAdjustedDefense:
@@ -112,13 +128,13 @@ class ScheduleAdjustedDefense:
             prior=cfg.position_prior if component.count(':')>1 else cfg.defense_prior
             state=self._components.get(component)
             if state is None:
-                state=dict(frame=frame.iloc[:0],records=[],league=deque(maxlen=cfg.league_window),
-                    offense=defaultdict(lambda:deque(maxlen=cfg.baseline.efficiency_window)),
+                state=dict(frame=frame.iloc[:0],records=[],league=_RateWindow(cfg.league_window),
+                    offense=defaultdict(lambda:_RateWindow(cfg.baseline.efficiency_window)),
                     defense=defaultdict(lambda:deque(maxlen=cfg.defense_window)),pending=[])
                 self._components[component]=state
             league,offense,defense,pending=(state[key] for key in ['league','offense','defense','pending'])
             offset=len(state['frame'])
-            league_rate,_=_prior_rate(league,cfg.league_window,cfg.baseline.efficiency_half_life,cfg)
+            league_rate,_=league.prior(cfg.baseline)
             for seq,row in enumerate(frame.iloc[offset:].itertuples(index=False),offset):
                 # Availability, not merely start order, controls admission. Equal
                 # timestamps are excluded, including concurrent slate results.
@@ -143,8 +159,8 @@ class ScheduleAdjustedDefense:
                     factor=float(min(max(factor,cfg.factor_floor),cfg.factor_ceiling))
                 self.historical[(component,str(row.game_id),row.offense)]=factor
                 if league_changed:
-                    league_rate,_=_prior_rate(league,cfg.league_window,cfg.baseline.efficiency_half_life,cfg)
-                rate,n=_prior_rate(offense[row.offense],cfg.baseline.efficiency_window,cfg.baseline.efficiency_half_life,cfg)
+                    league_rate,_=league.prior(cfg.baseline)
+                rate,n=offense[row.offense].prior(cfg.baseline)
                 expected=0.
                 if len(league)>=cfg.minimum_league_games and league_rate is not None and league_rate>0:
                     alpha=n/(n+cfg.offense_prior)

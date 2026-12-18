@@ -1,7 +1,7 @@
 """Isolated callbacks for recorded NBA/NFL in-game exploration."""
 from app.shell.navigation import scoped_callback,register_visibility,in_game_visibility
 
-from dash import ALL, Input, Output, State, ctx, no_update
+from dash import ALL, Input, Output, State, ctx, dcc, no_update
 from dash.exceptions import PreventUpdate
 
 from sports_analytics.data import DataSourceError
@@ -161,7 +161,7 @@ def register(app, service):
                               f"{view.clock_label(r['clock'])} · {r['description'][:150]}", value=r['id']) for r in rows]
         return options, previous if ctx.triggered_id != 'in-game-events' and previous in {r['id'] for r in rows} else view.ALL
 
-    @scoped_callback(app,'in-game',Output('in-game-chart', 'figure'), Output('in-game-summary', 'children'),
+    @scoped_callback(app,'in-game',Output('in-game-chart', 'children'), Output('in-game-summary', 'children'),
                   Output('in-game-chart-note', 'children'), Output('in-game-table', 'columns'), Output('in-game-table', 'data'),
                   Input('in-game-events', 'data'), Input('in-game-offense', 'value'), Input('in-game-player', 'value'),
                   Input('in-game-period', 'value'), Input('in-game-result', 'value'), Input('in-game-kind', 'value'),
@@ -198,4 +198,6 @@ def register(app, service):
                     'Summary averages use only nonmissing yards/EPA within the filtered sample.')
         columns, table = view.event_table(events, 'NBA' if nba else 'NFL')
         figure.update_layout(uirevision=f'{sport}:{game_id}:{court if nba else "field"}')
-        return figure, view.summary(events, 'NBA' if nba else 'NFL'), note, columns, table
+        chart = dcc.Graph(figure=figure, config={'displaylogo': False, 'scrollZoom': False,
+                          'toImageButtonOptions': {'format': 'png', 'filename': 'in_game_chart', 'scale': 2}})
+        return chart, view.summary(events, 'NBA' if nba else 'NFL'), note, columns, table

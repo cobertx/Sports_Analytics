@@ -25,6 +25,7 @@ def configure(layout):
             ], className='section-page-status'))
         if getattr(node, 'className', None) == 'historical-results':
             node.id = 'historical-results'
+            node.className = 'historical-results history-view-pending'
         if identity == 'career-panel':
             node.children.append(html.Button('Retry career history',id='career-retry',n_clicks=0,
                 className='export-button',style={'display':'none'}))

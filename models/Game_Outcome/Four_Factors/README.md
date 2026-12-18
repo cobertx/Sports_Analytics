@@ -1,5 +1,7 @@
 # NBA Four Factors (FF)
 
+Quick Filtering shares the prepared duration-aware boxes within a scan. Four Factors checks the box counts independently. For each regulation tipoff group it selects the rows with positive factor exposure on both sides and reads the paired latent values in their original column order.
+
 Backtests fit each held-out tipoff group using only earlier available games. The replay includes the entire boundary group before selecting the newest qualifying paired errors by date and game ID. Both sides still need positive factor exposures for a game to supply an error.
 
 The model fits opponent-adjusted effective field-goal percentage, turnover rate, offensive rebound share and free-throw attempts per field-goal attempt. Separate regressions estimate free-throw accuracy and rebound opportunities per field-goal attempt. Each fit uses a league intercept and regularized team offense, opposing defense and venue terms. Its weights reflect the factor's own box-score exposure, recency and the app's prior-season discount.

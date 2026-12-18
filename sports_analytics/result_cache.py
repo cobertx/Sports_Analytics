@@ -123,14 +123,15 @@ def _forget(path, root):
     except (OSError,sqlite3.Error):pass
 
 
-def save_json(path, data, root):
+def save_json(path, data, root, *, compact=False):
     """Save derived output, returning False only if both disk stores fail.
 
     Serialization failures still raise: invalid/nonfinite predictions must not
     be disguised as filesystem problems. A disk failure never discards a valid
     in-memory forecast. Original source-data callers use strict atomic_json.
     """
-    encoded = json.dumps(data,allow_nan=False,indent=2)
+    encoded = (json.dumps(data,allow_nan=False,separators=(',', ':')) if compact
+               else json.dumps(data,allow_nan=False,indent=2))
     try:
         atomic_text(path,encoded)
     except OSError:

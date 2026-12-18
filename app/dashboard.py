@@ -1,13 +1,15 @@
 """Build the Dash workspace and wire up its sections."""
 
-from dash import Dash, Input, Output, State, dcc, html
+from dash import Input, Output, State, dcc, html
+from app.shell.startup import Dashboard, RouteHash, defer_workspaces
+from app.shell.first_data import register as register_first_data
 from dash._utils import to_json
 import pandas as pd
 from sports_analytics.data import SOURCES
 from sports_analytics.career import CareerService
 from app.sections.backtesting.backtesting_summary import register as register_backtest_summary
 from app.sections.backtesting.performance_summary import register as register_performance
-from sports_analytics.backtesting_service import BacktestingService
+from sports_analytics.dashboard_reports import DashboardBacktestingService
 from app.sections.backtesting.backtesting_monitor import layout as backtesting_monitor_layout
 from app.sections.historical import game_data_monitor
 from app.sections.markets import quick_filter_monitor
@@ -113,7 +115,7 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
                     if getattr(source,'background',False) is True}
     # Only configure the backend we create. Injected services own their inputs,
     # clocks and refresh policy, including offline and historical replays.
-    backtesting_service=backtesting_service or BacktestingService(data=service,isolated=True,
+    backtesting_service=backtesting_service or DashboardBacktestingService(data=service,isolated=True,
         history_updater=history_updater if isinstance(service,DataService) else None)
     career_service = career_service or CareerService(service.path.with_name("career.sqlite3"))
     schedule_service = schedule_service or ScheduleService(service.path.with_name("schedules.sqlite3"),background=True)
@@ -166,7 +168,7 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
         draftkings_services = sportsbook_services('draftkings')
     if betmgm_services is None:
         betmgm_services = sportsbook_services('betmgm')
-    app = Dash(__name__, assets_folder=str(APP_DIRECTORY / "assets"),
+    app = Dashboard(__name__, assets_folder=str(APP_DIRECTORY / "assets"),
                title="Sports Analytics", update_title=None)
     register_lazy_markets(app)
     quick_filter_monitor.register(app, filter_jobs.tasks)
@@ -192,7 +194,7 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
         dcc.Store(id='nav-active'),*[dcc.Store(id='nav-'+page+suffix) for page in PAGES for suffix in ('','-active')],
         html.Div([dcc.Input(id='workspace-page',type='hidden',value='historical'),
                   dcc.Input(id='entity-type',type='hidden',value='team')],style={'display':'none'}),
-        dcc.Location(id="market-url", refresh=False), dcc.Store(id="market-schedule", data=[]),
+        RouteHash(id="market-url"), dcc.Store(id="market-schedule", data=[]),
         dcc.Store(id="market-detail-context"), dcc.Store(id="market-refresh-signal"),
         dcc.Store(id='market-category-scope'),
         dcc.Store(id='market-schedule-scope'),
@@ -256,6 +258,7 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
                 ], className='dashboard-sidebar', **{'aria-label':'Dashboard sidebar'}),
                 html.Div([
                     html.Div([
+                        html.Div(id='first-data-slot'),
                         html.P(id='navigation-feedback',className='navigation-feedback',role='status',**{'aria-live':'polite'}),
                         html.P(id='market-return-status',className='market-return-status chart-note',role='status'),
                         historical_layout(),
@@ -270,14 +273,14 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
                     ], id="sport-pages"),
                     odds_layout(),
                     pnl_layout(kalshi_pnl_sync.configured),
-                ], className="page-content"),
+                ], className="page-content", id='page-content'),
             ], className="page-shell"),
             html.Footer("NBA / NFL / NCAAF · Displayed times in EDT (UTC−4)")
         ],id='dashboard-main',tabIndex=-1,**{'aria-label':'Sports analytics content'}),
         slip_layout(),
         structure_layout(),
     ], id='app-shell',className="app-shell")
-    app.layout=configure_loading(configure_progressive(app.layout))
+    app.layout=defer_workspaces(configure_loading(configure_progressive(app.layout)))
     register_navigation(app)
     register_loading(app)
     register_player_distribution(app)
@@ -324,6 +327,7 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
     market_schedule.register(app, schedule_service, market_services)
 
     register_historical(app, service, career_service, career_tasks, ncaaf_model_data, backtesting_service)
+    register_first_data(app, schedule_service, market_services, backtesting_service, exchange_pages)
 
     register_backtest_summary(app,backtesting_service)
     register_performance(app,backtesting_service)

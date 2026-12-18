@@ -22,7 +22,7 @@ from models.replay import CalibrationRows, FoldTeamStats, cached_calculation, fi
 from sports_analytics.history_freshness import using_saved_nba_history
 from models.season_weights import calendar_weights
 from models.Game_Outcome.PPP.PPP import PPPError
-from models.Game_Outcome.PPP.NBA_PPP import NBAPPPConfig, NBAPPPForecast, NBAPPPModel
+from models.Game_Outcome.PPP.NBA_PPP import NBAPPPConfig, NBAPPPForecast, NBAPPPModel, held_games
 
 FEATURES = ("intercept", "clock", "quarter_2", "quarter_3", "quarter_4", "overtime",
             "elapsed", "offensive_rebounds", "points_so_far", "start_made", "start_missed",
@@ -73,18 +73,19 @@ class NBAEPAModel(NBAPPPModel):
     def _fit_epv(self, history, dataset, as_of):
         if history.game_id.nunique() < self.config.minimum_training_games:
             raise PPPError("Not enough reconciled NBA games for EPA/EPV.")
-        ids = history.drop_duplicates("game_id").set_index("game_id").event_date
+        unique = history.drop_duplicates("game_id").set_index("game_id")
+        ids = unique.event_date
         indices = [i for i, game_id in enumerate(dataset.game_ids) if game_id in ids.index]
         if len(indices) != len(ids):
             raise PPPError("NBA EPV state statistics are missing for training games.")
-        games = history.drop_duplicates('game_id').set_index('game_id').loc[[dataset.game_ids[i] for i in indices]]
+        games = unique.loc[[dataset.game_ids[i] for i in indices]]
         weights = calendar_weights(games, as_of, self.config.half_life_days, 'NBA', self.config.prior_season_weight).to_numpy()
         penalty = np.full(len(FEATURES), self.config.state_ridge)
         penalty[0] = 0
         xx = np.einsum("i,ijk->jk", weights, dataset.state_xx[indices])
         xy = np.einsum("i,ij->j", weights, dataset.state_xy[indices])
         state_beta = np.linalg.solve(xx + np.diag(penalty), xy)
-        teams = sorted(set(history.team) | set(history.opponent))
+        teams = sorted(set(history.team.unique()) | set(history.opponent.unique()))
         mapping, n = {team: i for i, team in enumerate(teams)}, len(teams)
         x = np.zeros((len(history), 2 + 2*n))
         x[:, 0] = 1
@@ -153,14 +154,13 @@ class NBAEPAModel(NBAPPPModel):
         fitted = self._cached_fit_epv(training, dataset, cutoff, state_key)
         stats = self._team_stats(training, cutoff)
         errors = []
-        for game_id, game in held.groupby("game_id"):
-            h, a = game[game.is_home.eq(1)].iloc[0], game[game.is_home.eq(0)].iloc[0]
+        for date, (game_id, home, away, home_points, away_points) in zip(held.event_date.iloc[1::2], held_games(held)):
             try:
-                means, _ = self._epv_means(training, fitted, h.team, a.team, cutoff, stats=stats)
+                means, _ = self._epv_means(training, fitted, home, away, cutoff, stats=stats)
             except PPPError:
                 continue
-            errors.append({"game_id": game_id, "date": h.event_date.isoformat(),
-                           "home_error": float(h.points-means[0]), "away_error": float(a.points-means[1])})
+            errors.append({"game_id": game_id, "date": date.isoformat(),
+                           "home_error": float(home_points-means[0]), "away_error": float(away_points-means[1])})
         return errors
 
     def _epv_calibration(self, history, dataset, state_key):

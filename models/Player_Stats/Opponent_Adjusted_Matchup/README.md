@@ -19,6 +19,8 @@ their existing behavior. Selecting OAM does not also enable PGE.
 
 ## 0. Exact history windows and new seasons
 
+League and offense priors maintain separate rolling arrays for neutral production and exposure. Each publication enters both arrays in the original order. The rate uses the same two weighted dot products and the corresponding sequence of season years. The saved defense file stores the complete records and historical factors in compact JSON.
+
 | Setting | NBA | NFL |
 | --- | --- | --- |
 | Player role history / half-life | 20 appearances / 5 games | 16 appearances / 3 games |

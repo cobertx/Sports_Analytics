@@ -341,7 +341,7 @@ class OddsAccountsChecks(TestCase):
         self.assertFalse(pending)
         if log_pending:
             _, _, _, history, _, _ = poll('logged_usage', True, 'ODDS_API', 0, 0, None)
-        self.assertEqual(list(graph.data[0].values),[1517,483])
+        self.assertEqual(list(graph.figure.data[0].values),[1517,483])
         from dash._utils import to_json as dash_json
         rendered=dash_json(metrics)
         for label in ('Primary (ODDS_API_KEY)', 'Backup (ODDS_API_KEY_2)', 'Second backup (ODDS_API_KEY_3)',

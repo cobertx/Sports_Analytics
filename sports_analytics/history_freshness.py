@@ -3,12 +3,44 @@ from datetime import datetime, timezone
 from pathlib import Path
 from contextlib import contextmanager
 from contextvars import ContextVar
+from concurrent.futures import Future
+from threading import Lock
 import os
 import re
 from time import sleep
 
 ACTIVE_REFRESH_SECONDS = 300
 _saved_nba_history = ContextVar('saved_nba_history', default=False)
+_scan_inputs = ContextVar('nba_scan_inputs', default=None)
+
+
+class ScanInputs:
+    """One scan's prepared histories. Never retain a frame across scans."""
+    def __init__(self):
+        self._lock = Lock()
+        self._values = {}
+
+    def get(self, key, prepare):
+        with self._lock:
+            pending = self._values.get(key)
+            if pending is None:
+                self._values[key] = pending = Future()
+                owner = True
+            else:
+                owner = False
+        if owner:
+            try:
+                pending.set_result(prepare())
+            except BaseException as exc:
+                with self._lock:
+                    del self._values[key]
+                pending.set_exception(exc)
+                raise
+        return pending.result()
+
+
+def scan_inputs():
+    return _scan_inputs.get()
 
 
 def using_saved_nba_history():
@@ -16,12 +48,15 @@ def using_saved_nba_history():
 
 
 @contextmanager
-def saved_nba_history():
+def saved_nba_history(inputs=None):
     """Use validated local inputs for NBA market forecasts while source refresh runs separately."""
     token = _saved_nba_history.set(True)
+    scope = _scan_inputs.set(inputs) if inputs is not None else None
     try:
         yield
     finally:
+        if scope is not None:
+            _scan_inputs.reset(scope)
         _saved_nba_history.reset(token)
 
 

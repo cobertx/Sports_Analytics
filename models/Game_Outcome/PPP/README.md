@@ -375,6 +375,8 @@ learn their own standard deviations and use settlement-aware pricing.
 
 ## 8. NBA-specific PPP implementation
 
+Quick Filtering shares prepared NBA team boxes with Elo only for matching source revisions and seasons. After checking scores, opponent identities and game times, the calibration loop reads the adjacent away and home rows of each held game. Training still filters individual publication times.
+
 ### 8.1 Inputs and possession estimate
 
 [NbaModelData](../../../sports_analytics/nba_model_data.py) uses the existing NBA

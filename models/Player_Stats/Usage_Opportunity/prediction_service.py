@@ -18,10 +18,10 @@ from .config import MODEL_VERSION, UsageOpportunityConfig
 from models.replay import input_digest
 from .distributions import UsageOpportunityForecast
 from .errors import UsageOpportunityError
-from .historical_data import UsageHistoryRepository, eligible, match_player, identity_name, PlayerHistoryIndex
+from .historical_data import UsageHistoryRepository, eligible_history_pair, match_player, identity_name, PlayerHistoryIndex
 from .market_comparison import compare_price
 from .markets import market_spec, prop_key, quote_index
-from .nba_model import simulate_nba
+from .nba_model import simulate_nba, usage_baseline
 from .nfl_model import simulate_nfl
 
 
@@ -77,8 +77,7 @@ class UsageOpportunityMarketService:
             raise DataSourceError('Snapshot and kickoff timestamps must include a timezone.')
         cutoff = min(times)
         names = [snapshot['home_team'], snapshot['away_team']]
-        players, teams = self.repository.load(sport, snapshot['commence_time'], names)
-        players, teams = eligible(players, cutoff, sport), eligible(teams, cutoff, sport)
+        players, teams = eligible_history_pair(self.repository, sport, snapshot['commence_time'], names, cutoff)
         codes = NBA_TEAM_CODES if sport == 'NBA' else NFL_TEAM_CODES
         clubs = [codes.get(name, name) for name in names]
         teams = teams[teams.team.isin(clubs)].copy()
@@ -140,7 +139,8 @@ class UsageOpportunityMarketService:
             if set(clubs) != set(club_data):
                 raise DataSourceError('Both matchup teams need saved pre-snapshot team history for shared game simulation.')
             rng_seed = int(sha256(f'{sport}:{snapshot["game_id"]}:{config.seed}'.encode()).hexdigest()[:16], 16)
-            simulation = (simulate_nba if sport == 'NBA' else simulate_nfl)(matched, club_data, config, np.random.default_rng(rng_seed))
+            simulation = (usage_baseline(simulate_nba, matched, club_data, config, rng_seed) if sport == 'NBA'
+                          else simulate_nfl(matched, club_data, config, np.random.default_rng(rng_seed)))
             for row in snapshot['rows']:
                 key = prop_key(row)
                 if key in result.forecasts or key in result.errors:

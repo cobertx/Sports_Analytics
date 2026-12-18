@@ -71,6 +71,17 @@ def opposite_sides(rows):
     return rows.iloc[np.arange(len(rows)) ^ 1].set_axis(rows.index)
 
 
+def held_games(held):
+    """Read complete pairs validated and ordered by _history, away then home.
+
+    Date and week batches keep pairs together. Only the training subset can
+    have different publication cutoffs for the two sides.
+    """
+    home = held.iloc[1::2]
+    away = held.iloc[::2]
+    return zip(home.game_id, home.team, away.team, home.points, away.points)
+
+
 class NBAPPPModel:
     def __init__(self, config=None):
         self.config = config or NBAPPPConfig()
@@ -152,14 +163,13 @@ class NBAPPPModel:
     def _validation_fold(self, training, held, held_date):
         ratings = self._ratings(training, held_date)
         errors = []
-        for game_id, game in held.groupby("game_id"):
-            h, a = game[game.is_home.eq(1)].iloc[0], game[game.is_home.eq(0)].iloc[0]
+        for game_id, home, away, home_points, away_points in held_games(held):
             try:
-                means, _ = self._means(ratings, h.team, a.team)
+                means, _ = self._means(ratings, home, away)
             except PPPError:
                 continue
             errors.append({"game_id": game_id, "date": held_date.isoformat(),
-                           "home_error": float(h.points - means[0]), "away_error": float(a.points - means[1])})
+                           "home_error": float(home_points - means[0]), "away_error": float(away_points - means[1])})
         return errors
 
     def _calculate_calibration(self, history):

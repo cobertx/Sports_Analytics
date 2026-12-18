@@ -3,6 +3,8 @@ from pathlib import Path
 import pandas as pd
 from models.replay import replay_repository
 from sports_analytics.data import DataSourceError, Query
+from sports_analytics.history_freshness import scan_inputs
+from sports_analytics.service import DataService
 from models.Player_Stats.Weighted_Historical_Performance.historical_data import (
     PlayerHistoryRepository, model_frame, saved_queries, seasons_for, identity_name, atomic_json,
 )
@@ -99,6 +101,31 @@ class UsageHistoryRepository:
         if not total:
             raise DataSourceError('No team history prepared. ' + ' '.join(notices))
         return f'{total:,} saved team-game rows. ' + ' '.join(dict.fromkeys(notices))
+
+
+def eligible_history_pair(repository, sport, start, names, cutoff):
+    """Share the league-wide NBA tables only for matching saved sources."""
+    def prepare():
+        players, teams = repository.load(sport, start, names)
+        return eligible(players, cutoff, sport), eligible(teams, cutoff, sport)
+
+    inputs = scan_inputs()
+    if sport != 'NBA' or inputs is None:
+        return prepare()
+    from models.Player_Stats.Opponent_Adjusted_Matchup.historical_data import MatchupHistoryRepository
+    from models.Player_Stats.Pace_Game_Environment.historical_data import PaceHistoryRepository
+    from sports_analytics.page_cache import forecast_revision
+    # All three built-in repositories read identical NBA sources. Keep custom
+    # adapters independent, even when they advertise the same database path.
+    if (type(repository) not in (UsageHistoryRepository, MatchupHistoryRepository, PaceHistoryRepository)
+            or type(repository.players) is not PlayerHistoryRepository
+            or type(repository.data) is not DataService or type(repository.players.data) is not DataService):
+        return prepare()
+    key = ('player boxes', start, tuple(names), cutoff.isoformat(), repository.data.path,
+           repository.players.data.path, repository.players.root,
+           repr(forecast_revision(repository.data, sport)), repr(forecast_revision(repository.players, sport)))
+    players, teams = inputs.get(key, prepare)
+    return players.copy(), teams.copy()
 
 
 def match_player(data, snapshot, subject, cutoff, *, index=None):

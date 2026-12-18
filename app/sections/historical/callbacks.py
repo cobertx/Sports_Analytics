@@ -1,14 +1,17 @@
 """Historical data, performance and career callbacks."""
 
 from collections import OrderedDict
+import json
 import math
-from time import monotonic, time
+from time import time
 from threading import Lock
+import zlib
 from dash import Input, Output, State, ctx, dcc, html, no_update, set_props
 from dash.exceptions import PreventUpdate, MissingCallbackContextException
 import pandas as pd
 import plotly.graph_objects as go
 from sports_analytics.data import DataSourceError, PLAYER_SPORTS, Query, SOURCES
+from sports_analytics.dashboard_reports import publish_compressed
 from sports_analytics.career import career_statistic
 from sports_analytics.forecast import recorded_games, rolling_baseline
 from sports_analytics.filter_jobs import request_key
@@ -128,6 +131,7 @@ def career_figure(career, sport, metric, name):
 
 def register(app, service, career_service, career_tasks, ncaaf_model_data, backtesting_service):
     analysis_tasks = PageTasks(capacity=6, workers=1)
+    selectors = vars(backtesting_service).get('selectors', backtesting_service)
     def historical_target(location_hash):
         target=history_target(location_hash)
         if target and target['sport']=='NCAAF' and target['kind']=='team':
@@ -159,12 +163,19 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
         Input('season','value'),Input('season-type','value'),Input('week','value'),Input('college-team','value'),
         Input('historical-cache-pending','data'),Input('historical-range','value'),State('historical-render-scope','data'))
 
-    @scoped_callback(app,'historical',Output("college-fields", "style"), Output("week-fields", "style"), Input("sport", "value"),Input('entity-type','value'))
-    def source_details(sport,kind='team'):
-        if sport not in SOURCES:
-            raise PreventUpdate
-        return ({"display": "block" if sport == "NCAAF" and kind!='player' else "none"},
-                {"display": "block" if sport != "NBA" else "none"})
+    # These controls depend only on the two selections already in the browser.
+    app.clientside_callback('''function(sport,kind){
+        const playerSports=''' + json.dumps(sorted(PLAYER_SPORTS)) + ''';
+        const career=kind==='player' && playerSports.includes(sport);
+        const player=career || (kind==='player' && sport==='NCAAF');
+        const visible=show=>({display:show?'block':'none'});
+        return [visible(sport==='NCAAF' && !player),visible(sport!=='NBA'),visible(player),
+                'analysis-filters identity-filters'+(player?'':' single-entity'),
+                player?'Player':'Team',visible(career)];
+    }''', Output('college-fields','style'), Output('week-fields','style'),
+        Output('player-team-field','style'), Output('identity-filters','className'),
+        Output('entity-label','children'), Output('career-panel','style'),
+        Input('sport','value'), Input('entity-type','value'))
 
     @scoped_callback(app,'historical',Output("entity-type", "value"),Input("sport", "value"),
                   Input('market-url','hash'),State("entity-type", "value"))
@@ -189,7 +200,7 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
         return html.A('Back to market', href=origin, className='market-history-button') if origin else None
 
     def college_player_history(season,phase,week):
-        frame=backtesting_service.player_inputs('NCAAF')
+        frame=selectors.player_inputs('NCAAF')
         frame=frame[pd.to_numeric(frame.season,errors='coerce').eq(int(season)) & frame.season_type.eq(phase)].copy()
         if week is not None:
             if 'week' not in frame:raise DataSourceError('Week metadata is unavailable in saved college player history. Clear the week filter.')
@@ -200,15 +211,17 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
 
     app.clientside_callback("function(page,pending){return page!=='historical'||!pending;}",
         Output('historical-cache-poll','disabled'),Input('workspace-page','value'),Input('historical-cache-pending','data'))
-    app.clientside_callback('''function(cachePending, job, page, hash, sport, kind){
+    app.clientside_callback('''function(cachePending, job, page, hash, sport, kind, dataset){
         if (page !== 'historical') return 'hide';
+        if (dataset?.sport === sport && dataset.kind === kind) return 'auto';
         const scope = job?.scope;
         const careerPending = job?.pending && kind === 'player' && scope?.kind === kind &&
             scope.sport === sport && scope.route === (hash || '');
         return cachePending || careerPending ? 'show' : 'auto';
     }''', Output('historical-loading','display'),
         Input('historical-cache-pending','data'), Input('career-job','data'),
-        Input('workspace-page','value'), Input('market-url','hash'), Input('sport','value'), Input('entity-type','value'))
+        Input('workspace-page','value'), Input('market-url','hash'), Input('sport','value'), Input('entity-type','value'),
+        Input('dataset','data'))
 
     @scoped_callback(app,'historical',Output("dataset", "data"), Output("load-status", "children"),
                   Output("dataset-summary", "children"), Output("export", "disabled"),
@@ -291,7 +304,7 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
         sport,kind=dataset['sport'],dataset['kind']
         scopes=[]
         if sport=='NCAAF' and kind=='player':
-            players=backtesting_service.player_inputs(sport)
+            players=selectors.player_inputs(sport)
             if 'matchup' not in players:players['matchup']=players.team+' vs '+players.opponent
             scopes.append(market_metrics(players[players.entity_id.astype(str).eq(str(entity))],sport,kind))
         elif isinstance(service,DataService):
@@ -320,6 +333,10 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
             available=pd.to_datetime(frame.available_at,utc=True,errors='coerce',format='mixed')
             frame=frame[available.isna() | available.le(now)]
         return frame
+
+    def archive(dataset, frame, entity):
+        revision=request_key([dataset['key'],dataset.get('revision'),str(entity),service.cache_revision()])
+        return revision, analysis_tasks.read(revision,lambda:full_analysis_history(dataset,frame,entity))
 
     @scoped_callback(app,'historical',Output('historical-link-status','children'),Input('dataset','data'),Input('entity','value'),
                   Input('metric','value'),Input('market-url','hash'),Input('load-status','children'))
@@ -374,13 +391,6 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
             selected_entity=linked_entity
             if selected_entity is None:placeholder=f"No unique match for {target['name']} — select manually"
         return options, selected_entity, False, placeholder
-
-    @scoped_callback(app,'historical',Output("player-team-field", "style"), Output("identity-filters", "className"),
-                  Output("entity-label", "children"), Input("entity-type", "value"), Input("sport", "value"))
-    def show_player_team(kind, sport):
-        if kind == "player" and sport in {*PLAYER_SPORTS,'NCAAF'}:
-            return {"display": "block"}, "analysis-filters identity-filters", "Player"
-        return {"display": "none"}, "analysis-filters identity-filters single-entity", "Team"
 
     def select_player_teams(dataset, frame, previous_team, target):
         if not supported_dataset(dataset) or dataset["kind"] != "player":
@@ -447,13 +457,17 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
                 trigger = None
         except MissingCallbackContextException:
             trigger = None
+        return selector_values(dataset, team, entity, category, metric, location_hash, trigger)
+
+    def selector_values(dataset, team, entity, category, metric, location_hash, trigger, *, local_only=False):
         frame = None
         if supported_dataset(dataset):
             try:
                 frame = historical_frame(dataset)
             except DataSourceError:
                 pass  # The individual controls report unavailable data.
-        target = historical_target(location_hash)
+        # Alias resolution can require a remote school lookup on a new install.
+        target = history_target(location_hash) if local_only else historical_target(location_hash)
         if frame is None or not matches_dataset(target, dataset):
             target = None
         linked_entity = target_entity(frame, target) if target else None
@@ -479,6 +493,65 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
             category = groups[1]
         statistics = select_metrics(dataset, entity, metrics, category, metric, target, linked_rows)
         return (*teams, *entities, *groups, *statistics)
+
+    def first_history(route, season, sport='NBA'):
+        """The same initial selections and rows, before the Dash renderer mounts."""
+        target=history_target(route)
+        kind=historical_route(route) or 'team'
+        sport=(target or {}).get('sport',sport)
+        if ('?' in route and not target and route.partition('?')[2] != 'sport='+sport) or not isinstance(service,DataService):
+            return None
+        season=(target or {}).get('season',season)
+        dataset=dict(sport=sport,kind=kind,phase='regular',season=season,week=None,team='')
+        cache = None
+        if sport=='NCAAF' and kind=='player':
+            dataset.update(key='saved-college-players',saved_players=True)
+            source='Saved player boxes'
+        else:
+            if sport=='NCAAF':
+                dataset['team']=(target or {}).get('name',app.layout['college-team'].value)
+            key=service.key(Query(sport,season,kind,team=dataset['team']))
+            if not service.path.is_file():
+                return None
+            # Keep just eight default rows per league and kind. A market link
+            # can have an arbitrary name and as-of cutoff, so never store it.
+            if not target:
+                cache = service.path.parent / '.dashboard' / f'{sport}-{kind}.history'
+                revision = service.cache_revision()
+                stamp = request_key([1, str(service.path), key, revision])
+                try:
+                    saved = json.loads(zlib.decompress(cache.read_bytes()))
+                    if (saved['stamp'] == stamp and saved['at'] <= time() < saved['until']
+                            and saved['view']['kind'] == 'history' and saved['view']['rows']):
+                        return saved['view']
+                except (OSError, TypeError, ValueError, KeyError, zlib.error):
+                    pass
+            result=service.read(key)
+            dataset.update(key=key,revision=result.revision)
+            source='Retrieved '+format_eastern(result.fetched_at)
+        values=selector_values(dataset,None,None,None,None,route,None,local_only=True)
+        entity,metric=values[5],values[13]
+        if entity is None or metric is None:return None
+        frame=historical_frame(dataset)
+        selected=frame.loc[frame.entity_id.eq(entity)]
+        started = time()
+        if not target:
+            selected=available_analysis_history(selected)
+        history=recorded_games(prior_history(selected,target),metric)
+        if history.empty:return None
+        name=next(option['label'] for option in values[4] if option['value']==entity)
+        rows=[[day,matchup,f'{value:,.2f}'] for (day,matchup),value in
+              zip(game_labels(history.tail(8)),history[metric].tail(8))]
+        view = dict(kind='history', title=f'{sport} · {name}',note=f'{season} regular season · {source}',
+                    columns=['Date','Matchup',metric_label(metric,sport)],rows=rows[::-1])
+        if cache and revision == service.cache_revision():
+            # Do not keep a preview when a future publication could change it.
+            if len(selected) == int(frame.entity_id.eq(entity).sum()):
+                payload = dict(stamp=stamp, at=started, until=started+3600, view=view)
+                publish_compressed(cache, json.dumps(payload).encode(), limit=8192)
+        return view
+
+    app._first_history=first_history
 
     @scoped_callback(app,'historical',Output("trend", "figure"), Output("forecast-summary", "children"),
                   Output("game-log", "data"), Output("game-log", "columns"),
@@ -529,14 +602,9 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
         if history_range=='all' and not target:
             try:
                 if _analysis_tick is not None and isinstance(service, DataService) and dataset['sport'] in {'NBA','NFL'}:
-                    revision=request_key([dataset['key'],dataset.get('revision'),str(entity),service.cache_revision()])
-                    if trigger=='historical-all-poll':
-                        complete,pending,error=analysis_tasks.read(revision,lambda selected=frame:full_analysis_history(dataset,selected,entity))
-                    else:
-                        complete=analysis_tasks.peek(revision)
-                        state=analysis_tasks.queue.state(revision)
-                        error=state['error']
-                        pending=complete is None and (not error or monotonic()>=state['retry_at'])
+                    # Start the archive alongside the first chart. PageTasks coalesces
+                    # repeated requests and enforces backoff on failed reads.
+                    revision,(complete,pending,error)=archive(dataset,frame,entity)
                     job=dict(revision=revision,pending=pending)
                     if previous_job!=job:set_props('historical-all-job',{'data':job})
                     if pending and trigger=='historical-all-poll':raise PreventUpdate
@@ -600,10 +668,6 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
         figure.update_layout(uirevision=f"{dataset['sport']}:{dataset['kind']}:{dataset['season']}:{dataset.get('phase')}:{entity}:{metric}:{location_hash or ''}:{history_range or ''}")
         return rendered(figure, cards, records, columns)
 
-    @scoped_callback(app,'historical',Output("career-panel", "style"), Input("entity-type", "value"), Input("sport", "value"))
-    def show_career(kind, sport):
-        return {"display": "block" if kind == "player" and sport in PLAYER_SPORTS else "none"}
-
     @scoped_callback(app,'historical',Output("career-trend", "figure"), Output("career-status", "children"),
                   Input("dataset", "data"), Input("entity", "value"), Input("metric", "value"),
                   Input('workspace-page','value'),State('market-url','hash'),State('sport','value'),
@@ -612,6 +676,11 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
         if page is not None and page!='historical':raise PreventUpdate
         if location_hash and not historical_route(location_hash):raise PreventUpdate
         if dataset and sport is not None and dataset.get('sport')!=sport:raise PreventUpdate
+        if _career_tick is not None and dataset and dataset.get('kind')=='team':
+            # The team page hides the entire panel. Cancel player polling without
+            # building a placeholder chart or redrawing the hidden graph.
+            if previous_job is not None:set_props('career-job',{'data':None})
+            return no_update,no_update
         def rendered(figure,status):
             scope=career_scope(dataset,entity,metric,location_hash)
             figure.update_layout(meta={**(figure.layout.meta or {}),'career_scope':scope},

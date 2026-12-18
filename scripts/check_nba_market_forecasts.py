@@ -16,7 +16,11 @@ from scripts.check_research import player_inputs
 from models.Player_Stats.Usage_Opportunity.opportunity_model import observed
 from models.Player_Stats.Usage_Opportunity.simulation import integer_pool
 from models.Player_Stats.Usage_Opportunity.config import UsageOpportunityConfig
-from models.Player_Stats.Usage_Opportunity.historical_data import UsageHistoryRepository, eligible
+from models.Player_Stats.Usage_Opportunity.historical_data import UsageHistoryRepository, eligible, eligible_history_pair
+from models.Player_Stats.Usage_Opportunity.nba_model import usage_baseline
+from models.Player_Stats.Usage_Opportunity.simulation import SimulationResult
+from sports_analytics.history_freshness import ScanInputs, saved_nba_history, scan_inputs
+from app.sections.markets.mispricing import run_forecasts
 from models.Player_Stats.Opponent_Adjusted_Matchup.config import MatchupConfig
 from models.Player_Stats.Opponent_Adjusted_Matchup.historical_data import MatchupHistoryRepository
 from models.Player_Stats.Pace_Game_Environment.config import PaceConfig
@@ -68,6 +72,64 @@ def snapshot():
 
 
 class NBAForecastChecks(TestCase):
+    def test_scan_isolates_history_and_rechecks_database_import_and_cutoff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = DataService(root/'sports.sqlite3')
+            player_repo = PlayerHistoryRepository(root=root/'whp', data=source)
+            usage = UsageHistoryRepository(data=source, player_repository=player_repo)
+            matchup = MatchupHistoryRepository(data=source, player_repository=player_repo)
+            frame = inputs()['player'][0]
+            start = snapshot()['commence_time']
+            names = [snapshot()['home_team'],snapshot()['away_team']]
+            cutoff = pd.Timestamp(snapshot()['pulled_at'])
+            def boxes(repo, when=cutoff):
+                with saved_nba_history():
+                    return eligible_history_pair(repo, 'NBA', start, names, when)[0]
+            with patch.object(UsageHistoryRepository,'load',return_value=(frame,frame)) as load:
+                tasks = {'OAM':lambda:boxes(matchup), 'UO':lambda:boxes(usage)}
+                first = run_forecasts(tasks,'NBA',use_saved_history=True)
+                self.assertEqual(load.call_count,1)
+                first['OAM']['pts'] = -999
+                self.assertFalse(first['UO'].pts.eq(-999).any())
+                with saved_nba_history(ScanInputs()):
+                    boxes(usage)
+                    boxes(matchup)
+                    self.assertEqual(load.call_count,2)
+                    source.path.write_bytes(b'revision')
+                    boxes(usage)
+                    imports = player_repo.root/'imports'
+                    imports.mkdir(parents=True)
+                    (imports/'nba.csv').write_text('changed')
+                    boxes(matchup)
+                    boxes(usage,cutoff-pd.Timedelta(days=1))
+                    self.assertEqual(load.call_count,5)
+                self.assertIsNone(scan_inputs())
+
+    def test_usage_baseline_reuse_requires_identical_seed_order_and_history(self):
+        config = UsageOpportunityConfig()
+        frame = pd.DataFrame({'game_id':['a','b'],'pts':[2.,3.]})
+        players = {'one':dict(team='BKN', history=frame)}
+        teams = {'BKN':frame}
+        engine = Mock(side_effect=lambda *args:SimulationResult(players={'one':{'pts':args[-1].random(4)}}))
+        with saved_nba_history(ScanInputs()):
+            first = usage_baseline(engine,players,teams,config,123)
+            first.players['one']['pts'][:] = -1
+            second = usage_baseline(engine,players,teams,config,123)
+            np.testing.assert_array_equal(second.players['one']['pts'],np.random.default_rng(123).random(4))
+            self.assertEqual(engine.call_count,1)
+            usage_baseline(engine,players,teams,config,124)
+            usage_baseline(engine,players,{'BKN':frame.iloc[::-1]},config,123)
+            frame.loc[0,'pts'] = 9.
+            usage_baseline(engine,players,teams,config,123)
+            self.assertEqual(engine.call_count,4)
+
+    def test_scan_retries_failed_preparation(self):
+        inputs = ScanInputs()
+        with self.assertRaisesRegex(ValueError,'incomplete'):
+            inputs.get('team',Mock(side_effect=ValueError('incomplete')))
+        self.assertEqual(inputs.get('team',lambda:42),42)
+
     def test_nullable_missing_channels_are_excluded_before_recent_window(self):
         for dtype in ('Float64','Int64'):
             frame = pd.DataFrame(dict(game_id=['a','b','c','d'],event_date=pd.date_range('2026-01-01',periods=4,tz='UTC'),

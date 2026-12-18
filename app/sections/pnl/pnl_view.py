@@ -12,7 +12,6 @@ from dash.exceptions import PreventUpdate
 import plotly.graph_objects as go
 
 from sports_analytics import pnl
-from app.components.charts import empty_figure
 from app.components.controls import field
 from app.sections.pnl import bet_history, manual_entry, screenshot_entry
 from app.sections.backtesting.backtesting_results import figure
@@ -83,9 +82,8 @@ def layout(kalshi_configured=False):
             html.P(id='pnl-status',className='load-status',role='status',**{'aria-live':'polite'}),
         ],className='panel pnl-heading'),
         html.Div(id='pnl-kpis',className='pnl-kpis'),html.P(id='pnl-empty',className='chart-note'),
-        html.Section(dcc.Graph(id='pnl-balance-chart',figure=empty_figure('Loading recorded balances…').update_layout(
-                                   title=dict(text='Recorded balance history',font=dict(size=15)),height=365),
-                               config={'displaylogo':False}),className='panel'),
+        html.Section(html.Div('Loading recorded balances…',id='pnl-balance-chart',
+                              style={'minHeight':'365px'}),className='panel'),
         html.P('Portfolio total is recorded cash plus the cost of open stakes. Hover over the chart to see cumulative P&L. '
                'The account filter applies to the cards and Bet History. Times use America/Indianapolis.',
                className='chart-note'),
@@ -239,7 +237,7 @@ def register(app,ledger,kalshi_sync):
             return no_update, str(exc)
         return uuid4().hex, result['message']
 
-    @scoped_callback(app,'pnl',Output('pnl-kpis','children'),Output('pnl-balance-chart','figure'),Output('pnl-bet-data','data'),Output('pnl-empty','children'),
+    @scoped_callback(app,'pnl',Output('pnl-kpis','children'),Output('pnl-balance-chart','children'),Output('pnl-bet-data','data'),Output('pnl-empty','children'),
                   Input('sport','value'),Input('pnl-revision','data'),Input('pnl-account','value'),Input('pnl-refresh','n_clicks'),
                   Input('pnl-kalshi-revision','data'))
     def pnl_history(tab,revision,account,refresh,kalshi_revision=None):
@@ -271,7 +269,7 @@ def register(app,ledger,kalshi_sync):
             empty = 'No bets are currently included in this portfolio.'
         else:
             empty = 'No history recorded yet. Add an opening balance or record a bet.'
-        return kpis,balance,bets,empty
+        return kpis,dcc.Graph(figure=balance, config={'displaylogo':False}),bets,empty
 
     @app.callback(Output('pnl-download','data'),Input('pnl-export','n_clicks'),State('sport','value'),State('pnl-account','value'),prevent_initial_call=True)
     def pnl_export(export,tab,account):

@@ -15,6 +15,8 @@ References below use the PDF's section/equation numbers.
 
 ## 0. Lookback and new-season behavior
 
+Each fold assigns one index per eligible club and uses it for both margin and scoring designs. NBA folds retain the validated chronological order when selecting home games. The pending rating updates still wait for publication. Football continues to sort by event time and game ID before rating updates.
+
 ### 0.1 What history is used?
 
 The live service derives a sport season S from the earlier of saved snapshot

@@ -94,8 +94,14 @@
 .history-view-pending .historical-skeleton { display: block; }
 .career-view-pending #career-panel,#career-panel.career-view-pending { min-height: 400px; }
 .career-view-pending #career-panel > .career-results,#career-panel.career-view-pending > .career-results { display: none; }
-.history-skeleton-cards { height: 90px; margin: 18px 0; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
-.history-skeleton-chart { height: 300px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.history-skeleton-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 18px 0; }
+.history-skeleton-cards > div,.history-skeleton-chart { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.history-skeleton-cards > div { height: 90px; padding: 16px; }
+.history-skeleton-cards > div::before,.history-skeleton-cards > div::after {
+  content: ""; display: block; height: 10px; width: 60%; border-radius: 4px; background: var(--raised);
+}
+.history-skeleton-cards > div::after { height: 22px; margin-top: 12px; width: 36%; }
+.history-skeleton-chart { height: 300px; display: flex; gap: 10px; align-items: center; justify-content: center; color: var(--muted); }
 .page-toolbar .sport-page-link { transition: color 180ms, background-color 180ms; }
 .app-shell:is(.market-screen,.workspace-screen) .page-toolbar .sport-page-link.active:not([aria-current="page"]) { background: transparent; color: var(--muted); font-weight: 400; }
 .app-shell:is(.market-screen,.workspace-screen) .page-toolbar .sport-page-link[aria-current="page"] { background: var(--selected); color: var(--accent); font-weight: 650; }

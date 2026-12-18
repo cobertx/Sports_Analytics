@@ -4,7 +4,7 @@ from datetime import date
 from dash import dash_table, dcc, html
 from app.components.presentation import table_cell, table_filter, table_header
 from app.shell.loading import indicator
-from app.components.charts import empty_figure
+from app.shell.startup import HistoryGraph
 from app.components.controls import field
 from app.components.controls import kpi
 
@@ -60,8 +60,11 @@ def layout():
                     field('History range', dcc.Dropdown(id='historical-range', value='all', clearable=False,
                         options=[dict(label='All saved games',value='all'),dict(label='Selected season and phase',value='selected')])),
                 ], className="analysis-filters"),
-                html.Div([html.Div(className='history-skeleton-cards'), html.Div(className='history-skeleton-chart')],
-                         className='historical-skeleton', **{'aria-hidden': 'true'}),
+                html.Div([
+                    html.Div([html.Div() for _ in range(3)],className='history-skeleton-cards'),
+                    html.Div([html.Span(className='action-spinner', **{'aria-hidden':'true'}),
+                              'Loading game history…'], className='history-skeleton-chart', role='status'),
+                ], className='historical-skeleton'),
                 html.Div(id="forecast-summary", className="kpi-grid", children=[
                     kpi("OBSERVED AVERAGE", "—", "Selected statistic per appearance"),
                     kpi("NEXT APPEARANCE", "—", "Rolling-average baseline"),
@@ -69,7 +72,7 @@ def layout():
                 html.Div([html.Div([html.H2("Performance over time"), html.Span("GAME HISTORY", className="eyebrow")],
                                    className="panel-heading"),
                           html.P(id='historical-range-status',className='chart-note',role='status'),
-                          dcc.Graph(id="trend", figure=empty_figure(), config={"displaylogo": False}),
+                          HistoryGraph(id="trend", config={"displaylogo": False}),
                           html.P("Hover over a game to see its date, matchup and recorded statistic.",
                                  className="chart-note")], id='historical-performance-panel',className="panel chart-panel"),
                 html.Div([
@@ -78,8 +81,7 @@ def layout():
                     html.P("The first career load may take a moment. Later selections reuse saved history.",
                            className="chart-note"),
                     html.Div([
-                        dcc.Graph(id="career-trend", figure=empty_figure("Choose a player to load career history"),
-                                  config={"displaylogo": False}),
+                        HistoryGraph(id="career-trend", config={"displaylogo": False}),
                         html.P(id="career-status", className="chart-note", role="status"),
                     ], className="career-results"),
                 ], id="career-panel", className="panel chart-panel career-panel", style={"display": "none"}),

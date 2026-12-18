@@ -15,7 +15,7 @@ from app.sections.market_structure.market_structure_link import line_actions
 from app.sections.markets.quick_methods import GAME_METHODS,PLAYER_METHODS,game_methods as supported_game_methods,game_options,player_methods as supported_player_methods
 from app.sections.markets.lazy_markets import markets as lazy_markets
 from sports_analytics.filter_jobs import forecast_progress
-from sports_analytics.history_freshness import saved_nba_history
+from sports_analytics.history_freshness import ScanInputs, saved_nba_history
 
 
 FILTER_CATEGORY = 'Mispricing'
@@ -51,7 +51,7 @@ def quick_defaults(prefix,button_id,button_text):
         html.H4('Defaults for all prompts'),
         html.Div([
             field('Game Outcome methods', dcc.Dropdown(id=prefix+'-quick-game-methods', multi=True,
-                options=game_options(), value=list(GAME_METHODS), clearable=True)),
+                options=game_options('NBA'), value=list(supported_game_methods('NBA')), clearable=True)),
             field('Player Forecast methods', dcc.Dropdown(id=prefix+'-quick-player-methods', multi=True,
                 options=quick_methods.player_options(detailed=prefix!='summary'),
                 value=list(PLAYER_METHODS), clearable=True)),
@@ -95,9 +95,11 @@ def quick_start_progress(prefix):
 
 
 def run_forecasts(tasks, sport, report=None, *, use_saved_history=False):
+    inputs = ScanInputs() if use_saved_history and sport == 'NBA' else None
+
     def evaluate(task):
-        if use_saved_history and sport == 'NBA':
-            with saved_nba_history():
+        if inputs is not None:
+            with saved_nba_history(inputs):
                 return task()
         return task()
 

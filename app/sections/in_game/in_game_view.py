@@ -66,8 +66,7 @@ def layout():
             ], className='in-game-filters'),
             html.Div(id='in-game-drive-navigation'),
             html.Div(id='in-game-summary', className='in-game-summary'),
-            dcc.Graph(id='in-game-chart', figure=court_figure([]), config={'displaylogo': False, 'scrollZoom': False,
-                      'toImageButtonOptions': {'format': 'png', 'filename': 'in_game_chart', 'scale': 2}}),
+            html.Div(id='in-game-chart'),
             html.P(id='in-game-chart-note', className='in-game-help', role='status'),
         ], className='panel in-game-visual'),
         html.Section([

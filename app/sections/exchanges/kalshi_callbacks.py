@@ -70,18 +70,22 @@ def register(app, service, *, view=None, provider='Kalshi',pages=None):
         if (ctx.triggered_id in {'workspace-page',f'nav-{prefix}-active'} and previous and [previous.get('sport'),previous.get('window_days')]==[sport,days]
                 and 0<=time()-previous.get('checked_at',0)<60):raise PreventUpdate
         try:
-            catalog = service.games(sport, days, refresh=ctx.triggered_id == f'{prefix}-list-refresh')
+            refresh=ctx.triggered_id == f'{prefix}-list-refresh'
+            catalog = (pages.catalogs.read(sport, days, refresh=refresh, poll=ctx.triggered_id==f'{prefix}-cache-poll')
+                       if pages else service.games(sport, days, refresh=refresh))
             catalog={**catalog,'window_days':days,'checked_at':time()}
+            if catalog.get('pending'):
+                return catalog, f'Checking {provider} for upcoming games…', []
             message = f"{len(catalog['games'])} {provider} game events · Fetched {format_eastern(catalog['fetched_at'])}."
             if catalog.get('notices'): message += ' ' + ' '.join(catalog['notices'])
-            same_games = previous and previous.get('sport')==sport and previous.get('games')==catalog['games']
+            same_games = previous and not previous.get('pending') and previous.get('sport')==sport and previous.get('games')==catalog['games']
             same_catalog = (same_games and previous.get('notices')==catalog.get('notices')
                             and previous.get('fetched_at')==catalog.get('fetched_at') and previous.get('window_days')==days
                             and bool(previous.get('updating'))==bool(catalog.get('updating')))
             return (no_update if same_catalog else catalog, message, no_update if same_games else view.cards(catalog))
         except (DataSourceError, OSError, ValueError, TypeError) as exc:
-            if previous and (previous.get('sport'),previous.get('window_days'))==(sport,days):
-                return no_update, str(exc)+' Showing previously loaded games; see their timestamp.', no_update
+            if previous and not previous.get('pending') and (previous.get('sport'),previous.get('window_days'))==(sport,days):
+                return {**previous,'updating':False}, str(exc)+' Showing previously loaded games; see their timestamp.', no_update
             return dict(sport=sport, games=[]), str(exc), []
 
     @callback(Output(f'{prefix}-context', 'data'), Output(f'{prefix}-game-header', 'children'),

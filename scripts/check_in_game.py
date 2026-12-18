@@ -300,7 +300,10 @@ class InGameChecks(TestCase):
             result = response.get_json()['response']
             self.assertEqual([r['id'] for r in result['in-game-table']['data']], ['8'])
             self.assertEqual(result['in-game-table']['data'][0]['result'], 'Made')
-            self.assertEqual(result['in-game-chart']['figure']['data'][0]['name'], 'Made')
+            graph = result['in-game-chart']['children']
+            self.assertEqual(graph['type'], 'Graph')
+            self.assertEqual(graph['props']['figure']['data'][0]['name'], 'Made')
+            self.assertEqual(graph['props']['config']['toImageButtonOptions']['scale'], 2)
             values['workspace-page'] = 'historical'
             self.assertEqual(post('in_game_load', values, 'workspace-page.value').status_code, 204)
             values['workspace-page'] = 'in-game'

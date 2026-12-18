@@ -25,6 +25,8 @@ saved box-score proxies.
 
 ## Optional lineup scenarios
 
+A scan may share the eligible team and player boxes with PTR. ILA receives a private copy and still resolves the injury packet, lineup scenarios, teammate history and participation draws at its own cutoff.
+
 Add a `lineup_scenarios` object to a saved snapshot or save the object under
 `data/modeling/player_stats/injury_lineup_adjusted/lineups/<game_id>.json`.
 Use the ID from the saved quote or replay. Omit the `espn:` prefix from the file

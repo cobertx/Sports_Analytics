@@ -57,6 +57,15 @@ class NavigationPipelineChecks(TestCase):
     def test_registered_browser_ui_matches_existing_presentations(self):
         if not node():self.skipTest('Node unavailable; no dependencies installed')
         refs=[]
+        for sport in ('NBA','NFL','NCAAF'):
+            for kind in ('team','player'):
+                player = kind == 'player'
+                def visible(show):
+                    return {'display':'block' if show else 'none'}
+                refs.append(dict(output='college-fields.style',args=[sport,kind],expected=[
+                    visible(sport=='NCAAF' and not player),visible(sport!='NBA'),visible(player),
+                    'analysis-filters identity-filters'+('' if player else ' single-entity'),
+                    'Player' if player else 'Team',visible(player and sport!='NCAAF')]))
         for identity in ('backtest-poll','performance-poll','comparison-poll'):
             for page,sport,expected in [('market','NFL',0),('historical','NBA',0),('backtesting','NBA',-1),('historical','RESEARCH',-1)]:
                 refs.append(dict(output=identity+'.max_intervals',args=[page,sport],expected=expected))

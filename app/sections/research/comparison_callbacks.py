@@ -22,9 +22,11 @@ def register(app,backtesting):
                   Output('comparison-context','data'),Output('comparison-methods','options'),Output('comparison-methods','value'),
                   Output('comparison-team-field','style'),Output('comparison-statistic-field','style'),
                   Output('comparison-line-field','style'),Output('comparison-target-field','style'),Output('comparison-entity-label','children'),
-                  Input('sport','value'),Input('market-url','hash'),Input('research-sport','value'))
-    def configure_comparison(tab,location_hash,sport):
+                  Input('sport','value'),Input('market-url','hash'),Input('research-sport','value'),
+                  State('comparison-context','data'))
+    def configure_comparison(tab,location_hash,sport,current=False):
         context=page_route(tab,location_hash,sport);hidden={'display':'none'}
+        if not context and current is None:raise PreventUpdate
         if not context:return hidden,{},None,[],[],hidden,hidden,hidden,hidden,'Team'
         player=context['group']=='player-stats'
         models=methods(context['group'],sport);player_style={'display':'block' if player else 'none'}

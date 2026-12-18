@@ -9,6 +9,7 @@ import importlib
 import json
 import math
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tomllib
@@ -199,6 +200,11 @@ def main():
             for route in ("/", "/_dash-layout", "/_dash-dependencies"):
                 require(client.get(route).status_code == 200, f"Dashboard route failed: {route}")
             homepage = client.get("/").get_data(as_text=True)
+            bundles = {}
+            for url, kind in re.findall(r'"(/_dashboard/[0-9a-f]{64}\.(css|js))"', homepage):
+                response = client.get(url)
+                require(response.status_code == 200, f"Dashboard asset bundle failed: {url}")
+                bundles[kind] = response.data
             assets_directory = ROOT / "app" / "assets"
             for path in assets_directory.rglob("*"):
                 if not path.is_file() or path.suffix not in {".css", ".js", ".ico", ".png"}:
@@ -206,7 +212,9 @@ def main():
                 url = "/assets/" + path.relative_to(assets_directory).as_posix()
                 require(client.get(url).status_code == 200, f"Dashboard asset route failed: {url}")
                 if path.suffix in {".css", ".js"}:
-                    require(url in homepage, f"Dashboard asset is missing from the homepage: {url}")
+                    bundled = bundles.get(path.suffix[1:], b'')
+                    require(url in homepage or (bundled and path.read_bytes() in bundled),
+                            f"Dashboard asset is missing from the homepage and its bundles: {url}")
             layout_json=json.dumps(client.get('/_dash-layout').get_json())
             require(all(f'"id": "{name}"' in layout_json for name in
                 ['backtest-lookback-note','backtest-available','backtest-progress','backtest-progress-label','backtest-poll']),

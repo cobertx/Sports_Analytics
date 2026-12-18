@@ -1,4 +1,19 @@
 /* Feedback stays at the beginning of its own result, never over the page. */
+.startup { display: none; }
+#react-entry-point:has(._dash-loading) + .startup { display: block; }
+@supports selector(:has(*)) {
+  #react-entry-point ._dash-loading { display: none; }
+}
+.startup-status { display: flex; align-items: center; gap: 10px; min-height: 44px; color: var(--accent); }
+.startup-preview { display: grid; grid-template-columns: minmax(180px, 18%) 1fr; gap: 16px; margin-top: 16px; }
+.startup-preview > div { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg); min-height: 128px; }
+.startup-preview > div:first-child { grid-row: span 2; }
+.startup-preview > div:last-child { min-height: 310px; }
+@media (max-width: 760px) {
+  .startup-preview { grid-template-columns: 1fr; }
+  .startup-preview > div:first-child { display: none; }
+}
+
 .action-loading { position: relative; min-width: 0; }
 .action-loading > .action-loading { padding-top: 28px; min-height: 28px; }
 /* Only the overlay gets this marker. Inline progress messages in market
@@ -33,4 +48,21 @@
   width: 18px;
   height: 18px;
   flex-basis: 18px;
+}
+
+.startup.has-data :is(.startup-status,.startup-preview),
+#sport-pages:has(.first-data) :is(.historical-skeleton,.section-list-loading,.section-game-loading) { display: none; }
+#first-data-slot:empty { display: none; }
+.first-data { padding: 18px; min-width: 0; margin-bottom: 16px; }
+.first-data h2 { margin: 0; font-size: 18px; }
+.first-data p { color: var(--muted); font-size: 12px; margin: 6px 0 14px; }
+.first-data > div { overflow-x: auto; }
+.first-data table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.first-data :is(th,td) { padding: 10px 12px; white-space: nowrap; text-align: left; border-bottom: 1px solid var(--line); }
+.first-data th { color: var(--muted); font-weight: 500; }
+.first-data td:last-child { color: var(--accent); }
+.game-day .game-grid + .game-grid { margin-top: 16px; }
+.games-below-fold { min-height: calc(var(--game-rows) * 365px); }
+@media (max-width: 1150px) {
+  .games-below-fold { min-height: calc(var(--game-count) * 365px); }
 }

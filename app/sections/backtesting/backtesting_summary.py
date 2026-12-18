@@ -105,15 +105,17 @@ def register(app,service):
                   Output('backtest-summary-detail','style'),Output('backtest-summary-table','data'),
                   Output('backtest-summary-count','children'),Input('workspace-page','value'),Input('sport','value'),
                   Input('market-url','hash'),Input('backtest-summary-refresh','n_clicks'),
-                  Input('backtest-result','modified_timestamp'))
+                  State('backtest-result','modified_timestamp'))
     def backtest_summary_list(page,sport,location_hash,_refresh,_updated):
         route=active(page,sport,location_hash);hidden={'display':'none'}
         if not route:return hidden,hidden,hidden,no_update,no_update
         detail=bool(route.get('run_id') and route.get('sport')==sport)
+        if detail:
+            return {},hidden,{},no_update,no_update
         rows=catalog(service,sport)
         message=(f'{len(rows):,} saved {sport} simulations. Last run completed {format_backtest_time(rows[0]["created_at"])}.' if rows else
                  f'No completed {sport} simulations saved yet. Run a backtest from a method page to add one here.')
-        return {},hidden if detail else {},{} if detail else hidden,rows,message
+        return {},{},hidden,rows,message
 
     @scoped_callback(app,'backtesting',Output('backtest-summary-results','children'),Output('backtest-summary-settings','children'),
                   Output('backtest-summary-status','children'),Output('backtest-summary-export','disabled'),
@@ -148,7 +150,7 @@ def register(app,service):
                 'Showing only the observations used in the Performance Summary comparison. ',
                 html.A('Open the complete saved backtest',href=summary_href(context,route['model'],result['run_id'],target)),
             ],className='backtest-status')])
-        return render(result,target,player_metadata=service.saved_player_metadata),settings,status,False,style,signature
+        return render(result,target,player_metadata=service.saved_player_metadata,pages=app._report_pages),settings,status,False,style,signature
 
     app.clientside_callback('function(disabled){return disabled;}',Output('backtest-summary-rerun','disabled'),
                             Input('backtest-summary-export','disabled'))

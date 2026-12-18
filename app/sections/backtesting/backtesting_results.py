@@ -107,7 +107,8 @@ def per_game_axis(fig,data):
     fig.update_xaxes(tickmode='array',tickvals=x[ticks],
         ticktext=[format_eastern(data.iloc[i].date)[:10]+f'<br>#{i+1}' for i in ticks],
         title='Evaluated game (date)')
-    return x,[[format_eastern(r.date),r.label,str(r.game_id)] for r in data.itertuples()]
+    dates={stamp:format_eastern(stamp) for stamp in data.date.unique()}
+    return x,[[dates[r.date],r.label,str(r.game_id)] for r in data.itertuples()]
 
 
 def valid_prediction_interval(row,level=PREDICTIVE_INTERVAL):
@@ -361,10 +362,9 @@ def historical_accuracy(fig,data,context):
     fig.update_yaxes(range=[-.05,1.05],tickformat='.0%',title='Accuracy')
 
 
-def render(result,target='margin',*,player_metadata=None):
+def render(result,target='margin',*,player_metadata=None,pages=None):
     records=evaluated_records(result,target);context=result['context'];game=context['group']=='game-outcome'
-    metrics=diagnostics(records,context['tolerance']);data=pd.DataFrame(records)
-    data['error']=data.predicted-data.actual
+    metrics=diagnostics(records,context['tolerance'])
     interval_label=f'{100*records[0]["interval_level"]:.0f}%'
     coverage=range_accuracy(records,records[0]['interval_level'])
     metrics['interval_coverage']=coverage['range_accuracy']
@@ -389,61 +389,16 @@ def render(result,target='margin',*,player_metadata=None):
         card('ERROR VARIANCE',values('error_variance'),f'Sample variance (squared units); error SD {values("error_sd")}.'),
         card('WITHIN TOLERANCE',percent('within_tolerance'),f'Absolute error ≤ {context["tolerance"]:g} statistic units.'),
         card(interval_label+' INTERVAL COVERAGE',percent('interval_coverage'),'Actual results inside the model’s predictive interval.')]
-    if {'actual_minutes','projected_minutes'} <= set(data):
+    if any('actual_minutes' in row for row in records) and any('projected_minutes' in row for row in records):
+        data=pd.DataFrame(records,columns=['actual_minutes','projected_minutes'])
         minutes = (data.projected_minutes-data.actual_minutes).dropna()
         if len(minutes):
             cards.append(card('MINUTES MAE',f'{minutes.abs().mean():.2f}',f'{len(minutes):,} appearances with recorded minutes.'))
-    unit=('home margin (points)' if target=='margin' else 'total points') if game else context['market'].removeprefix('player_').replace('_',' ')
-    timeline=figure('Predicted vs. actual over time','Game date (EDT)',unit)
-    timeline_x,timeline_hover=per_game_axis(timeline,data)
-    data['display_date']=[row[0] for row in timeline_hover]
-    timeline.add_trace(go.Scatter(x=timeline_x,y=data.lower,mode='lines',line=dict(width=0),showlegend=False,hoverinfo='skip'))
-    timeline.add_trace(go.Scatter(x=timeline_x,y=data.upper,mode='lines',line=dict(width=0),fill='tonexty',
-        fillcolor='rgba(87,219,196,.13)',name=interval_label+' predictive interval',hoverinfo='skip'))
-    timeline.add_trace(go.Scatter(x=timeline_x,y=data.predicted,name='Predicted',mode='lines+markers',line=dict(color='#57dbc4'),
-        marker=dict(size=3),text=data.label,customdata=timeline_hover,
-        hovertemplate='%{customdata[0]}<br>%{customdata[1]}<br>Game %{customdata[2]}<br>Predicted: %{y:.2f}<extra>Predicted</extra>'))
-    inside=data.actual.ge(data.lower)&data.actual.le(data.upper)
-    for mask,color,symbol,label in [(inside,'#8197ff','circle','Actual — inside interval'),
-                                    (~inside,'#ff7b87','x','Actual — outside interval')]:
-        timeline.add_trace(go.Scatter(x=timeline_x[mask.to_numpy()],y=data.loc[mask,'actual'],name=label,mode='markers',
-            marker=dict(color=color,size=4,symbol=symbol),text=data.loc[mask,'label'],
-            customdata=data.loc[mask,['display_date','lower','upper']],
-            hovertemplate='%{text}<br>%{customdata[0]}<br>Actual: %{y:.2f}<br>'+interval_label+
-                ' interval: [%{customdata[1]:.2f}, %{customdata[2]:.2f}]<extra>%{fullData.name}</extra>'))
-    timeline.update_xaxes(type='linear')
-    parity=figure('Prediction agreement','Actual '+unit,'Predicted '+unit)
-    parity.add_trace(go.Scatter(x=data.actual,y=data.predicted,mode='markers',name='Evaluated game',
-        marker=dict(color=data.error,colorscale='RdBu',showscale=True,colorbar=dict(title='Error')),text=data.label))
-    extent=[float(min(data.actual.min(),data.predicted.min())),float(max(data.actual.max(),data.predicted.max()))]
-    parity.add_trace(go.Scatter(x=extent,y=extent,mode='lines',name='Perfect forecast',line=dict(color='#a7b9cd',dash='dash')))
-    residual=figure('Forecast error distribution','Predicted − actual','Games')
-    error_distribution(residual,data.error)
-    rolling=figure('Rolling absolute error','Game date','Mean absolute error (up to 5 games)')
-    game_x,hover=per_game_axis(rolling,data)
-    rolling.add_trace(go.Scatter(x=game_x,y=data.error.abs().rolling(5,min_periods=1).mean(),
-        name='Model',mode='lines+markers',line=dict(color='#57dbc4',shape='spline',smoothing=.5),marker=dict(size=4),
-        customdata=hover,hovertemplate='%{customdata[0]}<br>%{customdata[1]}<br>Game %{customdata[2]}<br>MAE: %{y:.2f}<extra>Model</extra>'))
-    baseline=(data.baseline-data.actual).abs().rolling(5,min_periods=1).mean()
-    rolling.add_trace(go.Scatter(x=game_x,y=baseline,name='Prior-data baseline',mode='lines',
-        line=dict(color='#f6c667',shape='spline',smoothing=.5),customdata=hover,
-        hovertemplate='%{customdata[0]}<br>%{customdata[1]}<br>MAE: %{y:.2f}<extra>Prior-data baseline</extra>'))
-    rolling.update_yaxes(rangemode='tozero')
-    calibration,calibration_note=probability_calibration(records,context,metrics)
-    accuracy=figure('Historical accuracy by game','Game date','Accuracy')
-    historical_accuracy(accuracy,data,context)
-    chart_notes={id(timeline):'Evaluated games or player appearances are spaced evenly. Dates without evaluated results, including the offseason, are omitted. Hover for the actual game date.',
-        id(residual):'Error = predicted − actual. Mean and median describe bias; sample SD describes spread. MAE and RMSE measure miss size. Hover a statistic for its definition, range and percentiles.',
-        id(rolling):'Each point averages absolute errors over the last up to 5 evaluated observations, including individual player appearances in cohort runs. Lower is better. Compare the model with the prior-data baseline on the same observations; rising values indicate worse recent point forecasts.',
-        id(calibration):calibration_note}
-    table=[]
-    for r in records:
-        table.append(dict(date=format_eastern(r['date']),game=r['label'],actual=round(r['actual'],3),
-            predicted=round(r['predicted'],3),error=round(r['predicted']-r['actual'],3),
-            lower=round(r['lower'],3) if r.get('lower') is not None else None,
-            upper=round(r['upper'],3) if r.get('upper') is not None else None,
-            probability=round(100*r['probability'],2) if r.get('probability') is not None else None,
-            training_through=r.get('latest_training')))
+    if pages is not None and pages.large(result):
+        details=pages.details(result,target,records,metrics,coverage)
+    else:
+        details=[chart_grid(records,context,target,metrics,coverage),
+                 prediction_table(table_rows(records),interval_label),skipped_games(result)]
     return html.Div([
         html.Details([html.Summary('Parameters used for this simulation'),
             html.Pre(json.dumps(result.get('config',{}),indent=2),className='research-used-parameters')],className='panel research-applied-parameters'),
@@ -464,24 +419,107 @@ def render(result,target='margin',*,player_metadata=None):
                'Accuracy intervals are descriptive; repeated players and teams can be correlated.',className='backtest-status'),
         *([html.P('This saved player run contains 90% intervals. Run backtest again to calculate the new 80% intervals.',
             className='backtest-status')] if not game and records[0]['interval_level']!=PREDICTIVE_INTERVAL else []),
-        html.Div([
-            html.Div([dcc.Graph(figure=timeline,config={'displaylogo':False}),
-                html.Aside([html.Strong(percent('interval_coverage')),html.Span('Inside '+interval_label+' interval'),
-                    html.Small(coverage['range_samples'].replace(' / ',' of ')+' actuals with valid ranges')],className='backtest-coverage')],
-                className='panel backtest-chart backtest-timeline',role='group',**{'aria-label':'Predicted versus actual over time and interval coverage'}),
-            *[html.Div([dcc.Graph(figure=fig,config={'displaylogo':False}),
-                *([html.P(chart_notes[id(fig)],className='chart-note backtest-chart-note')] if id(fig) in chart_notes else [])],
-                className='panel backtest-chart',role='group',**{'aria-label':fig.layout.title.text})
-                for fig in [parity,residual,rolling,calibration,accuracy]],
-        ],className='backtest-chart-grid'),
-        html.Section([html.Div(html.H3('Evaluated predictions'),className='panel-heading'),
+        *details,
+    ])
+
+
+def chart_grid(records,context,target,metrics,coverage,section=None):
+    game=context['group']=='game-outcome'
+    interval_label=f'{100*records[0]["interval_level"]:.0f}%'
+    percent=lambda key:f'{100*metrics[key]:.1f}%' if metrics.get(key) is not None else '—'
+    scatter=go.Scattergl if len(records)>1500 else go.Scatter
+    data=pd.DataFrame(records,columns=['date','game_id','label','actual','predicted','lower','upper','baseline','interval_level'])
+    data['error']=data.predicted-data.actual
+    charts=[]
+    if section in (None,'timeline'):
+        unit=('home margin (points)' if target=='margin' else 'total points') if game else context['market'].removeprefix('player_').replace('_',' ')
+        timeline=figure('Predicted vs. actual over time','Game date (EDT)',unit)
+        timeline_x,timeline_hover=per_game_axis(timeline,data)
+        data['display_date']=[row[0] for row in timeline_hover]
+        timeline.add_trace(go.Scatter(x=timeline_x,y=data.lower,mode='lines',line=dict(width=0),showlegend=False,hoverinfo='skip'))
+        timeline.add_trace(go.Scatter(x=timeline_x,y=data.upper,mode='lines',line=dict(width=0),fill='tonexty',
+            fillcolor='rgba(87,219,196,.13)',name=interval_label+' predictive interval',hoverinfo='skip'))
+        timeline.add_trace(scatter(x=timeline_x,y=data.predicted,name='Predicted',mode='lines+markers',line=dict(color='#57dbc4'),
+            marker=dict(size=3),text=data.label,customdata=timeline_hover,
+            hovertemplate='%{customdata[0]}<br>%{customdata[1]}<br>Game %{customdata[2]}<br>Predicted: %{y:.2f}<extra>Predicted</extra>'))
+        inside=data.actual.ge(data.lower)&data.actual.le(data.upper)
+        for mask,color,symbol,label in [(inside,'#8197ff','circle','Actual — inside interval'),
+                                        (~inside,'#ff7b87','x','Actual — outside interval')]:
+            timeline.add_trace(scatter(x=timeline_x[mask.to_numpy()],y=data.loc[mask,'actual'],name=label,mode='markers',
+                marker=dict(color=color,size=4,symbol=symbol),text=data.loc[mask,'label'],
+                customdata=data.loc[mask,['display_date','lower','upper']],
+                hovertemplate='%{text}<br>%{customdata[0]}<br>Actual: %{y:.2f}<br>'+interval_label+
+                    ' interval: [%{customdata[1]:.2f}, %{customdata[2]:.2f}]<extra>%{fullData.name}</extra>'))
+        timeline.update_xaxes(type='linear')
+        charts.append(html.Div([dcc.Graph(figure=timeline,config={'displaylogo':False}),
+                    html.Aside([html.Strong(percent('interval_coverage')),html.Span('Inside '+interval_label+' interval'),
+                        html.Small(coverage['range_samples'].replace(' / ',' of ')+' actuals with valid ranges')],className='backtest-coverage')],
+                    className='panel backtest-chart backtest-timeline',role='group',**{'aria-label':'Predicted versus actual over time and interval coverage'}))
+    if section in (None,'parity'):
+        unit=('home margin (points)' if target=='margin' else 'total points') if game else context['market'].removeprefix('player_').replace('_',' ')
+        parity=figure('Prediction agreement','Actual '+unit,'Predicted '+unit)
+        parity.add_trace(scatter(x=data.actual,y=data.predicted,mode='markers',name='Evaluated game',
+            marker=dict(color=data.error,colorscale='RdBu',showscale=True,colorbar=dict(title='Error')),text=data.label))
+        extent=[float(min(data.actual.min(),data.predicted.min())),float(max(data.actual.max(),data.predicted.max()))]
+        parity.add_trace(go.Scatter(x=extent,y=extent,mode='lines',name='Perfect forecast',line=dict(color='#a7b9cd',dash='dash')))
+        charts.append(html.Div([dcc.Graph(figure=parity,config={'displaylogo':False}),
+        ],className='panel backtest-chart',role='group',**{'aria-label':parity.layout.title.text}))
+    if section in (None,'residual'):
+        residual=figure('Forecast error distribution','Predicted − actual','Games')
+        error_distribution(residual,data.error)
+        charts.append(html.Div([dcc.Graph(figure=residual,config={'displaylogo':False}),
+            html.P('Mean and median describe bias. Sample SD describes spread. Hover a statistic for its definition, range and percentiles.',className='chart-note backtest-chart-note'),
+        ],className='panel backtest-chart',role='group',**{'aria-label':residual.layout.title.text}))
+    if section in (None,'rolling'):
+        rolling=figure('Rolling absolute error','Game date','Mean absolute error (up to 5 games)')
+        game_x,hover=per_game_axis(rolling,data)
+        rolling.add_trace(scatter(x=game_x,y=data.error.abs().rolling(5,min_periods=1).mean(),
+            name='Model',mode='lines+markers',line=dict(color='#57dbc4',**(dict(shape='spline',smoothing=.5) if scatter==go.Scatter else {})),marker=dict(size=4),
+            customdata=hover,hovertemplate='%{customdata[0]}<br>%{customdata[1]}<br>Game %{customdata[2]}<br>MAE: %{y:.2f}<extra>Model</extra>'))
+        baseline=(data.baseline-data.actual).abs().rolling(5,min_periods=1).mean()
+        rolling.add_trace(go.Scatter(x=game_x,y=baseline,name='Prior-data baseline',mode='lines',
+            line=dict(color='#f6c667',shape='spline',smoothing=.5),customdata=hover,
+            hovertemplate='%{customdata[0]}<br>%{customdata[1]}<br>MAE: %{y:.2f}<extra>Prior-data baseline</extra>'))
+        rolling.update_yaxes(rangemode='tozero')
+        charts.append(html.Div([dcc.Graph(figure=rolling,config={'displaylogo':False}),
+            html.P('Each point averages absolute errors over the last up to 5 evaluated observations, including individual player appearances in cohort runs. Lower is better. Compare the model with the prior-data baseline on the same observations.',className='chart-note backtest-chart-note'),
+        ],className='panel backtest-chart',role='group',**{'aria-label':rolling.layout.title.text}))
+    if section in (None,'calibration'):
+        calibration,calibration_note=probability_calibration(records,context,metrics)
+        charts.append(html.Div([dcc.Graph(figure=calibration,config={'displaylogo':False}),
+            html.P(calibration_note,className='chart-note backtest-chart-note'),
+        ],className='panel backtest-chart',role='group',**{'aria-label':calibration.layout.title.text}))
+    if section in (None,'accuracy'):
+        accuracy=figure('Historical accuracy by game','Game date','Accuracy')
+        historical_accuracy(accuracy,data,context)
+        charts.append(html.Div([dcc.Graph(figure=accuracy,config={'displaylogo':False}),
+        ],className='panel backtest-chart',role='group',**{'aria-label':accuracy.layout.title.text}))
+    return charts[0] if section else html.Div(charts,className='backtest-chart-grid')
+
+
+def table_rows(records):
+    table=[]
+    for r in records:
+        table.append(dict(date=format_eastern(r['date']),game=r['label'],actual=round(r['actual'],3),
+            predicted=round(r['predicted'],3),error=round(r['predicted']-r['actual'],3),
+            lower=round(r['lower'],3) if r.get('lower') is not None else None,
+            upper=round(r['upper'],3) if r.get('upper') is not None else None,
+            probability=round(100*r['probability'],2) if r.get('probability') is not None else None,
+            training_through=r.get('latest_training')))
+    return table
+
+
+def prediction_table(table,interval_label,**options):
+    return html.Section([html.Div(html.H3('Evaluated predictions'),className='panel-heading'),
             dash_table.DataTable(data=table,columns=[dict(name=label,id=key) for key,label in [
                 ('date','Game time (EDT)'),('game','Matchup / player'),('actual','Actual'),('predicted','Predicted'),
                 ('error','Error'),('lower',interval_label+' interval low'),('upper',interval_label+' interval high'),('probability','Event probability (%)'),
-                ('training_through','Latest training game')]],page_size=12,sort_action='native',filter_action='native',
+                ('training_through','Latest training game')]],page_size=12,**(options or dict(sort_action='native',filter_action='native')),
                 style_table={'overflowX':'auto'},style_cell=table_cell(),
-                style_header=table_header())],className='panel backtest-table'),
-        html.Details([html.Summary(f'Skipped games and reasons ({len(result["skipped"])})'),
+                style_header=table_header())],className='panel backtest-table')
+
+
+def skipped_games(result):
+    return html.Details([html.Summary(f'Skipped games and reasons ({len(result["skipped"])})'),
             html.Ul([html.Li(f'{r["date"][:10]} · {r["game_id"]}: {r["reason"]}') for r in result['skipped']])],
-            className='panel backtest-skipped'),
-    ])
+            className='panel backtest-skipped')

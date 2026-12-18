@@ -182,7 +182,12 @@ class NBAPaceModel(NBAPPPModel):
         return self._fit(history, cutoff)
 
     def _fit(self, history, cutoff):
-        home = history.loc[history.is_home.eq(1)]
+        # A complete pair is ordered away then home. A fold can have only one
+        # published side, so check both the side and game ID before striding.
+        games = history.game_id.to_numpy()
+        paired = (len(history) % 2 == 0 and np.array_equal(games[::2], games[1::2])
+                  and history.is_home.iloc[1::2].eq(1).all())
+        home = history.iloc[1::2] if paired else history.loc[history.is_home.eq(1)]
         if len(home) < self.config.minimum_training_games:
             raise PPPError(f"Not enough completed NBA games with observed duration to fit {self.method}.")
         teams = pd.Index(sorted(history.team.unique()))
@@ -196,7 +201,10 @@ class NBAPaceModel(NBAPPPModel):
                      home.possessions.to_numpy() * 48 / home.elapsed_minutes.to_numpy(),
                      weights, 1 + n, self.config.pace_ridge)
         efficiency = self._fit_efficiency(home, n, hi, ai, weights)
-        counts = history.team.value_counts().to_dict()
+        if paired:
+            counts = dict(zip(teams, np.bincount(hi, minlength=n) + np.bincount(ai, minlength=n)))
+        else:
+            counts = history.team.value_counts().to_dict()
         return dict(teams={team: i for i, team in enumerate(teams)}, counts=counts, pace=pace, efficiency=efficiency)
 
     def _fit_efficiency(self, home, n, hi, ai, weights):
@@ -238,15 +246,17 @@ class NBAPaceModel(NBAPPPModel):
     def _validation_fold(self, training, held, cutoff):
         fit = self._fit(training, cutoff)
         records = []
-        for row in held.itertuples(index=False):
+        venues = held.neutral if "neutral" in held else np.zeros(len(held), dtype=bool)
+        for game, team, opponent, venue, points, allowed, possessions, minutes in zip(
+                held.game_id, held.team, held.opponent, venues, held.points, held.points_allowed,
+                held.possessions, held.elapsed_minutes):
             try:
-                venue = getattr(row, "neutral", False)
-                pace, rates = self._project(fit, row.team, row.opponent, bool(venue) if pd.notna(venue) else False)
+                pace, rates = self._project(fit, team, opponent, bool(venue) if pd.notna(venue) else False)
             except PPPError:
                 continue
-            errors = self._scoring_residual(np.asarray([row.points, row.points_allowed]), row.possessions, rates)
-            records.append(dict(game_id=row.game_id, date=row.event_date.isoformat(),
-                                pace_error=row.possessions * 48 / row.elapsed_minutes - pace,
+            errors = self._scoring_residual(np.asarray([points, allowed]), possessions, rates)
+            records.append(dict(game_id=game, date=cutoff.isoformat(),
+                                pace_error=possessions * 48 / minutes - pace,
                                 score_error=errors.tolist()))
         return records
 

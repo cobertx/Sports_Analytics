@@ -124,22 +124,43 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
         if (not refresh and not polling and previous and [previous.get('sport'),previous.get('days')]==[sport,days]
                 and previous.get('mode','summary')==mode
                 and 0<=time()-previous.get('checked_at',0)<300):raise PreventUpdate
+        def schedule_status(slate):
+            if not slate:
+                return 'Schedule unavailable. '
+            if not slate.games and getattr(slate, 'updating', False):
+                return 'Checking for upcoming games… '
+            status=f'{len(slate.games)} upcoming games. '
+            if getattr(slate, 'fetched_at', None):
+                status+='Oldest schedule update '+format_eastern(slate.fetched_at)+'. '
+            if getattr(slate, 'updating', False):
+                status+='Checking for updates. '
+            return status
         if mode in DEDICATED_SPORTSBOOKS:
-            slate,error=attempt(lambda:schedule.load(sport,days,refresh=refresh))
+            slate,error=attempt(lambda:schedule.load(sport,days,refresh=refresh,local_first=True))
             games=slate.games if slate else []
             return dict(sport=sport,days=days,games=games,mode=mode,checked_at=time(),updating=bool(getattr(slate,'updating',False))),[
-                html.Span(f'{len(games)} upcoming games. '),html.Span(error or '')]
+                html.Span(schedule_status(slate)),html.Span(error or '')]
+        def discover(name, service):
+            cache=(pages or {}).get(name)
+            if cache:
+                return cache.catalogs.read(sport, days, refresh=refresh, poll=polling)
+            return service.games(sport,days,refresh=refresh)
         with ThreadPoolExecutor(max_workers=3,thread_name_prefix='summary-games') as pool:
             tasks=[pool.submit(attempt,function) for function in
-                   [lambda:schedule.load(sport,days,refresh=refresh),lambda:kalshi.games(sport,days,refresh=refresh),
-                    lambda:polymarket.games(sport,days,refresh=refresh)]]
+                   [lambda:schedule.load(sport,days,refresh=refresh,local_first=True),lambda:discover('Kalshi',kalshi),
+                    lambda:discover('Polymarket',polymarket)]]
             (slate,error),(k_games,k_error),(p_games,p_error)=[task.result() for task in tasks]
         errors=[name+': '+message for name,message in [('ESPN schedule',error),('Kalshi',k_error),('Polymarket',p_error)] if message]
         games=slate.games if slate else []
         if slate and (slate.failed_days or slate.stale_days):errors.append('Some schedule dates have missing or saved coverage. Refresh the game list to retry.')
         updating=bool(getattr(slate,'updating',False) or (k_games or {}).get('updating') or (p_games or {}).get('updating'))
         record=dict(sport=sport,days=days,games=games,mode=mode,Kalshi=k_games,Polymarket=p_games,checked_at=time(),updating=updating)
-        return record,[html.Span(f'{len(games)} upcoming games. '),*[html.Span(message+' ') for message in errors]]
+        for name, catalog in [('Kalshi',k_games),('Polymarket',p_games)]:
+            if (catalog or {}).get('pending'):
+                errors.append('Checking '+name+' events…')
+            elif catalog:
+                errors.extend(name+' · '+message for message in catalog.get('notices', []))
+        return record,[html.Span(schedule_status(slate)),*[html.Span(message+' ') for message in errors]]
 
     @app.callback(Output('summary-game','options'),Input('summary-catalog','data'),prevent_initial_call=True)
     def summary_options(catalog):

@@ -116,7 +116,7 @@ class ScheduleService:
             db.execute("INSERT OR REPLACE INTO schedules VALUES (?, ?, ?)", (key, stamp, json.dumps(events)))
         return events, stamp, False, False
 
-    def load(self, sport, days=7, refresh=False, now=None, *, local_first=False):
+    def load(self, sport, days=7, refresh=False, now=None, *, local_first=False, saved_only=False):
         if sport not in ROUTES or days not in (7, 14):
             raise ValueError("Choose NBA, NFL, or NCAAF and a 7- or 14-day schedule.")
         now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -127,9 +127,16 @@ class ScheduleService:
         dates = dates[1:] + dates[:1]
         keys = [f"{sport}:{day:%Y%m%d}" for day in dates]
         placeholders = ",".join("?" for _ in keys)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(self.path, timeout=30)) as db, db:
-            db.execute("CREATE TABLE IF NOT EXISTS schedules (key TEXT PRIMARY KEY, fetched_at TEXT, payload TEXT)")
+        if saved_only:
+            if not self.path.is_file():
+                raise DataSourceError("No saved schedule yet.")
+            connection = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=.05)
+        else:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            connection = sqlite3.connect(self.path, timeout=30)
+        with closing(connection) as db, db:
+            if not saved_only:
+                db.execute("CREATE TABLE IF NOT EXISTS schedules (key TEXT PRIMARY KEY, fetched_at TEXT, payload TEXT)")
             saved = {key: (stamp, payload) for key, stamp, payload in db.execute(
                 f"SELECT key, fetched_at, payload FROM schedules WHERE key IN ({placeholders})", keys)}
         events, stamps, stale, failed, updating_days = [], [], [], [], []
@@ -147,7 +154,19 @@ class ScheduleService:
             if was_stale:
                 stale.append(day)
 
-        if local_first:
+        if saved_only:
+            # Read the same Eastern window as the live view without starting I/O.
+            for day, key in zip(dates, keys):
+                try:
+                    stamp, payload = saved[key]
+                    daily = json.loads(payload)
+                    age = now - datetime.fromisoformat(stamp)
+                    if not isinstance(daily, list):
+                        raise ValueError
+                    collect(day, (daily, stamp, not timedelta(0) <= age < self.ttl, False))
+                except (KeyError, TypeError, ValueError):
+                    failed.append(day.isoformat())
+        elif local_first:
             for day, key in zip(dates, keys):
                 collect(day, self._day(sport, day, now, refresh, True, saved.get(key)))
         else:

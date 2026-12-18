@@ -84,6 +84,23 @@ def history():
 
 
 class PlayerBacktestSpeedChecks(TestCase):
+    def test_offense_window_preserves_order_and_season_weights_after_evictions(self):
+        for sport in ('NBA','NFL','NCAAF'):
+            config = MatchupConfig.for_sport(sport)
+            baseline = config.baseline
+            window = defense._RateWindow(16)
+            self.assertEqual(window.prior(baseline), (None, 0.))
+            records = []
+            for i in range(64):
+                row = dict(season=2021+i//12,neutral_actual=(i*17%19)/3,exposure=1+i%7)
+                window.append(row)
+                records.append(row)
+                selected = records[-16:]
+                w = reference_weights(selected,baseline.efficiency_half_life,config)
+                rate = float(w @ np.array([r['neutral_actual'] for r in selected])) / float(
+                    w @ np.array([r['exposure'] for r in selected]))
+                self.assertEqual(window.prior(baseline),(rate,1/float(w@w)))
+
     def test_whp_array_calibration_matches_individual_calendar_fits(self):
         from models.Player_Stats.Weighted_Historical_Performance.core import WHPConfig, WeightedHistoricalPerformance
         dates = pd.date_range('2025-09-01', periods=24, freq='3D', tz='UTC')

@@ -10,6 +10,7 @@ from sports_analytics.backtesting_service import completed_timestamp, default_lo
 from app.sections.backtesting.backtesting_results import render as render_backtesting_results, empty as empty_backtesting_results
 from app.sections.backtesting.backtesting_results import evaluated_records
 from app.sections.backtesting.backtesting_monitor import contents as backtesting_monitor_contents
+from app.sections.backtesting.report_pages import register as register_report_pages
 from app.sections.research import research_view
 from app.sections.research.callbacks import register as register_research
 from sports_analytics.research_config import form_parameters
@@ -17,6 +18,9 @@ from app.shell.navigation import scoped_callback
 
 
 def register(app, backtesting_service):
+    register_report_pages(app)
+    reports = app._report_pages
+    selectors = vars(backtesting_service).get('selectors', backtesting_service)
     @app.server.get('/backtesting/docs/<group>/<model_key>')
     def backtesting_documentation(group,model_key):
         model=find_model('NBA',(group,model_key))
@@ -43,19 +47,23 @@ def register(app, backtesting_service):
                   Output('backtest-line-field','style'),Output('backtest-target-field','style'),
                   Output('backtest-input-status','children'),Input('sport','value'),Input('market-url','hash'),
                   Input('workspace-page','value'),State('backtest-entity','value'),
-                  Input('research-sport','value'),Input('research-team','value'))
-    def configure_backtest(sport,location_hash,page,previous,research_sport='NBA',research_team='__all__'):
+                  Input('research-sport','value'),Input('research-team','value'),State('backtest-context','data'))
+    def configure_backtest(sport,location_hash,page,previous,research_sport='NBA',research_team='__all__',current=False):
         research=sport=='RESEARCH'
         model=find_model(research_sport if research else sport,research_view.route(location_hash) if research else backtesting_route(location_hash))
         hidden={'display':'none'}
         if (not research and page!='backtesting') or model is None:
+            if current is None:raise PreventUpdate
             return None,[],None,'Team',hidden,hidden,hidden,''
         if research:sport=research_sport
         context=dict(sport=sport,group=model.group,model=model.key)
         player=model.group=='player-stats'
         if research:context.update(workspace='research',team_filter=research_team if player and research_team!='__all__' else None)
         try:
-            options,_,_=backtesting_service.options(sport,model.group,model.key,previous)
+            if player and selectors is not backtesting_service:
+                options,_=selectors.player_menu(sport)
+            else:
+                options,_,_=selectors.options(sport,model.group,model.key,previous)
             if research and player:options.insert(0,dict(label='All players',value='__all__'))
             chosen=previous if previous in {o['value'] for o in options} else options[0]['value'] if options else None
             note=('NBA game backtests reuse saved inputs and download missing older history automatically. No Odds API credits are used.'
@@ -70,7 +78,7 @@ def register(app, backtesting_service):
     def backtest_statistics(context,entity,previous):
         if not context or context['group']!='player-stats' or entity is None:return [],None
         try:
-            _,options,_=backtesting_service.options(context['sport'],context['group'],context['model'],entity)
+            _,options,_=selectors.options(context['sport'],context['group'],context['model'],entity)
         except (DataSourceError,OSError,ValueError,TypeError):return [],None
         return options,previous if previous in {o['value'] for o in options} else options[0]['value'] if options else None
 
@@ -93,7 +101,7 @@ def register(app, backtesting_service):
         if not context or entity is None:return 'Select a team or player to count saved games.'
         try:
             extra=dict(team_filter=context.get('team_filter')) if context.get('workspace')=='research' else {}
-            count=backtesting_service.available_games(context['sport'],context['group'],context['model'],entity,
+            count=selectors.available_games(context['sport'],context['group'],context['model'],entity,
                 market,start,end,playoffs=='include',**extra)
             note=(' '+player_backtest_criteria(context['sport'],market) if context['group']=='player-stats' else '')
             scope=('all teams' if entity=='__all__' else entity) if context['group']=='game-outcome' else (
@@ -176,7 +184,7 @@ def register(app, backtesting_service):
         restoring=ctx.triggered_id not in {'backtest-run','backtest-poll'}
         def remember(*values):
             pages[page_key]=entry
-            return (*values,pages if pages!=previous else no_update)
+            return (reports.reference(values[0]),*values[1:],pages if pages!=previous else no_update)
         def saved_result():
             result=backtesting_service.saved(context['sport'],context['group'],context['model'],entry.get('run_id'))
             if result is None:result=backtesting_service.latest(context['sport'],context['group'],context['model'])
@@ -247,15 +255,19 @@ def register(app, backtesting_service):
     @scoped_callback(app,'backtesting',Output('backtest-results','children'),Output('backtest-export','disabled'),
                   Input('backtest-result','data'),Input('backtest-context','data'),Input('backtest-target','value'))
     def show_backtest_results(result,context,target):
-        if (not result or not context or any(result.get('context',{}).get(k)!=context[k] for k in ['sport','group','model'])):
+        if not context:raise PreventUpdate
+        result=reports.resolve(result,context,backtesting_service)
+        if not result:
             return empty_backtesting_results(),True
         return render_backtesting_results(result,target if target in {'margin','total'} else 'margin',
-            player_metadata=backtesting_service.saved_player_metadata),False
+            player_metadata=backtesting_service.saved_player_metadata,pages=reports),False
 
     @app.callback(Output('backtest-download','data'),Input('backtest-export','n_clicks'),
                   State('backtest-result','data'),State('backtest-context','data'),State('backtest-target','value'),prevent_initial_call=True)
     def export_backtest(clicks,result,context,target):
-        if not clicks or not result or not context or any(result['context'].get(k)!=context[k] for k in ['sport','group','model']):
+        if not clicks:raise PreventUpdate
+        result=reports.resolve(result,context,backtesting_service)
+        if not result:
             raise PreventUpdate
         return dcc.send_data_frame(pd.DataFrame(evaluated_records(result,target if target in {'margin','total'} else 'margin')).to_csv,
             export_filename(result,target if target in {'margin','total'} else 'margin'),index=False)

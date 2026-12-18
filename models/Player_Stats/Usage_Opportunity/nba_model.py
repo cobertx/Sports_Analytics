@@ -4,14 +4,41 @@ Rebound/assist/defensive-event pools are explicit box-score proxies. Tracking
 chances, injury information and actual overtime predictions are not inferred.
 """
 from functools import partial
+from copy import deepcopy
 
 import numpy as np
+from models.replay import fingerprint
+from sports_analytics.history_freshness import scan_inputs
 from .efficiency_model import conversion
 from .opportunity_model import share_rows, allocate, observed
 from .simulation import SimulationResult, team_states, integer_pool
 from .errors import UsageOpportunityError
 
 CHANNELS = ('two_pa', 'fg3a', 'fta', 'oreb', 'dreb', 'ast', 'stl', 'blk', 'tov')
+
+
+def usage_baseline(engine, players, teams, config, seed):
+    """UO and PGE sometimes request the identical unadjusted simulation."""
+    def simulate():
+        return engine(players, teams, config, np.random.default_rng(seed))
+
+    inputs = scan_inputs()
+    if inputs is None:
+        return simulate()
+    # PGE can exclude incomplete team boxes. Include both ordered histories,
+    # including player order, before sharing any random draws. No caller uses
+    # this RNG after the baseline, and adjusted simulations have their own RNG.
+    try:
+        key = ('NBA usage baseline', engine, config, seed, fingerprint(players), fingerprint(teams))
+    except (TypeError, ValueError):
+        return simulate()
+
+    def outcomes():
+        result = simulate()
+        # The service only needs player outcomes, diagnostics and errors.
+        # Release the much larger per-draw team audit at the end of this fit.
+        return SimulationResult(result.players, result.diagnostics, result.errors)
+    return deepcopy(inputs.get(key, outcomes))
 
 
 def features(frame):
@@ -88,6 +115,7 @@ def simulate_nba(players, teams, config, rng, *, adjustment=None, environment=No
             estimated_possessions = (state['two_pa'] + state['fg3a'] + .44 * state['fta']
                                      - state['oreb'] + state['tov']).to_numpy(float)
             regulation_possessions = estimated_possessions * 240 / state['min'].to_numpy(float)
+        team_sample = observed(teams[team], [*CHANNELS, 'min'], config.minimum_games, config.team_window)
         for i, identity in enumerate(ids):
             player_fg = makes['two'][:, i] + makes['three'][:, i]
             assists = np.minimum(allocations['ast'][:, i], team_fg-player_fg)
@@ -98,8 +126,7 @@ def simulate_nba(players, teams, config, rng, *, adjustment=None, environment=No
                           fg3m=makes['three'][:, i], stl=allocations['stl'][:, i],
                           blk=allocations['blk'][:, i], tov=allocations['tov'][:, i])
             result.players[identity] = values
-            used = [samples[identity], *[fit[2] for fit in posteriors[identity].values()],
-                    observed(teams[team], [*CHANNELS, 'min'], config.minimum_games, config.team_window)]
+            used = [samples[identity], *[fit[2] for fit in posteriors[identity].values()], team_sample]
             result.diagnostics[identity] = dict(
                 training_games=len(samples[identity]), last_game_date=max(f.event_date.max() for f in used).date().isoformat(),
                 opportunity_projection={'minutes': float(minutes[:, i].mean()),

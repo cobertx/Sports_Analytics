@@ -19,7 +19,8 @@ from models.Player_Stats.Usage_Opportunity.markets import market_spec,prop_key,q
 from models.Player_Stats.Usage_Opportunity.nba_model import simulate_nba
 from models.Player_Stats.Usage_Opportunity.nfl_model import simulate_nfl
 from .config import MODEL_VERSION,MatchupConfig
-from .historical_data import MatchupHistoryRepository,eligible,match_player,identity_name
+from .historical_data import MatchupHistoryRepository,match_player,identity_name
+from models.Player_Stats.Usage_Opportunity.historical_data import eligible_history_pair
 from models.Player_Stats.Weighted_Historical_Performance.prediction_service import PlayerHistoryIndex
 from .features import feature_rows
 from .schedule_strength import ScheduleAdjustedDefense
@@ -81,8 +82,7 @@ class OpponentAdjustedMarketService:
             raise DataSourceError('Snapshot and matchup start need timezone-aware timestamps.')
         cutoff=min(timestamps)
         names=[snapshot['home_team'],snapshot['away_team']]
-        players,teams=self.repository.load(sport,snapshot['commence_time'],names)
-        players,teams=eligible(players,cutoff,sport),eligible(teams,cutoff,sport)
+        players,teams=eligible_history_pair(self.repository,sport,snapshot['commence_time'],names,cutoff)
         if players.empty or teams.empty:
             raise DataSourceError('OAM requires saved league-wide team/player history before this snapshot. Use --prepare.')
         codes=NBA_TEAM_CODES if sport=='NBA' else NFL_TEAM_CODES
@@ -133,7 +133,7 @@ class OpponentAdjustedMarketService:
                 model.fit(feature_rows(sport,players,teams))
                 if self.persist:
                     save_json(fit_path,dict(identity=fit_identity,records=model.records,
-                        historical=[[*key,value] for key,value in model.historical.items()]),self.repository.root)
+                        historical=[[*key,value] for key,value in model.historical.items()]),self.repository.root,compact=True)
             if share:
                 model.freeze_profiles()
             return model

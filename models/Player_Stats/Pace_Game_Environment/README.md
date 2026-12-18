@@ -18,6 +18,8 @@ PGE fair odds and Edge. Game Outcome Forecast Method remains independent.
 
 ## 0. Exact lookbacks and a new season
 
+For NBA Quick Filtering, PGE checks the ordered player and team histories after excluding incomplete volume pairs. Only an identical seed, configuration and history permit reuse of the unadjusted UO simulation. The environment and adjusted simulation retain their own random generators.
+
 | Setting | NBA | NFL |
 | --- | --- | --- |
 | Saved source seasons | Matchup season and two prior seasons | Matchup season and previous season |

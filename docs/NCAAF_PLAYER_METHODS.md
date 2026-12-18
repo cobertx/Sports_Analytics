@@ -119,7 +119,7 @@ usable defense games. Sparse individual components remain neutral and appear
 as absent profiles. Both matchup defenses must have a usable profile. The
 reference cohort is the accumulated selected schools and their paired opponents,
 not the entire FBS. College positional, conference, lineup and scheme effects
-are not inferred.
+are not inferred. League and offense windows retain ordered neutral production and exposure values, admitting each result only after publication.
 
 **PGE:** Reuse the lagged, partially pooled ridge `PaceModel` on paired full-game
 NCAA plays and scoring margins. It needs at least 24 earlier games for warmup

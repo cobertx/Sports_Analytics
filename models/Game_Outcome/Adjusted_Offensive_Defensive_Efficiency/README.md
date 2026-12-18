@@ -1,5 +1,7 @@
 # NBA Adjusted Offensive & Defensive Efficiency (AODE)
 
+Quick Filtering reuses duration-aware boxes only within a scan with matching source revisions. The shared pace fit uses the ordered home rows of complete pairs and falls back to the available rows when publication times differ. AODE retains its own additive scoring fit, paired errors and seeded draws.
+
 During replay, the PACE calibration routine visits regulation games in complete tipoff groups, newest first. AODE computes its own scoring-rate errors from strictly earlier results. Matchups at the same cutoff can share the fitted ratings when inputs and settings agree. Each simulation retains its configured seed and draw count.
 
 AODE fits offensive production and defensive suppression simultaneously. Each completed game supplies two scoring rates in points per 100 possessions. The additive ridge model estimates scoring-team offense, opposing-team defense, and a symmetric home-court effect. It anchors ratings to the possession- and recency-weighted league rate. Older seasons receive the app's prior-season discount. Neutral games omit the venue term.

@@ -1,6 +1,7 @@
 """Bounded page work and timestamped exchange views outside navigation callbacks."""
 from collections import OrderedDict
-from datetime import datetime,timezone
+from datetime import datetime,timedelta,timezone
+from copy import deepcopy
 from hashlib import sha256
 import json
 from os import walk
@@ -108,12 +109,103 @@ class PageTasks:
             return value,state['pending'],state['error']
 
 
+class GameCatalogs:
+    """Share public discovery across the exchange and comparison pages.
+
+    Only the normalized list is kept, one file per supported sport/window.
+    Never write a pending response or a failed refresh over the last good list.
+    """
+    def __init__(self, service, directory, now):
+        self.service = service
+        self.directory = directory
+        self.now = now
+        self.tasks = PageTasks(capacity=9, workers=2)
+
+    def _key(self, sport, days):
+        if sport not in {'NBA','NFL','NCAAF'} or type(days) is not int or days not in (1,7,14):
+            raise ValueError('Choose a supported sport and game window.')
+        return f'catalog-v1-{sport}-{days}'
+
+    def _valid(self, catalog, sport, days):
+        return (isinstance(catalog, dict) and catalog.get('sport') == sport
+                and catalog.get('window_days') == days and parse_time(catalog.get('fetched_at'))
+                and isinstance(catalog.get('notices', []), list)
+                and all(isinstance(note, str) for note in catalog.get('notices', []))
+                and isinstance(catalog.get('games'), list) and all(
+                    isinstance(game, dict) and game.get('sport') == sport and game.get('id')
+                    and game.get('title') and isinstance(game.get('events'), list)
+                    and (not game.get('start') or parse_time(game['start'])) for game in catalog['games']))
+
+    def saved(self, sport, days):
+        key = self._key(sport, days)
+        catalog = self.tasks.peek(key)
+        if catalog is None:
+            try:
+                catalog = json.loads((self.directory / (key+'.json')).read_bytes())
+                if not self._valid(catalog, sport, days):
+                    return None
+            except (OSError, ValueError, TypeError):
+                return None
+        return self._window(catalog)
+
+    def _window(self, catalog):
+        now = self.now()
+        stamp = parse_time(catalog['fetched_at'])
+        if not timedelta(0) <= now-stamp < timedelta(days=1):
+            return None
+        lower, upper = now-timedelta(hours=12), now+timedelta(days=catalog['window_days'])
+        games = [game for game in catalog['games'] if not game.get('start') or
+                 ((start:=parse_time(game['start'])) and lower <= start <= upper)]
+        return deepcopy({**catalog, 'games':games})
+
+    def read(self, sport, days, *, refresh=False, poll=False):
+        key = self._key(sport, days)
+        current = self.tasks.peek(key)
+        saved = None if current is not None else self.saved(sport, days)
+
+        def load():
+            result = {**self.service.games(sport, days, refresh=refresh), 'window_days':days}
+            if not self._valid(result, sport, days) or self._window(result) is None:
+                raise DataSourceError('Invalid exchange game list.')
+            return result
+
+        def publish(catalog):
+            if catalog.get('updating') or catalog.get('notices'):
+                return
+            try:
+                atomic_text(self.directory / (key+'.json'), json.dumps(catalog, separators=(',',':'), allow_nan=False))
+            except (ValueError, OSError):
+                pass
+
+        stale = current and not 0 <= (self.now()-parse_time(current['fetched_at'])).total_seconds() < 60
+        check = refresh or bool(current and current.get('updating')) or (not poll and stale)
+        value, pending, error = self.tasks.read(key, load, refresh=check, force=refresh, publish=publish)
+        if not value and not saved and pending:
+            value = self.tasks.wait(key, .025)
+            state = self.tasks.queue.state(key)
+            pending, error = state['pending'], state['error']
+        result = self._window(value) if value else saved
+        if not result:
+            if error or not pending:
+                raise DataSourceError(error or 'No recent exchange game list is available.')
+            return dict(sport=sport, games=[], fetched_at=None, updating=True, pending=True, notices=[])
+        result['updating'] = bool(pending or result.get('updating') and not error)
+        notices = list(result.get('notices', []))
+        if error:
+            notices.append('Showing the saved game list. '+error)
+        elif pending:
+            notices.append('Showing the saved game list while checking for updates.')
+        result['notices'] = notices
+        return result
+
+
 class QuotePages:
     def __init__(self,service,directory=None,now=None):
         self.service=service
         self.directory=Path(directory or service.directory/'page_views')
         self.now=now or (lambda:datetime.now(timezone.utc))
         self.tasks=PageTasks(capacity=8)
+        self.catalogs=GameCatalogs(service,self.directory,getattr(service,'now',None) or self.now)
 
     @staticmethod
     def key(game,category):

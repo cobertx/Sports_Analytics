@@ -19,6 +19,7 @@ from app.sections.backtesting.backtesting_view import (NBA_EVALUATION_GAMES,SPOR
 from sports_analytics.backtesting_service import (completed_timestamp,current_player_cohort,default_evaluation_games,eligible_pairs,
     evaluation_bounds,evaluation_sample,parse_evaluation_limit,parse_lookback,season_phases)
 from app.sections.backtesting.backtesting_results import field,figure,range_accuracy,valid_prediction_interval
+from app.sections.backtesting.performance_cache import SavedComparisons
 from sports_analytics.comparison import Comparisons,NBA_PACE_METHODS,PENDING_STATES,compare_reports,game_forecast_cutoff
 from sports_analytics.data import DataSourceError
 from sports_analytics.display_time import eastern_datetime
@@ -69,10 +70,27 @@ class PerformanceSummaries(Comparisons):
     def __init__(self,backtesting,*,watch=True):
         super().__init__(backtesting,watch=watch)
         self.root=Path(backtesting.root)/'performance'
+        self.views=SavedComparisons(backtesting)
 
     def latest(self,context,market,team):
         """Load saved comparisons without starting jobs."""
         scope=settings(context,market,team,100)
+        if team=='__all__':
+            return self.views.cached(context,'manifest',[market,team],
+                                     lambda:self._latest(context,scope))
+        return self._latest(context,scope)
+
+    def presentation(self,manifest,market,tolerance,basis='all'):
+        def build():
+            return render(self,manifest,market,tolerance,basis)
+        scope=manifest['settings']
+        if (manifest.get('source')=='latest-saved' and scope.get('entity')=='__all__'
+                and not scope.get('team_filter') and not any(
+                    e.get('state') in PENDING_STATES for e in manifest['entries'].values())):
+            return self.views.cached(manifest['context'],'results',[manifest,market,tolerance,basis],build)
+        return build()
+
+    def _latest(self,context,scope):
         histories={model.key:[saved for saved in self.backtesting.history(context['sport'],context['group'],model.key)
                    if all(saved.get(k)==scope[k] for k in ('entity','team_filter','market'))]
                    for model in available_models(context['sport'],context['group'])}
@@ -531,11 +549,14 @@ def render(manager,manifest,market,tolerance,basis='all'):
 
 def register(app,backtesting):
     manager=PerformanceSummaries(backtesting)
+    selectors = vars(backtesting).get('selectors', backtesting)
 
     @scoped_callback(app,'backtesting',Output('performance-summary-page','style'),Output('performance-context','data'),Output('performance-line-field','style'),
-                  Input('workspace-page','value'),Input('sport','value'),Input('market-url','hash'),Input('performance-group','value'))
-    def performance_context(page,sport,location_hash,group):
+                  Input('workspace-page','value'),Input('sport','value'),Input('market-url','hash'),Input('performance-group','value'),
+                  State('performance-context','data'))
+    def performance_context(page,sport,location_hash,group,current=False):
         active=page=='backtesting' and sport in SPORTS and location_hash==PERFORMANCE_ROUTE and group in GROUPS
+        if not active and current is None:raise PreventUpdate
         return ({} if active else {'display':'none'},dict(sport=sport,group=group) if active else None,
                 {} if group=='player-stats' else {'display':'none'})
 
@@ -551,8 +572,12 @@ def register(app,backtesting):
                 if name and name!='__all__':teams[name]=dict(label=name,value=name)
             if player and model.key!='whp':continue
             try:
-                entities,_,frame=backtesting.options(context['sport'],context['group'],model.key,'__all__')
-                for name in (frame.team.dropna().astype(str).unique() if player else [o['value'] for o in entities if o['value']!='__all__']):
+                if player and selectors is not backtesting:
+                    _,names=selectors.player_menu(context['sport'])
+                else:
+                    entities,_,frame=selectors.options(context['sport'],context['group'],model.key,'__all__')
+                    names=frame.team.dropna().astype(str).unique() if player else [o['value'] for o in entities if o['value']!='__all__']
+                for name in names:
                     teams[name]=dict(label=name,value=name)
             except (DataSourceError,OSError,ValueError,TypeError) as exc:errors.append(model.key.upper()+': '+str(exc))
         markets=([dict(label=m.removeprefix('player_').replace('_',' ').title(),value=m) for m in (NBA if context['sport']=='NBA' else FOOTBALL)] if player else GAME_MARKETS)
@@ -647,5 +672,5 @@ def register(app,backtesting):
                 return html.P('Load performance to see results for these filters.',className='backtest-status'),None
             signature=[manifest['id'],manifest['entries'],market,tolerance,basis]
             if signature==previous:raise PreventUpdate
-            return render(manager,manifest,market,tolerance,basis),signature
+            return manager.presentation(manifest,market,tolerance,basis),signature
         except (ValueError,TypeError,OSError,DataSourceError) as exc:return html.P(str(exc),className='backtest-status'),None

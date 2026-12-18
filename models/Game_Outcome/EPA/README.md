@@ -501,6 +501,8 @@ gate for the separate reconciled forecasting pipeline described below.
 
 ## 10. NBA event-based EPV and pregame forecast
 
+The weekly calibration fit constructs one ordered game index for the state arrays. It uses the validated away and home rows for each held game, then sorts errors by game time and ID before selecting the calibration sample.
+
 ### 10.1 Reconstruct labels before fitting
 
 `NBAEPAData.prepare` loads regular/postseason box scores and public event and

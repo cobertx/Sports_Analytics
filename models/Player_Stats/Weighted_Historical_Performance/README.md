@@ -14,6 +14,8 @@ notice; disk persistence cannot be guaranteed without a writable location.
 
 ## 0. What runs, how much history, and new seasons
 
+For saved NBA history, the dashboard writes all fits for a quote board to one atomic `board_<hash>.json` file. Each entry retains its own model, cutoff, player, target and input identity. A missing or invalid entry triggers a fresh fit for that target. The separate quote audit and the individual files used outside this path retain their existing formats.
+
 This package implements the supplied **Weighted Historical Performance: NBA, NFL and NCAAF** research document as a player-game forecasting baseline. It is separate from the team-score models in `models/Game_Outcome`. The original research PDF is retained unchanged; `WHP_Implementation_Guide.pdf` explains the code in this folder. None of the source document's instructions trigger wagers, messages, or API requests.
 
 | Default | NBA | NFL | NCAAF |

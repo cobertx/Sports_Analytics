@@ -25,7 +25,7 @@ from sports_analytics.history_freshness import using_saved_nba_history
 from models.season_weights import calendar_weights, season_ids
 from models.weighted_design import normal_equations
 from models.Game_Outcome.PPP.PPP import PPPError, PPPForecast
-from models.Game_Outcome.PPP.NBA_PPP import NBAPPPForecast, NBAPPPModel, opposite_sides
+from models.Game_Outcome.PPP.NBA_PPP import NBAPPPForecast, NBAPPPModel, held_games, opposite_sides
 
 
 class ELOError(PPPError):
@@ -166,7 +166,7 @@ class ELOModel:
         return calendar_weights(frame, cutoff, self.config.half_life_days,
                                 self.config.sport, self.config.prior_season_weight).to_numpy()
 
-    def _elo(self, history, cutoff):
+    def _elo(self, history, cutoff, *, home_games=None):
         """Freeze each date's predictions; apply updates only after availability."""
         ratings, pending = {}, []
         current_season = None
@@ -188,7 +188,11 @@ class ELOModel:
         # columns. Construct tuples only for fields consumed by Elo updates.
         columns = ["event_date", "game_id", "season", "team", "opponent", "neutral",
                    "points", "points_allowed", "available_at"]
-        games = history.loc[history.is_home.eq(1), columns].sort_values(["event_date", "game_id"])
+        games = history.loc[history.is_home.eq(1), columns] if home_games is None else home_games[columns]
+        # NBA history is already sorted by date, game and side. Filtering on
+        # availability preserves this order even for late publications.
+        if home_games is None or self.config.sport != "NBA":
+            games = games.sort_values(["event_date", "game_id"])
         def advance(rows):
             for when, group in groupby(rows.itertuples(index=False), key=attrgetter("event_date")):
                 publish(when)
@@ -232,12 +236,15 @@ class ELOModel:
     def _fit(self, history, cutoff):
         if history.game_id.nunique() < self.config.minimum_training_games:
             raise ELOError("Not enough earlier league games for ELO/power fitting.")
-        teams = {team: index for index, team in enumerate(sorted(set(history.team) | set(history.opponent)))}
+        clubs = pd.Index(sorted(set(history.team.unique()) | set(history.opponent.unique())))
+        teams = {team: index for index, team in enumerate(clubs)}
         n = len(teams)
-        home_games = history[history.is_home.eq(1)]
+        own = clubs.get_indexer(history.team)
+        opponent = clubs.get_indexer(history.opponent)
+        home_mask = history.is_home.eq(1).to_numpy(dtype=bool)
+        home_games = history[home_mask]
         columns = [(np.zeros(len(home_games), dtype=int), 1-home_games.neutral.to_numpy()),
-                   (1+home_games.team.map(teams).to_numpy(), 1),
-                   (1+home_games.opponent.map(teams).to_numpy(), -1)]
+                   (1+own[home_mask], 1), (1+opponent[home_mask], -1)]
         weight = self._weights(home_games, cutoff)
         penalty = np.full(n+1, self.config.power_ridge)
         penalty[0] = 1
@@ -246,8 +253,8 @@ class ELOModel:
         power[1:] -= power[1:].mean()
         # Joint opponent-adjusted positive scoring per drive (NFL) / possession (NBA).
         venue = (2*history.is_home.to_numpy()-1)*(1-history.neutral.to_numpy())/2
-        offense = 2+history.team.map(teams).to_numpy()
-        defense = 2+n+history.opponent.map(teams).to_numpy()
+        offense = 2+own
+        defense = 2+n+opponent
         columns = [(np.zeros(len(history), dtype=int), 1), (np.ones(len(history), dtype=int), venue),
                    (offense, 1), (defense, -1)]
         weight = self._weights(history, cutoff)
@@ -282,7 +289,7 @@ class ELOModel:
             center = beta[start:start+n].mean()
             beta[start:start+n] -= center
             beta[0] += sign*center
-        return {"teams": teams, "power": power, "scoring": beta, "elo": self._elo(history, cutoff)}
+        return {"teams": teams, "power": power, "scoring": beta, "elo": self._elo(history, cutoff, home_games=home_games)}
 
     def _raw(self, history, fitted, home, away, cutoff, neutral=False, *, stats=None):
         stats = stats if stats is not None else FoldTeamStats(history, lambda rows: self._weights(rows, cutoff))
@@ -369,16 +376,24 @@ class ELOModel:
         fitted = self._fit(training, cutoff)
         stats = FoldTeamStats(training, lambda rows: self._weights(rows, cutoff))
         errors = []
-        for game_id, game in held.groupby("game_id", sort=True):
-            h, a = game[game.is_home.eq(1)].iloc[0], game[game.is_home.eq(0)].iloc[0]
+        for game_id, home, away, home_score, away_score, date, neutral in self._held_games(held):
             try:
-                raw = self._raw(training, fitted, h.team, a.team, cutoff, bool(h.neutral), stats=stats)
+                raw = self._raw(training, fitted, home, away, cutoff, bool(neutral), stats=stats)
             except ELOError:
                 continue
-            errors.append({"game_id": game_id, "date": h.event_date.isoformat(),
-                           "home_score": float(h.points), "away_score": float(a.points),
+            errors.append({"game_id": game_id, "date": date.isoformat(),
+                           "home_score": float(home_score), "away_score": float(away_score),
                            **{k: raw[k] for k in ("total", "power_margin", "od_margin", "elo_probability")}})
         return errors
+
+    def _held_games(self, held):
+        if self.config.sport == "NBA":
+            for game, date, neutral in zip(held_games(held), held.event_date.iloc[1::2], held.neutral.iloc[1::2]):
+                yield *game, date, neutral
+            return
+        for game_id, game in held.groupby("game_id", sort=True):
+            h, a = game[game.is_home.eq(1)].iloc[0], game[game.is_home.eq(0)].iloc[0]
+            yield game_id, h.team, a.team, h.points, a.points, h.event_date, h.neutral
 
     def predict(self, observations, home_team, away_team, as_of, neutral=False):
         history = self._history(observations, as_of)

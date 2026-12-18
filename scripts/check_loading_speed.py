@@ -154,8 +154,9 @@ class LoadingSpeedChecks(TestCase):
                 self.assertEqual([r['pts'] for r in partial['response']['game-log']['data']], [25.])
                 self.assertIn('Showing the selected season',partial['response']['trend']['figure']['layout']['meta']['range_status'])
                 values['historical-all-job'] = partial['sideUpdate']['historical-all-job']['data']
-                self.assertEqual(post(app,'analyze',values,'historical-all-poll.n_intervals'), {})
                 self.assertTrue(entered.wait(2))
+                self.assertEqual(post(app,'analyze',values,'historical-all-poll.n_intervals'), {})
+                self.assertEqual(sum(c.args == (archive.key,) for c in service.cached.call_args_list), 1)
             finally:
                 release.set()
             deadline = perf_counter() + 5

@@ -7,6 +7,7 @@ from dash import Input, MATCH, Output, State, ctx, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 from sports_analytics.data import DataSourceError, SOURCES
 from app.shell.loading import loading as action_loading
+from app.shell.startup import GameGrid
 from sports_analytics.schedule import SCHEDULE_LINKS
 from sports_analytics.nba_markets import NBA_MARKETS
 from app.sections.markets.market_view import latest_pull_status, logo_badge
@@ -56,7 +57,8 @@ def schedule_blocks(games, sport, snapshots=None):
         dates.setdefault(eastern_datetime(game["start"]).date().isoformat(), []).append(game)
     return [html.Section([
         html.H3(datetime.fromisoformat(day).strftime("%m/%d/%Y") + " · EDT", className="game-date-heading"),
-        html.Div([game_card(game, sport, (snapshots or {}).get(game["id"])) for game in daily], className="game-grid"),
+        *[GameGrid([game_card(game, sport, (snapshots or {}).get(game["id"])) for game in daily[start:start+6]],
+                   className="game-grid") for start in range(0, len(daily), 6)],
     ], className="game-day") for day, daily in sorted(dates.items())]
 
 

@@ -22,11 +22,12 @@ from .game_environment import GameEnvironment
 from .features import volume_rows
 from .pace_model import PaceModel
 from models.Player_Stats.Usage_Opportunity.prediction_service import UsageMarketForecast
-from .historical_data import PaceHistoryRepository, eligible, match_player, identity_name
+from .historical_data import PaceHistoryRepository, match_player, identity_name
+from models.Player_Stats.Usage_Opportunity.historical_data import eligible_history_pair
 from models.Player_Stats.Weighted_Historical_Performance.prediction_service import PlayerHistoryIndex
 from models.Player_Stats.Usage_Opportunity.market_comparison import compare_price
 from models.Player_Stats.Usage_Opportunity.markets import market_spec, prop_key, quote_index
-from models.Player_Stats.Usage_Opportunity.nba_model import simulate_nba
+from models.Player_Stats.Usage_Opportunity.nba_model import simulate_nba, usage_baseline
 from models.Player_Stats.Usage_Opportunity.nfl_model import simulate_nfl
 
 
@@ -79,8 +80,7 @@ class PaceGameEnvironmentMarketService:
             raise DataSourceError('Snapshot and kickoff timestamps must include a timezone.')
         cutoff = min(times)
         names = [snapshot['home_team'], snapshot['away_team']]
-        players, teams = self.repository.load(sport, snapshot['commence_time'], names)
-        players, teams = eligible(players, cutoff, sport), eligible(teams, cutoff, sport)
+        players, teams = eligible_history_pair(self.repository, sport, snapshot['commence_time'], names, cutoff)
         codes = NBA_TEAM_CODES if sport == 'NBA' else NFL_TEAM_CODES
         clubs = [codes.get(name, name) for name in names]
         all_teams = teams.copy()
@@ -157,7 +157,8 @@ class PaceGameEnvironmentMarketService:
             rng_seed = int(sha256(f'{sport}:{snapshot["game_id"]}:{config.baseline.seed}'.encode()).hexdigest()[:16], 16)
             engine = simulate_nba if sport == 'NBA' else simulate_nfl
             environment = GameEnvironment(sport,model,clubs,config,np.random.default_rng(rng_seed+1))
-            baseline = engine(matched,club_data,config.baseline,np.random.default_rng(rng_seed))
+            baseline = (usage_baseline(engine,matched,club_data,config.baseline,rng_seed) if sport == 'NBA'
+                        else engine(matched,club_data,config.baseline,np.random.default_rng(rng_seed)))
             simulation = engine(matched,club_data,config.baseline,np.random.default_rng(rng_seed),environment=environment)
             diagnostics_by_team = {}
             for row in snapshot['rows']:

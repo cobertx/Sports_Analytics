@@ -79,7 +79,7 @@ NBA event EPV.
 `models/Game_Outcome/ELO/NCAAF_ELO.py` uses college-specific Elo settings, season
 carry, ridge power margins, positive scoring per play and fitted reconciliation.
 An explicit internal adapter reuses the shared scoring kernel; CSV drive fields
-remain actual drives rather than being overwritten with play counts.
+remain actual drives rather than being overwritten with play counts. Both regression designs use one school index per eligible training sample.
 
 Initial defaults: 180-day recency half-life, 10 cohort training games, 8 minimum
 chronological calibration games (up to 120), and 3 prior appearances for each

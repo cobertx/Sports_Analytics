@@ -4,7 +4,6 @@ from dash import dash_table, dcc, html
 from app.components.presentation import table_cell, table_filter, table_header
 from sports_analytics.odds_api import DOCUMENTATION as ODDS_DOCUMENTATION
 from sports_analytics.usage_log import SPORTS as USAGE_SPORTS
-from app.components.charts import empty_figure
 from app.components.controls import kpi
 
 
@@ -24,15 +23,13 @@ def layout():
             html.Div([
                 html.Div([
                     html.Div(html.H2("Combined account quota"), className="panel-heading"),
-                    dcc.Graph(id="odds-usage", figure=empty_figure("Connect to view your credit usage"),
-                              config={"displaylogo": False, "displayModeBar": False}),
+                    html.Div("Connect to view your credit usage", id="odds-usage", style={"minHeight":"350px"}),
                     html.P("Usage follows your subscription's current quota cycle. The API does not provide a reset date in these usage headers.",
                            className="chart-note"),
                 ], className="panel odds-chart"),
                 html.Div([
                     html.Div(html.H2("Usage by sport this month"), className="panel-heading"),
-                    dcc.Graph(id="odds-composition", figure=empty_figure("Open Odds API to view logged usage"),
-                              config={"displaylogo": False, "displayModeBar": False}),
+                    html.Div("Loading usage by sport…", id="odds-composition", style={"minHeight":"350px"}),
                     html.P("Calendar-month credits recorded by this app. Account activity outside this app is not assigned to a sport.",
                            className="chart-note"),
                 ], className="panel odds-chart"),
@@ -43,15 +40,14 @@ def layout():
                 kpi("TOTAL CREDITS", "—", "Used + unused credits"),
             ]),
         ]), color="#57dbc4", delay_show=150, overlay_style={"visibility":"visible"},
-            target_components={"odds-usage":"figure"}),
+            target_components={"odds-usage":"children"}),
         html.Div("Open Odds API to load your saved credit history.", id="odds-log-status", role="status",
                  className="chart-note usage-log-note"),
         html.Div(id="odds-sport-summary", className="kpi-grid", children=[
             kpi(sport + " CREDITS THIS MONTH", "0", "No logged pulls") for sport in USAGE_SPORTS]),
         html.Div([
             html.Div(html.H2("Daily credit usage history"), className="panel-heading"),
-            dcc.Graph(id="odds-history-chart", figure=empty_figure("Open Odds API to view usage history"),
-                      config={"displaylogo": False}),
+            html.Div("Loading usage history…", id="odds-history-chart", style={"minHeight":"350px"}),
             html.P("Daily totals in EDT, including days between pulls with zero usage. Select a sport in the legend to see its history. Unreported charges are excluded from totals.",
                    className="chart-note"),
         ], className="panel odds-chart"),

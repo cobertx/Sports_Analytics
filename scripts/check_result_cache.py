@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import pandas as pd
 from sports_analytics.result_cache import atomic_json, atomic_text, save_json, load_json
+from sports_analytics.history_freshness import saved_nba_history
 from models.Player_Stats.Weighted_Historical_Performance.prediction_service import WHPMarketService
 from models.Player_Stats.Weighted_Historical_Performance.core import WeightedHistoricalPerformance
 from scripts.check_research import player_inputs
@@ -204,6 +205,27 @@ with patch.object(Path, 'replace', side_effect=PermissionError(13, 'Access is de
         self.assertEqual(asdict(original),asdict(restored))
         self.assertEqual(len(list((self.root/'forecasts/nba').glob('*.json'))),2)
         self.assertEqual(len(list((self.root/'evaluations').glob('*.json'))),1)
+
+    def test_saved_nba_board_reloads_one_archive_and_repairs_only_invalid_fits(self):
+        repo,snapshot=self.repository()
+        reference=WHPMarketService(repo).forecast(snapshot)
+        with saved_nba_history():
+            first=WHPMarketService(repo).forecast(snapshot)
+            self.assertEqual(asdict(first),asdict(reference))
+            board,=(self.root/'forecasts/nba').glob('board_*.json')
+            self.assertEqual(len(list((self.root/'evaluations').glob('*.json'))),1)
+            with patch.object(WeightedHistoricalPerformance,'_forecast_eligible',side_effect=AssertionError('Unexpected fit')):
+                restored=WHPMarketService(repo).forecast(snapshot)
+            self.assertEqual(asdict(first),asdict(restored))
+            stored=json.loads(board.read_text())
+            self.assertEqual(len(stored['fits']),2)
+            next(iter(stored['fits'].values()))['forecast']['variance']=-1
+            board.write_text(json.dumps(stored))
+            fit=WeightedHistoricalPerformance._forecast_eligible
+            with patch.object(WeightedHistoricalPerformance,'_forecast_eligible',autospec=True,side_effect=fit) as calls:
+                fixed=WHPMarketService(repo).forecast(snapshot)
+            self.assertEqual(calls.call_count,1)
+            self.assertEqual(asdict(first),asdict(fixed))
 
     def test_whp_incorrect_identity_and_invalid_moments_are_refitted(self):
         repo,snapshot=self.repository();first=WHPMarketService(repo).forecast(snapshot)

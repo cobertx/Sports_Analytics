@@ -1,7 +1,7 @@
 """Odds API credit usage callbacks."""
 
 import csv
-from dash import Input, Output, State, ctx, html, no_update
+from dash import Input, Output, State, ctx, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 import plotly.graph_objects as go
 from sports_analytics.data import DataSourceError
@@ -14,6 +14,13 @@ from sports_analytics.usage_log import SPORTS as USAGE_SPORTS, usage_summary
 from app.components.charts import style_figure
 from app.components.charts import empty_figure
 from app.components.controls import kpi
+
+
+def usage_graph(figure, *, history=False):
+    config = {"displaylogo": False}
+    if not history:
+        config["displayModeBar"] = False
+    return dcc.Graph(figure=figure, config=config)
 
 
 def credit_figure(usage):
@@ -74,8 +81,8 @@ def register(app, odds_service, api_usage_log, market_services, *, additional_ma
             markets.export_existing()
         return True
 
-    @scoped_callback(app,'odds',Output("odds-composition", "figure"), Output("odds-sport-summary", "children"),
-                  Output("odds-history-chart", "figure"), Output("odds-history-table", "data"),
+    @scoped_callback(app,'odds',Output("odds-composition", "children"), Output("odds-sport-summary", "children"),
+                  Output("odds-history-chart", "children"), Output("odds-history-table", "data"),
                   Output("odds-log-status", "children"), Output('odds-log-pending','data'),
                   Input("sport", "value"), Input("odds-refresh", "n_clicks"), Input("odds-timer", "n_intervals"),
                   Input("market-refresh-signal", "data"), Input('odds-load-poll','n_intervals'),
@@ -102,9 +109,9 @@ def register(app, odds_service, api_usage_log, market_services, *, additional_ma
                         raise PreventUpdate
             summary = usage_summary(api_usage_log.records(list(labels)), account_labels=labels)
         except (DataSourceError, OSError, ValueError, csv.Error) as exc:
-            return (empty_figure("Credit history unavailable"),
+            return (usage_graph(empty_figure("Credit history unavailable")),
                     [kpi(sport + " CREDITS THIS MONTH", "—", "History unavailable") for sport in USAGE_SPORTS],
-                    empty_figure("Credit history unavailable"), [], f"Credit history unavailable. {exc}", pending)
+                    usage_graph(empty_figure("Credit history unavailable"), history=True), [], f"Credit history unavailable. {exc}", pending)
         composition, daily = usage_figures(summary)
         metrics = []
         for sport in USAGE_SPORTS:
@@ -124,9 +131,9 @@ def register(app, odds_service, api_usage_log, market_services, *, additional_ma
             note += ' Checking for older saved pulls in the background.'
         elif legacy_error:
             note += f' Older saved pulls could not be checked. {legacy_error}'
-        return composition, metrics, daily, summary["history"], note, pending
+        return usage_graph(composition), metrics, usage_graph(daily, history=True), summary["history"], note, pending
 
-    @scoped_callback(app,'odds',Output("odds-usage", "figure"), Output("odds-summary", "children"), Output("odds-status", "children"),
+    @scoped_callback(app,'odds',Output("odds-usage", "children"), Output("odds-summary", "children"), Output("odds-status", "children"),
                   Output('odds-usage-pending','data'),
                   Input("sport", "value"), Input("odds-refresh", "n_clicks"), Input("odds-timer", "n_intervals"),
                   Input('odds-load-poll','n_intervals'),State('odds-usage-pending','data'))
@@ -153,7 +160,7 @@ def register(app, odds_service, api_usage_log, market_services, *, additional_ma
             if usage is None:
                 raise DataSourceError(error or 'Credit usage is unavailable. Refresh usage to retry.')
         except DataSourceError as exc:
-            return empty_figure("Connect to The Odds API to view monthly credits"), [
+            return usage_graph(empty_figure("Connect to The Odds API to view monthly credits")), [
                 kpi("CREDITS USED", "—", "Awaiting connection"), kpi("CREDITS UNUSED", "—", "Awaiting connection"),
                 kpi("TOTAL CREDITS", "—", "Awaiting connection")], str(exc), False
         status = ("Saved usage snapshot" if usage.stale else "Connected to The Odds API") + f" · Last checked {format_eastern(usage.checked_at)}."
@@ -182,4 +189,4 @@ def register(app, odds_service, api_usage_log, market_services, *, additional_ma
             ],className='panel mispricing-table-scroll',style={'gridColumn':'1 / -1'}))
         if error:
             status += f' Could not refresh usage. {error}'
-        return credit_figure(usage), metrics, status, False
+        return usage_graph(credit_figure(usage)), metrics, status, False
