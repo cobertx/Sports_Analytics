@@ -28,11 +28,11 @@ Prepare saved college boxes and relevant transfer data. The college adapter supp
 
 ## UO NBA
 
-Usage & Opportunity separates team volume, player minutes and allocation, and conversion from opportunities to box-score production. Use it to diagnose whether a prop estimate changes because the expected role or conversion changes. Assess probability calibration and player workload accuracy across chronological NBA replays.
+Usage & Opportunity separates team volume, player minutes and allocation, and conversion from opportunities to box-score production. Use it to diagnose whether a prop estimate changes because the expected role or conversion changes. Assess probability calibration and player workload accuracy across chronological NBA replays. Use the latest complete team totals when estimating opportunity shares. Check the last matched team game if the player has recently changed roles.
 
 ### Implementation
 
-Build the NBA opportunity and efficiency inputs from saved team and player boxes. The model jointly samples team pools and player shares, allocates integer opportunities, and draws conversion and other rate uncertainty before settling simulated totals at the saved line. Shared scenarios preserve dependence across a player's component statistics. A replay prepares the season history once and checks availability and lookback at each tipoff. All scored players in a matchup share one joint simulation. A scan can reuse the unadjusted PGE baseline when the ordered inputs, seed and simulation settings match.
+Build the NBA opportunity and efficiency inputs from saved team and player boxes. The model jointly samples team pools and player shares, allocates integer opportunities, and draws conversion and other rate uncertainty before settling simulated totals at the saved line. Shared scenarios preserve dependence across a player's component statistics. A replay prepares the season history once and checks availability and lookback at each tipoff. All scored players in a matchup share one joint simulation. A scan can reuse the unadjusted PGE baseline when the ordered inputs, seed and simulation settings match. Match current-season minutes to the same player and team appearances before sampling a role.
 
 ## UO NFL
 
@@ -52,11 +52,11 @@ The college adapter bootstraps saved team workloads and player role shares with 
 
 ## OAM NBA
 
-Opponent-Adjusted Matchup estimates changes in opportunities and efficiency after accounting for the defenses a team has previously faced. Use it to test whether an upcoming opponent moves the estimate away from a context-neutral baseline. Monitor the strength of the fitted matchup evidence and compare against WHP and UO in chronological replays.
+Opponent-Adjusted Matchup estimates changes in opportunities and efficiency after accounting for the defenses a team has previously faced. Use it to test whether an upcoming opponent moves the estimate away from a context-neutral baseline. Monitor the strength of the fitted matchup evidence and compare against WHP and UO in chronological replays. Check that recent player minutes and the opposing team’s eligible boxes cover the same part of the season.
 
 ### Implementation
 
-The NBA adapter supplies earlier team and player boxes to the schedule-adjusted defense and opportunity models. Actual-versus-expected component histories are constructed chronologically. Shrunk defensive effects adjust neutralized opportunities and conversion when generating simulated outcomes. The saved prediction service records the applied matchup information and final probabilities. Replays preserve the full matchup pool for the joint simulation. Repeated season weights use the ordered season years of each defense window. Each new result updates the league and offense windows in publication order. The scan can share eligible box scores with other player methods.
+The NBA adapter supplies earlier team and player boxes to the schedule-adjusted defense and opportunity models. Actual-versus-expected component histories are constructed chronologically. Shrunk defensive effects adjust neutralized opportunities and conversion when generating simulated outcomes. The saved prediction service records the applied matchup information and final probabilities. Replays preserve the full matchup pool for the joint simulation. Repeated season weights use the ordered season years of each defense window. Each new result updates the league and offense windows in publication order. The scan can share eligible box scores with other player methods. Reconcile team minutes before selecting the role sample for the baseline and opponent adjustment.
 
 ## OAM NFL
 
@@ -76,11 +76,11 @@ The college path fits lagged actual-versus-expected defense components for pass 
 
 ## PGE NBA
 
-Pace & Game Environment estimates how expected possessions, game script and possible overtime alter NBA player opportunity. Use it for props sensitive to playing time and game volume. Check results against UO under the same quote cutoff and review calibration by projected pace and role.
+Pace & Game Environment estimates how expected possessions, game script and possible overtime alter NBA player opportunity. Use it for props sensitive to playing time and game volume. Check results against UO under the same quote cutoff and review calibration by projected pace and role. Verify that the team volume and minutes inputs include the latest eligible season before interpreting a pace change.
 
 ### Implementation
 
-Fit regulation volume using lagged NBA team and opponent data, with historical duration and possession inputs. Sample paired volume and score-script scenarios, then condition player opportunity and conversion on each scenario. The saved service uses the simulated distribution to price the quote and records the settings and input fingerprint. Replay pairs team boxes once per game in each history and uses the later publication time. Prior date batches can be reused when their source rows and settings match. When the input histories and simulation settings agree, PGE can use the same baseline draws as UO. The pace scenarios still run separately.
+Fit regulation volume using lagged NBA team and opponent data, with historical duration and possession inputs. Sample paired volume and score-script scenarios, then condition player opportunity and conversion on each scenario. The saved service uses the simulated distribution to price the quote and records the settings and input fingerprint. Replay pairs team boxes once per game in each history and uses the later publication time. Prior date batches can be reused when their source rows and settings match. When the input histories and simulation settings agree, PGE can use the same baseline draws as UO. The pace scenarios still run separately. Reconcile NBA team minutes before drawing the shared usage baseline or adjusting for pace.
 
 ## PGE NFL
 
@@ -100,21 +100,25 @@ Fit the lagged and partially pooled college pace model on paired full-game NCAA 
 
 ## PTR NBA
 
-Playing-Time Rotation treats a player's minutes and chance to appear as distinct drivers of NBA prop uncertainty. Compare projected minutes and conditional prop probabilities against observed appearances. Use the model as a rotation-sensitive alternative when recent team boxes support stable estimates of role.
+Check the retrieval time of the injury report. If a refresh crosses the forecast cutoff, the rotation uses the latest eligible report from the preceding 30 minutes. An unavailable report leaves the baseline rotation in place.
+
+Playing-Time Rotation treats a player's minutes and chance to appear as distinct drivers of NBA prop uncertainty. Compare projected minutes and conditional prop probabilities against observed appearances. Use the model as a rotation-sensitive alternative when recent team boxes support stable estimates of role. Check the latest complete rotation date. An older rotation can overstate a current reserve’s minutes.
 
 ### Implementation
 
-Sample complete historical team rotations, normalize recorded overtime and reallocate the 240 regulation minutes under per-player caps. Scale each player's shares with sampled minutes and allocate integer team event pools. Report participation and conditional minutes separately from the prop's win, loss, and push probabilities. Backtests prepare the season history once, then resolve rosters at each tipoff and share the matchup simulation across scored appearances. A scan can reuse eligible NBA player and team boxes while fitting its own rotations at the snapshot cutoff.
+Sample complete historical team rotations, normalize recorded overtime and reallocate the 240 regulation minutes under per-player caps. Scale each player's shares with sampled minutes and allocate integer team event pools. Report participation and conditional minutes separately from the prop's win, loss, and push probabilities. Backtests prepare the season history once, then resolve rosters at each tipoff and share the matchup simulation across scored appearances. A scan can reuse eligible NBA player and team boxes while fitting its own rotations at the snapshot cutoff. Use both teams’ published player totals to recover missing team minutes before selecting the rotation window. Resolve corrected reports by player and club, using the Eastern game date for expected returns.
 
 ## ILA NBA
 
-Injury & Lineup Adjustment evaluates NBA player-prop sensitivity to teammates being available, absent or limited. Use timestamped evidence and review the weight of matching role samples. Compare alternative documented scenarios and inspect participation separately from conditional prop probabilities.
+Injury & Lineup Adjustment evaluates NBA player-prop sensitivity to teammates being available, absent or limited. Use timestamped evidence and review the weight of matching role samples. Compare alternative documented scenarios and inspect participation separately from conditional prop probabilities. Check recent rotation coverage and the date of each absence before comparing lineup scenarios.
 
 ### Implementation
 
-Resolve the latest eligible timestamped injury packet and an optional saved lineup scenario at the quote cutoff. Build feasible 240-minute rotations, infer role and shooting changes from historical teammate-presence cohorts, and shrink sparse evidence toward pooled rates. Save source timestamps, matched role weight, participation and minutes estimates for replay. Replay can reuse the season box scores while selecting injury evidence and lineup scenarios separately for each matchup cutoff. During Quick Filtering, ILA can share eligible boxes with PTR while applying its own lineup evidence and role adjustments.
+Resolve the latest eligible timestamped injury packet and an optional saved lineup scenario at the quote cutoff. Build feasible 240-minute rotations, infer role and shooting changes from historical teammate-presence cohorts, and shrink sparse evidence toward pooled rates. Save source timestamps, matched role weight, participation and minutes estimates for replay. Replay can reuse the season box scores while selecting injury evidence and lineup scenarios separately for each matchup cutoff. During Quick Filtering, ILA can share eligible boxes with PTR while applying its own lineup evidence and role adjustments. Use reconciled NBA team minutes before sampling lineup rotations. Resolve ESPN club codes and the latest unambiguous status at retrieval, and compare return dates against the Eastern game date.
 
 ## PPP NBA
+
+NBA FanDuel Quick Filtering compares the lowest selected estimate with the saved price on half-point game lines and player Overs. A positive difference is halved before testing the probability and edge. Individual model outputs remain available. Assess calibration across games because many thresholds can depend on one score.
 
 Forecast NBA matchups by combining scoring efficiency per possession with a common possession forecast. Inspect whether a projected total reflects pace, efficiency, or both. Evaluate score, margin and total calibration on earlier-held-out NBA games, including integer spread and total pushes.
 

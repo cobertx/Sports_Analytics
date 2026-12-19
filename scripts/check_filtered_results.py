@@ -7,6 +7,7 @@ import sys
 import tempfile
 from unittest import TestCase,main
 from unittest.mock import Mock,patch
+import pandas as pd
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -15,6 +16,9 @@ from scripts.callback_fixtures import callback_functions,wire_value
 from app.dashboard import create_app
 from sports_analytics.filtered_results import FilteredResults,route
 from app.sections.markets.filtered_results_view import rows
+from app.sections.markets.mispricing import nba_context
+from sports_analytics.data import Query
+from sports_analytics.service import DataService
 from check_mispricing import FILTER_CATEGORY,components
 import check_mispricing as mispricing_checks
 import check_kalshi_analysis as kalshi_checks
@@ -113,11 +117,79 @@ class SavedFilteringChecks(TestCase):
         self.assertEqual(len(self.store.upcoming('NBA')),36)
         self.assertFalse(self.store.upcoming('NFL'))
 
+    def test_nba_review_uses_prior_finals_and_preserves_quote_ranking(self):
+        ranked = ranking((.90, .85), (.05, .04))
+        for index, item in enumerate(ranked['matches']):
+            item['row'].update(subject='Player 0', line=19.5+index)
+        self.store.save(source(), ranked, CRITERIA)
+        self.store.save(source(), ranked, CRITERIA, request={'sequence':2})
+        saved = deepcopy(ranked)
+        history = DataService(self.store.history_path)
+        tip = pd.Timestamp(NOW) + pd.Timedelta(days=1)
+        common = dict(game_id='espn:123', event_date=tip, available_at=tip+pd.Timedelta(hours=6))
+        teams = pd.DataFrame([dict(common, entity_name=name, pts=score)
+                              for name,score in [('Indiana Pacers',100), ('Brooklyn Nets',110)]])
+        players = pd.DataFrame([dict(common, entity_name='Player 0', min=34, pts=20)])
+        import zlib
+        with history.connect() as db:
+            for kind, frame in [('player',players), ('team',teams)]:
+                encoded = zlib.compress(frame.to_json(orient='table').encode())
+                db.execute('INSERT INTO datasets VALUES (?,?,?,?,?)',
+                           (history.key(Query('NBA',2026,kind,'regular')), '{}', 'fixture', NOW.isoformat(), encoded))
+        self.assertEqual(self.store.nba_history(source(), ranked, CRITERIA), [])
+        later = dict(source(game_id='124',hours=72), pulled_at=(NOW+timedelta(hours=48)).isoformat())
+        result = self.store.nba_history(later, ranked, CRITERIA)
+        self.assertEqual([(r['hits'], r['lines'], r['games']) for r in result], [(1,2,1)])
+        from sports_analytics.nba_quick_audit import comparable_band
+        from sports_analytics.nba_quick_probability import POLICY
+        self.assertEqual(comparable_band(ranked['matches'][0],result)['per_game'],1)
+        self.assertEqual(comparable_band(ranked['matches'][1],result)['per_game'],0)
+        self.assertIsNone(comparable_band(dict(ranked['matches'][0],estimates=[dict(method='PPP')]),result))
+        adjusted = self.store.nba_history(later,dict(ranked,probability_policy=POLICY),CRITERIA)
+        self.assertAlmostEqual(adjusted[0]['estimate'],.8525)
+        self.assertEqual(self.store.nba_history(later, ranked, CRITERIA), result)
+        self.assertEqual(ranked, saved)
+        view = str(nba_context(dict(ranked,prior_results=result)))
+        self.assertIn('2 props depend on Player 0', view)
+        self.assertIn('1/2 hit (50.0%)', view)
+        self.assertIn('87.5% average estimate', view)
+        self.assertEqual(self.store.nba_history(later, dict(ranked,custom_criteria=True), CRITERIA), [])
+        self.assertEqual(self.store.nba_history(later, ranked, dict(probability=.90,edge=.01)), [])
+
     def test_updated_start_time_cannot_resurrect_an_older_upcoming_report(self):
         self.store.save(source(),ranking(),CRITERIA)
         self.store.save(source(hours=-1),ranking(),CRITERIA)
         self.assertFalse(self.store.upcoming('NBA'))
         self.assertFalse(self.store.upcoming('NBA','all'))
+
+    def test_strict_view_rechecks_each_line_across_mixed_saved_defaults(self):
+        self.store.save(source(),ranking((.7914,.81),(.13,.02)),CRITERIA)
+        self.store.save(source(game_id='124'),ranking((.7117,.8,.85),(.019,.07,.01000000000000001)),
+                        dict(probability=.7,edge=.01))
+        cb = callback_functions(create_app(filtered_results_service=self.store))['show_filtered_results']
+        args = ('filtered-results','NBA','latest',0,0)
+        self.assertIn('70%, 75%', cb(*args)[2])
+        data, tips, status = cb(*args, ['strict'])
+        self.assertEqual([row['probability'] for row in data], [.81])
+        self.assertEqual(len(tips), 1)
+        self.assertIn('1 of 5', status)
+        self.assertEqual(len(self.store.upcoming('NBA')), 5)
+
+    def test_one_per_game_applies_after_thresholds_and_displays_saved_observations(self):
+        from sports_analytics.nba_quick_probability import POLICY
+        ranked=ranking((.95,.85,.89),(.005,.05,.03))
+        ranked['matches'][2].update(prior_band=dict(lower=85,per_game=.75,lines=8,games=4),
+                                    raw_probability=.92,probability_policy=POLICY)
+        self.store.save(source(),ranked,CRITERIA)
+        self.store.save(source(game_id='124'),ranking((.86,),(.04,)),CRITERIA)
+        cb=callback_functions(create_app(filtered_results_service=self.store))['show_filtered_results']
+        data, tips, status=cb('filtered-results','NBA','latest',0,0,['one','strict'])
+        self.assertEqual([row['probability'] for row in data],[.89,.86])
+        self.assertIn('75.0%', data[0]['history'])
+        self.assertIn('4 games',tips[0]['history']['value'])
+        self.assertIn('92.00%',tips[0]['method']['value'])
+        self.assertIn('2 of 3',status)
+        self.assertEqual(len(self.store.upcoming('NBA')),4)
 
     def test_page_routes_table_order_empty_state_and_off_page_guard(self):
         self.store.save(source(),ranking(),CRITERIA)

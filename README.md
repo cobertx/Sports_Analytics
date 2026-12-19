@@ -135,13 +135,47 @@ Winner accuracy/Brier/log loss use the home-winner event; total-point summaries 
 unrelated event scores. Player event scores require a shared reference line. Each row links
 to its saved report using the selected comparison sample. Error tolerance can be changed without refitting.
 
+**Filtered Results** retains each game's scan settings. If scans used different
+probability thresholds, the page lists those thresholds. Select **Only show
+probability > 80% and edge > 1 pp** to recheck the saved estimates across games.
+This view does not fetch new odds, change the scans or restore lines excluded
+by a stricter original scan.
+
+**NBA FanDuel Quick Filtering** applies a price adjustment by default to half-point
+spreads, totals and player Overs. A positive gap between the lowest selected model
+estimate and the saved implied probability is halved. For example, 84% at 76%
+implied becomes 80% and falls short of a strict >80% filter. Nonpositive gaps
+stay unchanged. Each method still shows its own estimate. This also applies to
+FanDuel quotes in Market Summary. No new prices or extra forecasts are requested.
+
+The filter shows related lines and, when available, earlier
+regular-season results from the same season for the selected methods and
+thresholds. Each qualifying line counts once. The game-weighted hit rate gives
+each game equal weight so a long alternate-line list has less influence.
+The historical comparison applies the adjustment once to earlier saved estimates.
+Each line with comparable observations shows its five-point probability range and
+the game-weighted hit rate for the same method set and market family.
+These are observed results for saved selections. They do not estimate the
+probability of an individual ticket. An edge of 1 pp means one percentage
+point above the quoted odds' implied probability. The quoted price includes
+the bookmaker's margin. Methods can share input data and errors.
+
+To review saved pregame selections on a specific Eastern game date, run
+`python scripts/audit_quick_filter.py --season 2026 --date 2026-12-18 --probability 80 --edge 1`.
+Omit the date for a season review or add `--csv settled.csv` for the scored lines.
+Use `--adjust` to replay the current adjustment on old reports without rewriting them.
+The audit reads local boxes and saved FanDuel reports. It excludes unplayed
+props, pushes, ambiguous matches and unsupported lines. A lower Brier score
+means a smaller average squared probability error.
+
 **Filtered Results** (`#nba-filtered-results`, `#nfl-filtered-results`, `#ncaaf-filtered-results`)
 collects every qualifying selection from completed FanDuel and Kalshi Quick Filtering
 runs, including the top three and remaining matches. Reports persist in
 `data/cache/filtered_results.sqlite3`. The page reads local data only and sorts by
-calculated probability descending, then edge descending. Multi-method reports use
-the lowest probability and edge across the selected methods, with individual
-estimates in the method tooltip. Source, game, quote timestamp, criteria and filter
+calculated probability descending, then edge descending. Optional controls recheck
+the 80% and 1 pp cutoffs and show only the highest probability per game and source.
+The Methods column distinguishes original and adjusted NBA FanDuel results. Its
+tooltip shows each raw estimate. Source, game, quote timestamp, criteria and filter
 time remain visible, and each selection links back to its game markets.
 The default shows the latest completed run for each game/source; **All saved runs**
 retains prior reports. A new run with no matches replaces the prior run in the
@@ -241,7 +275,7 @@ Team/player name links stay in player market headings and the game's matchup
 header. Each supported selection in FanDuel, Kalshi and Polymarket also has a
 **Historical Data** button, including selections in mispricing results. It opens
 the relevant player or team's statistic with the exact prompt line and direction.
-The chart shows all recorded games in the loaded season and filters, with trailing
+The default chart shows all recorded games in the loaded season and filters, with trailing
 5-, 10-, and 20-game averages for NBA and 3-, 5-, and 7-game averages for football.
 Each average includes the game shown once a full window is available. A dashed
 threshold marks the prompt, and the chart shows hits, misses, and pushes for the
@@ -253,6 +287,36 @@ No thresholds retain equality on the proper side; sportsbook pushes remain
 separate. Missing statistics are not zeros. Prompts without an exact connected
 history target have a disabled button with an explanation; scorer-order links
 show labeled touchdown-count references without a scorer-order hit rate.
+
+**Comparing both teams.** A game-line link carries both team names. The two logs
+show the most recent games first and use the same season, phase, and pregame cutoff.
+The score lists the team at the top of each log first. Each hit rate divides hits
+by recorded games, including pushes. A missing result never enters that count.
+
+- For a game total, both logs use the combined final score against the chosen line.
+- For Boston +5.5 against Charlotte, the left log scores Boston’s margin +5.5.
+  The right log scores the margin of each team that played Charlotte +5.5. A
+  five-point Charlotte win counts as a hit for its opponent. A six-point win is a miss.
+- Team totals compare points scored with points allowed. Winner markets use margins.
+- **Detailed history** switches the chart and game log to the other side or to
+  head-to-head games when available. Shared meetings count once per team and
+  once in the head-to-head record. The two team records are never pooled.
+
+**Player props.** NBA and NFL props mark games with a gold diamond when a
+same-position teammate was listed out in the latest saved ESPN report within
+24 hours before the game. Date-only sources use the beginning of the game day.
+Position matching uses the listed role on that team through that game, including
+broader guard and forward groups when the source only provides those roles.
+The game log includes the names and report times. Questionable status, missing
+reports and missing box-score rows alone do not establish an injury.
+
+Use **Same-position teammate** to choose any qualifying absence or one teammate.
+The chart, hit count, rolling statistics, minutes and game log use only the matching
+prior appearances. The comparison shows games both players appeared in when
+available. Overlapping absences are identified to help interpret small samples.
+Clear the selection to restore all games. These descriptive comparisons do not
+change forecasts or imply that an absence caused a change in performance.
+
 Matchup-header links select points scored. Missing
 components remain unavailable, and missing or ambiguous names never select an unrelated player.
 Current-season NBA history uses the published [ESPN box scores via SportsDataverse](https://github.com/sportsdataverse/sportsdataverse-data/releases/tag/espn_nba_player_boxscores)
@@ -297,12 +361,11 @@ Each blank threshold inherits independently from the broader setting. Clear a me
 that market or prompt. All lines and sides of a prompt use the same settings. Choose **Use defaults for
 every prompt** in the bottom section to run with the same default methods and thresholds across markets.
 Each selection must exceed both thresholds under every assigned method. Missing estimates exclude the
-selection. Each method's
-probability and edge are displayed, and ranking uses the lowest edge across the required methods.
-The first table shows up to three selections with the highest qualifying edge; the next
-table shows all remaining matches in descending edge order. Both thresholds must be exceeded.
-Edge is measured in percentage points and uses the same push-adjusted model probabilities as
-the market tabs. Duplicate selections appear once, and unavailable model estimates/prices are
+selection. NBA FanDuel scans with a uniform probability threshold of 80% or higher
+rank by filter probability with edge breaking ties. Other scans rank by edge.
+The first table shows up to three qualifying selections. The next shows the remainder.
+Edge is the filter probability minus the quoted implied probability, in percentage points.
+Duplicate selections appear once, and unavailable model estimates/prices are
 excluded with a count. Changing the game, snapshot or Quick Filtering inputs requires another run.
 Changing Apply Criteria does not change Quick Filtering settings or results.
 

@@ -6,9 +6,10 @@ from models.Game_Outcome.PPP.PPP import fair_american_odds
 from .filter_jobs import forecast_progress
 from .history_freshness import current_analysis_snapshot
 from .market_summary import calculate,prepare_forecast
+from . import nba_quick_probability
 from app.sections.markets import quick_methods
 from app.sections.markets.market_view import criteria_match
-from app.sections.markets.mispricing import run_forecasts
+from app.sections.markets.mispricing import prioritize_probability, run_forecasts
 from app.sections.markets.prop_probability import stored_fit
 
 
@@ -85,13 +86,23 @@ def calculate_filter(bundle,methods,player_methods,criteria,game_forecast,player
         evaluated+=1
         if not all(criteria_match(value['probability'],value['edge'],applied) for value in estimates):continue
         probability=min(value['probability'] for value in estimates)
-        matches.append({**row,'probability':probability,'model_odds':fair_american_odds(probability),
-            'edge':min(value['edge'] for value in estimates),'method':' / '.join(selected),
-            'estimates':[dict(method=method,probability=value['probability'],model_odds=value['model_odds'],edge=value['edge'])
-                         for method,value in zip(selected,estimates)]})
+        item = {**row, 'probability':probability, 'edge':min(value['edge'] for value in estimates)}
+        if bundle['sport']=='NBA' and row['provider']=='FanDuel':
+            nba_quick_probability.adjust(item, target)
+            if not criteria_match(item['probability'],item['edge'],applied):
+                continue
+        item['model_odds'] = fair_american_odds(item['probability'])
+        item['method'] = ' / '.join(selected)
+        item['estimates'] = [dict(method=method,probability=value['probability'],model_odds=value['model_odds'],edge=value['edge'])
+                             for method,value in zip(selected,estimates)]
+        matches.append(item)
     matches.sort(key=lambda row:(-row['edge'],-row['probability'],selection_key(row)))
     player_lines=[row for (kind,_),indexed in values.items() if kind=='player' for row in indexed.values()
                   if row['category']=='Player Props' and row.get('comparison')]
-    return dict(matches=matches,evaluated=evaluated,unavailable=unavailable,excluded=excluded,custom_criteria=custom_criteria,
+    ranked = dict(matches=matches,evaluated=evaluated,unavailable=unavailable,excluded=excluded,custom_criteria=custom_criteria,
                 errors=list(dict.fromkeys(errors)),
                 player_lines=player_lines,player_fits=player_fits)
+    if bundle['sport']=='NBA' and any(row['provider']=='FanDuel' for row in rows):
+        ranked['probability_policy'] = nba_quick_probability.POLICY
+        prioritize_probability(ranked, criteria)
+    return ranked

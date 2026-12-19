@@ -98,7 +98,8 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
                injury_lineup_service=None,betmgm_services=None):
     service = service or DataService()
     history_updater=HistoryUpdater(data=service)
-    filtered_results_service = filtered_results_service or FilteredResults(service.path.with_name('filtered_results.sqlite3'))
+    filtered_results_service = filtered_results_service or FilteredResults(
+        service.path.with_name('filtered_results.sqlite3'), history_path=service.path)
     information_service=information_service or InformationService()
     availability_service=availability_service or AvailabilityAdjuster(data=service)
     game_information_service=game_information_service or GameInformationService(information_service)
@@ -326,7 +327,8 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
 
     market_schedule.register(app, schedule_service, market_services)
 
-    register_historical(app, service, career_service, career_tasks, ncaaf_model_data, backtesting_service)
+    register_historical(app, service, career_service, career_tasks, ncaaf_model_data, backtesting_service,
+                        getattr(availability_service, 'store', None))
     register_first_data(app, schedule_service, market_services, backtesting_service, exchange_pages)
 
     register_backtest_summary(app,backtesting_service)

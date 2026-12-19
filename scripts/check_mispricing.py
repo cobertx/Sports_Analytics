@@ -295,7 +295,12 @@ class MispricingChecks(TestCase):
             rendered,history=self.cb['quick_filter_markets'](request,FILTER_CATEGORY,location,selection,methods,players,75,5,None)
             for service in [*self.game_services.values(),*self.player_services.values()]:service.forecast.assert_called_once()
             self.assertEqual(set(history['game']),set(methods));self.assertEqual(set(history['player']),set(players))
-            self.assertIn('Lowest probability',str(rendered));self.assertIn('Lowest edge (pp)',str(rendered))
+            if sport == 'NBA':
+                self.assertIn('Filter probability',str(rendered))
+                self.assertIn('Edge (pp)',str(rendered))
+                self.assertIn('midpoint',str(rendered))
+            else:
+                self.assertIn('Lowest probability',str(rendered));self.assertIn('Lowest edge (pp)',str(rendered))
             self.assertIn('PGE: 90.00% / +40.00 pp',str(rendered))
         applied,_,_=self.cb['apply_market_criteria'](1,90,10,FILTER_CATEGORY)
         self.assertEqual(applied,dict(probability=.9,edge=.1))
@@ -321,6 +326,46 @@ class MispricingChecks(TestCase):
         self.assertIn('EPA: 79.00% / +29.00 pp',str(body.children[0]))
         self.assertIn('1 qualifying selections',str(run(26)))
         self.assertIn('0 qualifying selections',str(run(29)))
+
+    def test_nba_price_adjustment_applies_strict_thresholds_to_new_probability_and_edge(self):
+        from app.sections.markets.mispricing import consensus_rankings, prioritize_probability
+        from sports_analytics.nba_quick_probability import adjust
+        rows = [dict(self.saved['rows'][-1], line=200.5+i) for i in range(4)]
+        def ranking(extra):
+            # Exact 80%, exact 1 pp, large edge, and highest probability.
+            quotes = [(.85,.75),(.83,.81),(.91,.71),(.92,.86)]
+            return dict(evaluated=4, unavailable=0, matches=[
+                dict(index=i,row=rows[i],implied=price,probability=p+extra,edge=p+extra-price)
+                for i,(p,price) in enumerate(quotes)])
+        group = [[('PPP',ranking(.02)), ('ELO',ranking(0))]]
+        criteria = criteria_values(80,1)
+        def run(nba):
+            return consensus_rankings(group,criteria,lambda item:item['index'],nba_fanduel=nba)
+        ranked = run(True)
+        self.assertEqual(ranked['evaluated'],4)
+        self.assertEqual([m['index'] for m in ranked['matches']],[2,3])
+        prioritize_probability(ranked,criteria)
+        self.assertEqual([m['index'] for m in ranked['matches']],[3,2])
+        best = ranked['matches'][0]
+        self.assertAlmostEqual(best['probability'], .89)
+        self.assertAlmostEqual(best['edge'], .03)
+        self.assertAlmostEqual(best['estimates'][1]['probability'], .92)
+        adjust(best,best['row'])
+        self.assertAlmostEqual(best['probability'], .89)
+        self.assertEqual(len(run(False)['matches']),4)
+        self.assertEqual(group[0][1][1]['matches'][3]['probability'], .92)
+
+    def test_nba_adjustment_never_promotes_and_preserves_unsupported_lines(self):
+        from sports_analytics.nba_quick_probability import adjust
+        row = dict(market_key='player_points_alternate',selection='Over',line=12.5)
+        quote = dict(probability=.75,implied=.80,edge=-.05)
+        adjust(quote,row)
+        self.assertEqual(quote['probability'],.75)
+        for unsupported in [dict(row,line=12),dict(row,selection='Under'),dict(row,market_key='team_totals')]:
+            item = dict(probability=.91,implied=.79,edge=.12)
+            adjust(item,unsupported)
+            self.assertEqual(item['probability'],.91)
+            self.assertNotIn('probability_policy',item)
 
     def test_quick_method_validation_and_selected_model_failure_exclude_incomplete_estimates(self):
         selection=self.saved['pulled_at'];location='#nfl-game-123'
@@ -350,7 +395,8 @@ class MispricingChecks(TestCase):
             request=filter_context(location,selection,['PPP'],['WHP'],criteria)
             rendered,_=self.cb['quick_filter_markets'](request,FILTER_CATEGORY,location,selection,
                                                      ['PPP'],['WHP'],75,5,None)
-            self.assertIn('5 qualifying selections',str(rendered))
+            # NBA midpoint scores are 70% and 65% for these even-money game quotes.
+            self.assertIn(f"{3 if sport=='NBA' else 5} qualifying selections",str(rendered))
 
 
 if __name__=='__main__':main()

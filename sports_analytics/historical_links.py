@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlencode
 import pandas as pd
 
 from models.Player_Stats.Weighted_Historical_Performance.markets import stat_spec
-from .display_time import eastern_datetime
+from .display_time import EASTERN, eastern_datetime
 from .nba_markets import NBA_TEAM_CODES
 from .nfl_markets import NFL_TEAM_CODES
 
@@ -49,6 +49,12 @@ def history_target(location_hash):
     if sport not in {"NBA", "NFL", "NCAAF"} or not name.strip() or len(name) > 200:
         return None
     result = dict(sport=sport, kind=match[1], name=name, market=values.get("market", [""])[0])
+    if 'opponent' in values:
+        opponent = values['opponent'][0].strip()
+        if (result['kind'] != 'team' or not opponent or len(opponent) > 200
+                or opponent.casefold() == name.strip().casefold()):
+            return None
+        result['opponent'] = opponent
     if 'line' in values:
         try:line=float(values['line'][0])
         except ValueError:return None
@@ -75,6 +81,16 @@ def history_target(location_hash):
     return result
 
 
+def game_days(frame):
+    """Keep box-score calendar dates, but display real start times in Eastern time."""
+    dates = pd.to_datetime(frame['event_date'], utc=True, errors='coerce', format='mixed')
+    date_only = dates.eq(dates.dt.normalize())
+    if 'game_id' in frame:
+        # ESPN's NBA feed records actual tipoffs, including 7 pm ET (00:00 UTC).
+        date_only &= ~frame.game_id.astype(str).str.startswith('espn:')
+    return dates.dt.tz_convert(EASTERN).dt.date.where(~date_only, dates.dt.date)
+
+
 def normalized_name(value):
     value = unicodedata.normalize("NFKD", str(value)).encode("ascii", "ignore").decode().casefold()
     # Providers disagree about punctuation and suffixes; never do fuzzy matching.
@@ -98,7 +114,8 @@ def target_entity(frame, target):
     if target["kind"] == "team":
         codes = NBA_TEAM_CODES if target["sport"] == "NBA" else NFL_TEAM_CODES if target["sport"] == "NFL" else {}
         code = next((code for name, code in codes.items() if normalized_name(name) == wanted), target["name"])
-        mask |= identities["team"].astype(str).str.casefold().eq(code.casefold())
+        if "team" in identities:
+            mask |= identities["team"].astype(str).str.casefold().eq(code.casefold())
         mask |= identities["entity_id"].astype(str).str.casefold().eq(code.casefold())
     matches = identities.loc[mask, "entity_id"].unique()
     return matches[0] if len(matches) == 1 else None
@@ -119,6 +136,8 @@ def market_metrics(frame, sport, kind):
         points = "pts" if sport == "NBA" else "pf" if sport == "NFL" else "points"
         if points in frame:
             allowed = frame["pa"] if sport == "NFL" and "pa" in frame else None
+            if sport == "NCAAF" and "points_allowed" in frame:
+                allowed = frame["points_allowed"]
             if sport == "NBA" and "plus_minus" in frame:
                 allowed = frame[points] - frame["plus_minus"]
             if allowed is None and {"game_id", "team", "opponent"} <= set(frame):

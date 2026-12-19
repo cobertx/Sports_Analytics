@@ -4,6 +4,7 @@ import pandas as pd
 from models.replay import replay_repository
 from sports_analytics.data import DataSourceError, Query
 from sports_analytics.history_freshness import scan_inputs
+from sports_analytics.nba_model_data import with_player_minutes
 from sports_analytics.service import DataService
 from models.Player_Stats.Weighted_Historical_Performance.historical_data import (
     PlayerHistoryRepository, model_frame, saved_queries, seasons_for, identity_name, atomic_json,
@@ -107,7 +108,13 @@ def eligible_history_pair(repository, sport, start, names, cutoff):
     """Share the league-wide NBA tables only for matching saved sources."""
     def prepare():
         players, teams = repository.load(sport, start, names)
-        return eligible(players, cutoff, sport), eligible(teams, cutoff, sport)
+        players, teams = eligible(players, cutoff, sport), eligible(teams, cutoff, sport)
+        # ESPN team boxes omit minutes. Without them the opportunity and
+        # rotation windows silently skip the current season. Reconcile only
+        # eligible boxes, before narrowing the rows to the quoted players.
+        if sport == 'NBA' and ('min' not in teams or teams['min'].isna().any()):
+            teams = with_player_minutes(teams, players)
+        return players, teams
 
     inputs = scan_inputs()
     if sport != 'NBA' or inputs is None:

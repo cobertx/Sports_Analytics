@@ -103,6 +103,8 @@ jobs:
         run: python scripts/benchmark_navigation.py --repeats 2
       - name: Check mispricing ranking and market filter controls
         run: python scripts/check_mispricing.py
+      - name: Check pregame NBA Quick Filtering audit and settlement
+        run: python scripts/check_quick_filter_audit.py
       - name: Check per-prompt Quick Filtering methods and consensus
         run: python scripts/check_quick_methods.py
       - name: Check saved Quick Filtering results, sport navigation and ordering

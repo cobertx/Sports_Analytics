@@ -10,13 +10,59 @@ from urllib.parse import urlparse
 import pandas as pd
 import requests
 
+from models.Player_Stats.Weighted_Historical_Performance.historical_data import identity_name
 from .data import DataSourceError
 from .information import SPORTS, timestamp
+from .nba_espn import ALIASES as NBA_ALIASES
+from .nba_markets import NBA_TEAM_CODES
 from .nfl_model_data import atomic_text
 
 ROOT = Path(__file__).resolve().parents[1]/'data/information_variable/availability'
 OUT = {'out', 'injured reserve', 'ir', 'suspension', 'suspended', 'physically unable to perform'}
 SCHEMA_VERSION = 2
+
+
+def nba_team_code(value):
+    """Use the same club identity for ESPN injuries, boxes and market names."""
+    code = NBA_TEAM_CODES.get(value, str(value).strip().upper())
+    return NBA_ALIASES.get(code, code)
+
+
+def nba_reports(packet, clubs=None):
+    """Resolve corrections inside one packet without using future publications."""
+    fetched = timestamp(packet.get('fetched_at'))
+    latest = {}
+    for row in packet['reports']:
+        if not isinstance(row, dict):
+            continue
+        team = nba_team_code(row.get('team_code') or row.get('team') or '')
+        if not team or (clubs is not None and team not in clubs):
+            continue
+        published = timestamp(row.get('reported_at'))
+        if not fetched or not published or published > fetched:
+            continue
+        if not isinstance(row.get('player'), str) or not isinstance(row.get('status'), str):
+            continue
+        key = team, identity_name(row['player'])
+        status = row['status'].strip()
+        if not key[1] or not status:
+            continue
+        previous = latest.get(key)
+        if previous is None or published > previous[0]:
+            latest[key] = published, {status.casefold()}, dict(row, team_code=team, status=status)
+        elif published == previous[0]:
+            previous[1].add(status.casefold())
+    # A simultaneous conflict cannot support a confirmed absence.
+    return [row for _, statuses, row in latest.values() if len(statuses) == 1]
+
+
+def nba_still_out(report, tipoff):
+    """ESPN return dates are calendar dates. NBA evening games cross UTC midnight."""
+    value = report.get('return_date')
+    if not value:
+        return True
+    returning = pd.to_datetime(value, errors='coerce')
+    return pd.notna(returning) and returning.date() > pd.Timestamp(tipoff).tz_convert('America/New_York').date()
 
 
 def parse(payload, sport, fetched_at):

@@ -150,6 +150,14 @@ main { max-width: 1600px; margin: auto; padding: 34px 4% 20px; }
 .mispricing-results { margin-top: 24px; }
 .mispricing-results h3 { font-size: 15px; margin: 0 0 12px; }
 .mispricing-top, .mispricing-remaining { margin-top: 24px; min-width: 0; }
+.nba-quick-history { margin: 12px 0; font-size: 13px; line-height: 1.5; }
+.nba-related-lines { margin: 0 0 8px; }
+.nba-related-lines strong { color: var(--warning); }
+.nba-prior-rates { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
+.nba-prior-rates > div { display: grid; gap: 3px; border-left: 2px solid var(--accent); padding-left: 12px; font-variant-numeric: tabular-nums; }
+.nba-prior-rates span { font-size: 16px; font-weight: 600; }
+.nba-prior-rates small { color: var(--muted); font-size: 12px; }
+.mispricing-table .nba-band-rate { display: block; max-width: 22ch; margin-top: 4px; color: var(--muted); font-size: 12px; font-weight: 400; white-space: normal; line-height: 1.4; }
 .mispricing-table-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; }
 .mispricing-top .mispricing-table-scroll { border-color: var(--accent); }
 .mispricing-table { border-collapse: collapse; width: 100%; min-width: 900px; font-size: 12px; }

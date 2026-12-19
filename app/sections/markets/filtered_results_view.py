@@ -8,13 +8,16 @@ from dash.exceptions import PreventUpdate
 
 from sports_analytics.display_time import format_eastern
 from sports_analytics.filtered_results import SPORTS
+from app.sections.markets.market_view import criteria_match
+from app.sections.markets.mispricing import prior_band_text
 
 
 def layout():
-    columns = [('open','Game markets'),('matchup','Game'),('start','Scheduled start'),('provider','Source'),
-        ('selection','Selection'),('category','Category'),('market','Market'),('method','Methods'),
-        ('probability','Calculated probability'),('edge','Edge (pp)'),('odds','Market odds'),
-        ('implied','Market implied'),('weighting','Weighting'),('criteria','Applied criteria'),('quote_time','Quote snapshot'),('saved_at','Filtered at')]
+    columns = [('open','Game markets'),('matchup','Game'),('selection','Selection'),
+        ('probability','Calculated probability'),('edge','Edge (pp)'),('history','Prior hit rate'),('criteria','Saved scan defaults'),
+        ('provider','Source'),('odds','Market odds'),('implied','Market implied'),('start','Scheduled start'),
+        ('category','Category'),('market','Market'),('method','Methods'),('weighting','Weighting'),
+        ('quote_time','Quote snapshot'),('saved_at','Filtered at')]
     return html.Section([
         html.Div(
             html.Div([
@@ -31,11 +34,16 @@ def layout():
                     options=[dict(label='Latest run per game and source',value='latest'),dict(label='All saved runs (including earlier weighting)',value='all')],
                     value='latest',clearable=False)],className='field'),
                 html.Button('Refresh saved results',id='filtered-results-refresh',n_clicks=0,className='export-button'),
+                dcc.Checklist(id='filtered-results-strict', options=[
+                    dict(label=' Only show probability > 80% and edge > 1 pp', value='strict'),
+                    dict(label=' Highest probability per game and source', value='one')],
+                    value=[], labelStyle={'display':'block'}, persistence=True, persistence_type='session'),
             ],className='market-controls'),
             html.P(id='filtered-results-status',className='load-status',role='status'),
             html.P('Results retain the quotes, criteria and methods used when filtering. '
                    'The latest-run view shows current-season weighting only. Earlier estimates remain labeled in All saved runs; rerun Quick Filtering to update them. '
-                   'For multiple methods, probability and edge are the lowest values across the selected methods. '
+                   'NBA FanDuel rows marked Adjusted use a price-adjusted estimate. Hover over Methods for raw values. '
+                   'NBA FanDuel prior hit rates use earlier games in the same probability range. Hover for details. '
                    'Games disappear from this view at their scheduled start. Opening this page reads local results only.',className='ppp-comparison-note'),
             html.Div(
                 dash_table.DataTable(id='filtered-results-table',data=[],columns=[dict(id=key,name=label,
@@ -75,14 +83,25 @@ def rows(records):
     data=[];tooltips=[]
     for row in records:
         criteria=row['criteria']
+        band = row.get('prior_band')
         data.append({**{key:row[key] for key in ('id','matchup','provider','category','market','method','probability','implied','odds')},
             'selection':selection_label(row),'open':f'[Open game]({row["href"]})','edge':100*row['edge'],
+            'history':(f"{band['per_game']:.1%} · {band['games']} game{'s' if band['games'] != 1 else ''}"
+                       if band else '—'),
             'start':format_eastern(row['start']),'quote_time':format_eastern(row['quote_time']) if row['quote_time'] else 'Unavailable',
             'saved_at':format_eastern(row['saved_at']),
             'weighting':row.get('weighting','Earlier weighting; rerun Quick Filtering'),
             'criteria':f"Probability > {100*criteria['probability']:g}%; edge > {100*criteria['edge']:g} pp"})
         tooltips.append({'method':dict(type='text',value='\n'.join(
             f"{value['method']}: {100*value['probability']:.2f}% / {100*value['edge']:+.2f} pp" for value in row['estimates']))})
+        if band:
+            tooltips[-1]['history'] = dict(type='text', value=prior_band_text(band))
+        if row['sport'] == 'NBA' and row['provider'] == 'FanDuel':
+            adjusted = row.get('probability_policy')
+            data[-1]['method'] = ('Adjusted · ' if adjusted else 'Original · ') + row['method']
+            if adjusted:
+                tooltips[-1]['method']['value'] += (
+                    f"\nModel minimum {row['raw_probability']:.2%} · filter {row['probability']:.2%}")
     return data,tooltips
 
 
@@ -92,14 +111,37 @@ def register(app,service):
 
     @scoped_callback(app,'filtered-results',Output('filtered-results-table','data'),Output('filtered-results-table','tooltip_data'),
         Output('filtered-results-status','children'),Input('workspace-page','value'),Input('sport','value'),
-        Input('filtered-results-scope','value'),Input('filtered-results-refresh','n_clicks'),Input('filtered-results-clock','n_intervals'))
-    def show_filtered_results(page,sport,scope,refresh,tick):
+        Input('filtered-results-scope','value'),Input('filtered-results-refresh','n_clicks'),Input('filtered-results-clock','n_intervals'),
+        Input('filtered-results-strict','value'))
+    def show_filtered_results(page,sport,scope,refresh,tick,strict=None):
         if page!='filtered-results' or sport not in SPORTS:raise PreventUpdate
         try:
             records=service.upcoming(sport,scope)
+            saved_count = len(records)
+            defaults = {row['criteria']['probability'] for row in records}
+            if 'strict' in (strict or []):
+                thresholds = dict(probability=.8, edge=.01)
+                records = [row for row in records if criteria_match(row['probability'],row['edge'],thresholds)]
+            qualifying_count = len(records)
+            if 'one' in (strict or []):
+                # upcoming() returns probability first, with edge breaking ties.
+                best = {}
+                for row in records:
+                    best.setdefault((row['provider'],row['game_id']), row)
+                records = list(best.values())
             data,tooltips=rows(records)
         except (OSError,ValueError,sqlite3.Error):
             return no_update,no_update,'Saved results could not be read. Refresh to retry.'
         status=(f'{len(data):,} qualifying selections from upcoming {sport} games.' if data else
                 f'No saved qualifying selections for upcoming {sport} games. Run Quick Filtering in a game’s Mispricing Filter to add results.')
+        if saved_count and 'strict' in (strict or []):
+            status = f'{qualifying_count:,} of {saved_count:,} saved selections exceed 80% probability and 1 pp edge.'
+        elif len(defaults) > 1:
+            levels = ', '.join(f'{value*100:g}%' for value in sorted(defaults))
+            status += f' These scans used different probability thresholds ({levels}).'
+        if 'one' in (strict or []) and saved_count:
+            status += f' Showing {len(data):,} of {qualifying_count:,} lines, one per game and source.'
+        if sport == 'NBA' and any(row['provider']=='FanDuel' and not row.get('probability_policy')
+                                  for row in records):
+            status += ' Original FanDuel estimates are included. Rerun Quick Filtering for the current adjustment.'
         return data,tooltips,status

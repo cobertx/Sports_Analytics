@@ -271,10 +271,23 @@ def reduces_methods(methods,players,overrides,previous_methods,previous_players,
 
 def consensus(rankings,assignments,rows,criteria,selection_key,combine,*,prompt=prompt_key,sides=1,prompt_criteria=None):
     """Reuse each fitted method; intersect only the methods assigned to each prompt."""
-    counts=Counter(prompt(row) for row in rows)
+    # A scan usually shares each quote object across all methods. Cached
+    # rankings can have their own rows, so resolve those by value as before.
+    counts=Counter()
+    prompts={}
+    for row in rows:
+        key=prompt(row)
+        counts[key]+=1
+        prompts[id(row)]=key
     indexed={method:{} for method in rankings}
     for method,ranked in rankings.items():
-        for item in ranked['matches']:indexed[method].setdefault(prompt(item['row']),[]).append(item)
+        by_prompt=indexed[method]
+        for item in ranked['matches']:
+            row=item['row']
+            key=prompts.get(id(row))
+            if key is None:
+                key=prompts[id(row)]=prompt(row)
+            by_prompt.setdefault(key,[]).append(item)
     groups=defaultdict(list);excluded=0
     for key,methods in assignments.items():
         total=counts[key]*sides
@@ -291,5 +304,6 @@ def consensus(rankings,assignments,rows,criteria,selection_key,combine,*,prompt=
         record=combine(group,dict(probability=probability,edge=edge),selection_key)
         result['matches'].extend(record['matches'])
         for key in ('evaluated','unavailable'):result[key]+=record[key]
-    result['matches'].sort(key=lambda item:(-item['edge'],-item['probability'],selection_key(item)))
+    if len(groups)>1:
+        result['matches'].sort(key=lambda item:(-item['edge'],-item['probability'],selection_key(item)))
     return result

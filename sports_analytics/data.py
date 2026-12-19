@@ -372,8 +372,14 @@ def load_ncaaf(query, client):
                           "week": game["week"], "team": team_name,
                           "opponent": game["awayTeam"] if home else game["homeTeam"],
                           "matchup": f"{game['awayTeam']} @ {game['homeTeam']}"}
+                # The school filter removes the other box row. Retain the final
+                # opponent score for game totals and scoring margins.
+                opponent_points = game.get("awayPoints" if home else "homePoints")
+                if opponent_points is None:
+                    opponent_points = next((other.get("points") for other in box["teams"]
+                                            if other["team"] == common["opponent"]), None)
                 rows.append({**common, "entity_id": str(team["teamId"]), "entity_name": team_name,
-                             **numeric_stats({"points": team.get("points"), **{
+                             **numeric_stats({"points": team.get("points"), "points_allowed": opponent_points, **{
                                  s["category"]: s["stat"] for s in team["stats"]}})})
     except (KeyError, TypeError, ValueError) as exc:
         raise DataSourceError("CollegeFootballData returned an unexpected schema. Its API may have changed.") from exc

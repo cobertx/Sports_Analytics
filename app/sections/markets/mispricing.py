@@ -1,6 +1,7 @@
-"""Rank saved game and player selections with the same probabilities as market tabs."""
+"""Rank saved quotes while preserving the underlying market-tab estimates."""
 
 import math
+from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from itertools import islice
 from threading import Lock
@@ -15,6 +16,7 @@ from app.sections.market_structure.market_structure_link import line_actions
 from app.sections.markets.quick_methods import GAME_METHODS,PLAYER_METHODS,game_methods as supported_game_methods,game_options,player_methods as supported_player_methods
 from app.sections.markets.lazy_markets import markets as lazy_markets
 from sports_analytics.filter_jobs import forecast_progress
+from sports_analytics import nba_quick_probability
 from sports_analytics.history_freshness import ScanInputs, saved_nba_history
 
 
@@ -133,27 +135,57 @@ def run_forecasts(tasks, sport, report=None, *, use_saved_history=False):
     return {key:values[key] for key in tasks}
 
 
-def consensus_rankings(groups, criteria, selection_key):
+def consensus_rankings(groups, criteria, selection_key, *, nba_fanduel=False):
     """Intersect available estimates within each market type, then apply strict criteria."""
     matches=[]; evaluated=unavailable=0
     for rankings in groups:
         if not rankings:continue
         indexed=[(method, {selection_key(item): item for item in ranked['matches']}) for method, ranked in rankings]
-        available=set.intersection(*(set(items) for _, items in indexed))
+        available=set(indexed[0][1])
+        for _,items in indexed[1:]:
+            available.intersection_update(items)
         evaluated+=len(available)
         first=rankings[0][1]
         unavailable+=first['evaluated']+first['unavailable']-len(available)
         # Keep every method in the intersection and materialize display
         # details only for qualifying quotes. The final sort breaks all ties.
         for key in available:
+            first_item=indexed[0][1][key]
+            # Neither minimum can exceed the first estimate. Keep the exact
+            # tolerance check below for any quote that can still qualify.
+            if first_item['probability']<=criteria['probability'] or first_item['edge']<=criteria['edge']:
+                continue
             probability=min(items[key]['probability'] for _,items in indexed)
             edge=min(items[key]['edge'] for _,items in indexed)
-            if criteria_match(probability, edge, criteria):
-                estimates=[dict(method=method, probability=items[key]['probability'], edge=items[key]['edge']) for method, items in indexed]
-                matches.append({**indexed[0][1][key], 'probability':probability, 'edge':edge,
-                                'method':', '.join(method for method, _ in indexed), 'estimates':estimates})
+            if not criteria_match(probability, edge, criteria):
+                continue
+            item = {**first_item, 'probability':probability, 'edge':edge}
+            if nba_fanduel:
+                nba_quick_probability.adjust(item, item['row'])
+                if not criteria_match(item['probability'], item['edge'], criteria):
+                    continue
+            item['method']=', '.join(method for method, _ in indexed)
+            item['estimates']=[dict(method=method, probability=items[key]['probability'], edge=items[key]['edge'])
+                               for method, items in indexed]
+            matches.append(item)
     matches.sort(key=lambda item:(-item['edge'], -item['probability'], selection_key(item)))
     return dict(matches=matches, evaluated=evaluated, unavailable=unavailable, consensus=True)
+
+
+def prior_band_text(band):
+    lower = band['lower']
+    games = band['games']
+    return (f"{lower}–{lower+5}% estimates · {band['per_game']:.1%} hit rate across "
+            f"{games} game{'s' if games != 1 else ''} ({band['lines']} lines, equal weight per game)")
+
+
+def prioritize_probability(ranked, criteria):
+    """Order NBA high-probability scans without changing eligibility or cached fits."""
+    if criteria['probability'] < .8 or ranked.get('custom_criteria'):
+        return
+    # Stable sort keeps the existing edge and selection tie breakers.
+    ranked['matches'].sort(key=lambda item: -item['probability'])
+    ranked['probability_first'] = True
 
 
 def method_details(item):
@@ -176,8 +208,11 @@ def quick_threshold_text(criteria,ranked):
 
 
 def filter_context(location_hash, selection, method, player_method, criteria):
-    return dict(location=location_hash, snapshot=selection, game_method=method or 'PPP',
-                player_method=player_method or 'WHP', criteria=criteria,weighting_policy=POLICY_VERSION)
+    context = dict(location=location_hash, snapshot=selection, game_method=method or 'PPP',
+                   player_method=player_method or 'WHP', criteria=criteria,weighting_policy=POLICY_VERSION)
+    if (location_hash or '').startswith('#nba-'):
+        context['probability_policy'] = nba_quick_probability.POLICY
+    return context
 
 
 def rank_markets(snapshot, game_forecast, player_forecast, criteria, method='PPP', player_method='WHP'):
@@ -212,8 +247,56 @@ def rank_markets(snapshot, game_forecast, player_forecast, criteria, method='PPP
     return dict(matches=unique,evaluated=evaluated,unavailable=unavailable,total=len(snapshot['rows']))
 
 
+def nba_context(ranked):
+    """Show dependence and observed outcomes without changing the ranked quotes."""
+    groups = Counter()
+    for item in ranked['matches']:
+        row = item['row']
+        market = row['market_key']
+        if market.startswith('player_'):
+            groups['Player props', row['subject']] += 1
+        elif market in ('alternate_totals', 'alternate_spreads'):
+            groups['Totals' if market == 'alternate_totals' else 'Spreads', ''] += 1
+    if not groups:
+        return None
+    messages = []
+    for (group, player), count in groups.most_common():
+        if count < 2:
+            continue
+        if player:
+            messages.append(f'{count} props depend on {player}’s performance.')
+        elif group == 'Totals':
+            messages.append(f'{count} totals share one final score.')
+        else:
+            messages.append(f'{count} spreads share one final margin.')
+    present = {group for group, _ in groups}
+    prior = [item for item in ranked.get('prior_results', []) if item['group'] in present]
+    return html.Section([
+        html.P([html.Strong('Related lines. '), ' '.join(messages[:3])],
+               className='nba-related-lines') if messages else None,
+        html.Div([
+            html.Div([
+                html.Strong(item['group']),
+                html.Small(item['methods']) if item.get('methods') else None,
+                html.Span(f"{item['hits']}/{item['lines']} hit ({item['hits']/item['lines']:.1%})"),
+                html.Small(f"{item['estimate']:.1%} average estimate · {item['games']} "
+                           f"game{'s' if item['games'] != 1 else ''}"),
+                html.Small(f"{item['per_game']:.1%} hit rate when each game counts equally"),
+            ]) for item in prior
+        ], className='nba-prior-rates') if prior else None,
+        html.P('Earlier saved FanDuel lines this season with the same methods, rescored at these thresholds. '
+               'Earlier estimates use the current price adjustment. '
+               'Each line counts once per method set. Below each estimate, the hit rate for its '
+               '5-point probability range weights games equally. Small samples can swing sharply. '
+               'Model inputs may have changed.' if prior else
+               'No comparable record shown for these settings. '
+               'Model estimates can differ from observed hit rates.', className='ppp-comparison-note'),
+    ], className='nba-quick-history', **{'aria-label':'NBA forecast context'})
+
+
 def results(snapshot, ranked, criteria, errors=(), *, player_forecasts=None):
     consensus=ranked.get('consensus',False)
+    adjusted = ranked.get('probability_policy') == nba_quick_probability.POLICY
     matches=ranked['matches']
     blocked=ranked['evaluated']==0 and ranked['unavailable']>0
     view = panel = None
@@ -224,12 +307,16 @@ def results(snapshot, ranked, criteria, errors=(), *, player_forecasts=None):
     def table_row(item, rank):
         methods = [estimate['method'] for estimate in item['estimates']] if 'estimates' in item else [item['method']]
         row = item['row']
+        band = item.get('prior_band')
+        probability = probability_text(item['probability'])
+        if band:
+            probability = [probability, html.Small(prior_band_text(band), className='nba-band-rate')]
         label, action = prop_probability.row_action(selection_text(row), prop_probability.sportsbook_line(row), view, methods=methods)
         return html.Tr([
             html.Td(rank),html.Td([label,*line_actions(snapshot,row,surface='quick-filter',grouped=True)]),
             html.Td(MARKET_NAMES.get(row['market_key'],(row['market'],))[0]),
             html.Td(method_details(item)),html.Td(f"{row['odds']:+g}"),
-            html.Td(probability_text(item['implied'])),html.Td(probability_text(item['probability'])),
+            html.Td(probability_text(item['implied'])),html.Td(probability),
             html.Td(f"{item['edge']*100:+.2f}",className='mispricing-edge',**{'data-sign':signed_state(item['edge'])}),
         ], **action)
 
@@ -237,7 +324,8 @@ def results(snapshot, ranked, criteria, errors=(), *, player_forecasts=None):
         return html.Div(html.Table([
             html.Thead(html.Tr([html.Th(label,scope='col') for label in
                 ['Rank','Selection','Market','Method (probability / edge)' if consensus else 'Method','Market odds','Market implied',
-                 'Lowest probability' if consensus else 'Estimated probability','Lowest edge (pp)' if consensus else 'Edge (pp)']])),
+                 'Filter probability' if adjusted else 'Lowest probability' if consensus else 'Estimated probability',
+                 'Edge (pp)' if adjusted or not consensus else 'Lowest edge (pp)']])),
             html.Tbody([table_row(item,i) for i,item in enumerate(items,start)] or [html.Tr(html.Td('No qualifying markets.',colSpan=8))]),
         ],className='mispricing-table'),className='mispricing-table-scroll',tabIndex=0,role='region',
             **{'aria-label':f'Filtered selections starting at rank {start}'})
@@ -250,10 +338,13 @@ def results(snapshot, ranked, criteria, errors=(), *, player_forecasts=None):
                       f"{ranked['evaluated']} quotes evaluated; {ranked['unavailable']} unavailable quotes excluded."
                       +(f" {ranked['excluded']} quotes skipped by prompt selection." if ranked.get('excluded') else '')),
         ],className='criteria-evaluation'+(' criteria-evaluation-no-match' if not matches else ''),role='status'),
+        html.P(nba_quick_probability.EXPLANATION, className='ppp-comparison-note') if adjusted else None,
+        nba_context(ranked) if snapshot.get('sport') == 'NBA' and matches else None,
         html.P('Quick Filtering uses saved NBA history. Source refreshes run in the background.',
                className='ppp-comparison-note') if snapshot.get('sport')=='NBA' else None,
         *[html.P(error,className='ppp-comparison-note' if error.startswith('Game injuries:') else 'mispricing-error',role='status') for error in errors if error],
-        html.Section([html.H3('Top 3 by edge'),table(matches[:3],1)],className='mispricing-top') if not blocked else None,
+        html.Section([html.H3('Top 3 by probability' if ranked.get('probability_first') else 'Top 3 by edge'),
+                      table(matches[:3],1)],className='mispricing-top') if not blocked else None,
         html.Section([html.H3('Remaining qualifying markets'),
             lazy_markets.panel(lazy_markets.view(),0,lambda count:table(matches[3:3+count],4),
                                max(0,len(matches)-3),size=50)],className='mispricing-remaining') if not blocked else None,

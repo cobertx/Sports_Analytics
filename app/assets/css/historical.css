@@ -1,0 +1,87 @@
+/* Market-linked comparisons share the historical workspace and its readiness guard. */
+#historical-page .dash-dropdown-focus-target { max-width: 100%; min-width: 0; }
+#historical-page .analysis-filters > div { min-width: 0; }
+#historical-page .matchup-history {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin: 0 0 var(--space-2);
+  font-variant-numeric: tabular-nums;
+}
+#historical-page .matchup-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 365px), 1fr));
+  gap: var(--space-3);
+}
+#historical-page :is(.matchup-heading,.matchup-foot,.matchup-record,.matchup-splits) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+}
+#historical-page .matchup-heading { margin: var(--space-1) 0 var(--space-3); justify-content: space-between; }
+#historical-page .matchup-heading h2 { font-size: 18px; margin: 0; overflow-wrap: anywhere; }
+#historical-page :is(.matchup-heading span,.matchup-side-title span,.matchup-splits,.matchup-foot,.matchup-empty,.matchup-record span) {
+  color: var(--muted); font-size: 12px;
+}
+#historical-page .matchup-side {
+  min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-lg);
+  background: var(--panel); overflow: hidden;
+}
+#historical-page .matchup-side-title {
+  padding: var(--space-3) var(--space-4) 0; overflow-wrap: anywhere;
+}
+#historical-page .matchup-side h3 { margin: 0; font-weight: 650; font-size: 16px; }
+#historical-page .matchup-record { padding: var(--space-2) var(--space-4) 0; }
+#historical-page .matchup-record strong { font-size: 24px; letter-spacing: -.5px; }
+#historical-page .matchup-record b { font-size: 16px; color: var(--accent); }
+#historical-page .matchup-splits { padding: var(--space-1) var(--space-4) var(--space-3); }
+#historical-page .matchup-games {
+  max-height: 228px; overflow: auto; scroll-padding-top: 36px;
+  scrollbar-color: var(--line) var(--panel);
+}
+#historical-page .matchup-games:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#historical-page .matchup-games table { width: 100%; border-spacing: 0; font-size: 13px; white-space: nowrap; }
+#historical-page .matchup-games :is(th,td) { padding: 8px 7px; text-align: right; }
+#historical-page .matchup-games :is(th,td):nth-child(-n+2) { text-align: left; }
+#historical-page .matchup-games :is(th,td):first-child { padding-left: var(--space-4); }
+#historical-page .matchup-games :is(th,td):last-child { padding-right: var(--space-4); font-weight: 600; }
+#historical-page .matchup-games th {
+  position: sticky; top: 0; background: var(--raised); font-size: 12px; font-weight: 600; color: var(--muted);
+}
+#historical-page .matchup-games tbody tr + tr td { border-top: 1px solid var(--line); }
+#historical-page .matchup-games tbody tr:hover { background: var(--raised); }
+#historical-page .matchup-games small { color: var(--comparison); margin-left: var(--space-1); font-weight: 600; }
+#historical-page .result-hit { color: var(--positive); }
+#historical-page .result-miss { color: var(--negative); }
+#historical-page .result-push { color: var(--warning); }
+#historical-page .matchup-foot { margin: var(--space-2) 0 0; }
+#historical-page .matchup-foot strong { color: var(--comparison); }
+#historical-page .matchup-empty { padding: 0 var(--space-4); }
+#historical-page .history-availability:not([hidden]) {
+  display: grid; grid-template-columns: minmax(235px, 32%) minmax(0, 1fr);
+  align-items: center; gap: var(--space-4); margin: 0 0 var(--space-3); padding: var(--space-4);
+  font-size: 13px; font-variant-numeric: tabular-nums; overflow: visible;
+}
+#historical-page .history-availability .field { margin: 0; }
+#historical-page .history-availability [role="status"] { display: grid; gap: var(--space-1); overflow-wrap: anywhere; }
+#historical-page .history-availability strong { color: var(--warning); font-size: 14px; }
+#historical-page .history-availability small { font-size: 12px; color: var(--muted); }
+#historical-page .history-view-pending .history-availability { visibility: hidden; }
+#historical-page #forecast-summary:has(> .kpi:nth-last-child(4)) {
+  grid-template-columns: repeat(4,minmax(0,1fr));
+}
+@media (max-width: 1150px) {
+  #historical-page #forecast-summary:has(> .kpi:nth-last-child(4)) { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 700px) {
+  #historical-page .history-availability:not([hidden]) { grid-template-columns: minmax(0,1fr); }
+  #historical-page .matchup-games :is(th,td) { padding-inline: 5px; font-size: 12px; }
+  #historical-page #forecast-summary .kpi { padding: var(--space-3); }
+  #historical-page #forecast-summary .kpi strong { font-size: 21px; }
+}
+@media (max-width: 400px) {
+  #historical-page .dataset-actions { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 360px) {
+  #historical-page #forecast-summary:has(> .kpi:nth-last-child(4)) { grid-template-columns: minmax(0,1fr); }
+}

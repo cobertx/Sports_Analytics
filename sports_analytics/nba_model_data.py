@@ -219,7 +219,11 @@ def with_player_minutes(teams, players):
         return teams
     stats = ["min", "pts", "fgm", "ftm"]
     observed = pd.to_datetime(players.available_at, utc=True, errors="coerce", format="mixed")
-    complete = players[stats].notna().all(axis=1) & observed.notna()
+    complete = players[stats].notna().all(axis=1) & players[stats].ge(0).all(axis=1) & observed.notna()
+    # Do not silently drop an incomplete player and accept a partial box.
+    if 'entity_id' in players:
+        complete &= ~players.duplicated([*keys, 'entity_id'], keep=False)
+    complete = complete.groupby([players.game_id, players.team]).transform('all')
     groups = players.loc[complete].assign(available_at=observed[complete]).groupby(keys)
     totals = groups[stats].sum().join(groups.available_at.max().rename("available"))
     totals["participants"] = groups.size()
@@ -232,17 +236,20 @@ def with_player_minutes(teams, players):
              & joined.ftm.eq(joined.players_ftm)).fillna(False)
     # Both sides must independently confirm the same elapsed time. A
     # partial release cannot silently become a regulation observation.
+    valid &= joined.groupby('game_id').team.transform('size').eq(2)
+    valid &= joined.groupby('game_id').team.transform('nunique').eq(2)
     valid &= valid.groupby(joined.game_id).transform('all')
     valid &= minutes.groupby(joined.game_id).transform('nunique').eq(1)
     result = teams.copy()
-    if "min" not in result:
+    if "min" not in result or result["min"].isna().all():
         result["min"] = np.nan
     fill = valid & result["min"].isna()
     result.loc[fill, "min"] = minutes.loc[fill]
     team_available = pd.to_datetime(result.available_at, utc=True, format="mixed") if "available_at" in result else (
         pd.to_datetime(result.event_date, utc=True, format="mixed").dt.normalize() + pd.Timedelta(days=2))
-    player_available = joined.players_available
-    result["available_at"] = team_available.where(~fill | team_available.ge(player_available), player_available)
+    # Inferring the duration requires both teams and both player boxes.
+    available = team_available.where(team_available.ge(joined.players_available), joined.players_available)
+    result["available_at"] = team_available.where(~fill, available.groupby(joined.game_id).transform('max'))
     return result
 
 

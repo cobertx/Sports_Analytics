@@ -12,6 +12,21 @@ Historical overtime is normalized to regulation time. Confirmed absences from a
 supplied injury packet can change the rotation when its report and retrieval
 timestamps are at or before the quote cutoff.
 
+If a live availability refresh finishes after the analysis cutoff, PTR checks
+the local archive for the latest eligible packet within the prior 30 minutes.
+This preserves valid absence information without using a later correction.
+The lookup makes no additional network request. With no eligible packet,
+the rotation uses the existing baseline. A replay with availability disabled
+continues to exclude injury packets.
+
+When team minutes are missing, the shared NBA history loader verifies both
+published player boxes before using their duration. This keeps current-season
+rotations available when ESPN supplies only individual minutes. A five-minute
+overtime adds 25 team minutes before normalization. A partial or late box
+cannot supply the missing duration. The rotation window still requires a
+complete per-player minute allocation. The game date for a scheduled return
+is the Eastern date of tipoff. ESPN club abbreviations use the box-score mapping.
+
 Player opportunity shares scale with minutes before the simulation draws from
 integer team pools. It projects points, rebounds, assists, made threes, steals,
 blocks, turnovers, and supported combinations. The probability of playing and

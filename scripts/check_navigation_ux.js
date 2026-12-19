@@ -72,6 +72,10 @@ const fig={layout:{meta:{analysis_scope:scope,link_ready:true}}};
 const career={layout:{meta:{career_scope:{route:hash,sport:'NBA',kind:'player',phase:'regular',entity:'p',metric:'pts'}}}};
 const args=[fig,career,d,'p','pts',5,'__all__',hash,'NBA','player',2026,'regular',null,null,false,null];
 check(api.history_state(...args).ready,'Matching linked history becomes ready');
+check(!api.history_state(...args,null,'Josh Giddey','primary').ready,'An older unfiltered chart cannot replace an injury selection');
+check(!api.history_state(...args,null,null,'opposing').ready,'Team and opponent perspectives are separate results');
+const matchingFilter={layout:{meta:{...fig.layout.meta,absence:'Josh Giddey',view:'primary'}}};
+check(api.history_state(matchingFilter,...args.slice(1),null,'Josh Giddey','primary').ready,'The matching teammate filter releases its chart');
 for(const [index,value] of [[3,'other'],[4,'reb'],[5,10],[6,'OTHER'],[10,2025],[11,'postseason'],[2,{...d,revision:'v2'}]]){
   const changed=args.slice();changed[index]=value;
   check(!api.history_state(...changed).ready,'Different entity/stat/window/team/query/revision rejects old history');

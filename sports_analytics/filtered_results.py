@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import re
 import sqlite3
+import zlib
 from models.season_weights import POLICY_VERSION
 
 from .data import DataSourceError
@@ -23,9 +24,32 @@ def route(value):
 
 
 class FilteredResults:
-    def __init__(self, path=None, now=None):
+    def __init__(self, path=None, now=None, *, history_path=None):
         self.path = Path(path or Path(__file__).resolve().parents[1]/'data/cache/filtered_results.sqlite3')
+        self.history_path = Path(history_path) if history_path else self.path.with_name('sports.sqlite3')
         self.now = now or (lambda:datetime.now(timezone.utc))
+
+    def nba_history(self, snapshot, ranked, criteria):
+        """Optional read-only context. Missing local results must never block a scan."""
+        from .nba_quick_audit import prior_results
+        if snapshot.get('sport') != 'NBA' or ranked.get('custom_criteria'):
+            return []
+        methods = {}
+        for item in ranked['matches']:
+            key = item['row']['market_key']
+            group = 'Player props' if key.startswith('player_') else {
+                'alternate_totals':'Totals', 'alternate_spreads':'Spreads'}.get(key)
+            if group and item.get('estimates'):
+                method_set = ', '.join(sorted(e['method'] for e in item['estimates']))
+                methods.setdefault(group, set()).add(method_set)
+        if not methods:
+            return []
+        try:
+            cutoff = min(parse_time(snapshot['pulled_at']), parse_time(snapshot['commence_time']))
+            return prior_results(self.path, self.history_path, cutoff, criteria, methods,
+                                 policy=ranked.get('probability_policy'))
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, zlib.error):
+            return []
 
     @contextmanager
     def connect(self):
@@ -91,6 +115,11 @@ class FilteredResults:
             seen.add(key)
             matches.append(dict(selection=selection,direction=direction,market=market,category=category,probability=probability,
                 implied=implied,edge=edge,odds=odds,method=item['method'],estimates=item.get('estimates',[])))
+            if provider == 'FanDuel' and sport == 'NBA' and item.get('prior_band'):
+                matches[-1]['prior_band'] = item['prior_band']
+            if provider == 'FanDuel' and sport == 'NBA' and item.get('probability_policy'):
+                matches[-1].update(probability_policy=item['probability_policy'],
+                                   raw_probability=item['raw_probability'])
         report = dict(sport=sport,provider=provider,game_id=game_id,matchup=matchup,start=start.isoformat(),
             href=href,quote_time=snapshot.get('pulled_at') or snapshot.get('fetched_at'),criteria=criteria,
             request=request,matches=matches,weighting_policy=POLICY_VERSION)

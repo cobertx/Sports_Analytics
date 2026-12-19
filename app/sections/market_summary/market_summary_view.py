@@ -15,6 +15,7 @@ from sports_analytics.market_summary import PROVIDERS, providers_for
 from app.sections.markets.lazy_markets import markets as lazy_markets
 from app.sections.markets.prop_probability import block_action, outlet, player_line, row_action
 from sports_analytics.nba_markets import NBA_MARKETS
+from sports_analytics import nba_quick_probability
 from sports_analytics.nfl_markets import DEDICATED_SPORTSBOOKS, NFL_MARKETS, SPORTSBOOKS, sportsbook_markets
 from sports_analytics.ncaaf_markets import NCAAF_MARKETS
 from app.components.static_markup import markup
@@ -396,6 +397,7 @@ def sections(bundle,rows,category):
 
 
 def quick_results(bundle,ranked,criteria,job=None,*,charts=True):
+    adjusted = ranked.get('probability_policy') == nba_quick_probability.POLICY
     snapshots={p:{**r['snapshot'],'game':r.get('game')} for p,r in bundle['providers'].items() if r.get('snapshot')}
     def table(items,start):
         content=[]
@@ -410,7 +412,9 @@ def quick_results(bundle,ranked,criteria,job=None,*,charts=True):
                 html.Td(odds_text(row['odds'],row['implied'])),html.Td(probability_text(row['implied'])),
                 html.Td(probability_text(row['probability'])),html.Td(metric_values(row,'odds')),html.Td(metric_values(row,'edge'))],**action))
         table=html.Div(html.Table([html.Thead(html.Tr([html.Th(label,scope='col') for label in
-            ['Rank','Selection','Source','Methods','Market odds','Implied probability','Lowest calculated probability','Calculated odds','Lowest edge (pp)']])),
+            ['Rank','Selection','Source','Methods','Market odds','Implied probability',
+             'Filter probability' if adjusted else 'Lowest calculated probability','Calculated odds',
+             'Edge (pp)' if adjusted else 'Lowest edge (pp)']])),
             html.Tbody(content or html.Tr(html.Td('No qualifying markets.',colSpan=9)))],className='summary-quick-table'),
             className='summary-table-scroll',tabIndex=0,role='region',**{'aria-label':'Quick Filtering rankings'})
         return html.Div(className='summary-native-table',**{'data-markup':markup(table)})
@@ -421,7 +425,8 @@ def quick_results(bundle,ranked,criteria,job=None,*,charts=True):
                (f" {ranked['excluded']} quotes skipped by prompt selection." if ranked.get('excluded') else ''),
                className='criteria-evaluation',role='status'),
         *[html.P(error,className='mispricing-error',role='status') for error in ranked['errors']],
-        html.H3('Top 3 by edge'),table(matches[:3],1),
+        html.P(nba_quick_probability.EXPLANATION,className='ppp-comparison-note') if adjusted else None,
+        html.H3('Top 3 by probability' if ranked.get('probability_first') else 'Top 3 by edge'),table(matches[:3],1),
         html.H3('Remaining qualifying quotes'),lazy_markets.panel(lazy_markets.view(),0,
             lambda count:table(matches[3:3+count],4),max(0,len(matches)-3),size=25,text_more=True),
     ],className='summary-quick-ranking')

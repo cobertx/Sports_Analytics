@@ -123,19 +123,21 @@ class PromptMethodChecks(TestCase):
 
     def test_fanduel_market_thresholds_apply_to_all_players_and_single_prompts_can_override(self):
         f=self.fixture(fanduel.MispricingChecks)
-        first=dict(f.saved['rows'][0],group='Points',market='Points',market_key='player_points_alternate')
+        # Both raw estimates clear 90%. With -350 odds the NBA filter uses
+        # 86.39%, so only the player with the 80% override clears points.
+        first=dict(f.saved['rows'][0],group='Points',market='Points',market_key='player_points_alternate',odds=-350)
         second=dict(first,subject='Player 1')
         combo=dict(first,market='Points + Rebounds',market_key='player_points_rebounds_alternate')
         spread,total=f.saved['rows'][-2:]
         f.saved.update(sport='NBA',rows=[first,second,combo,spread,total])
         for method in ('UO','OAM'):
-            f.player_services[method].forecast.return_value=SimpleNamespace(forecasts={},selection=lambda _:MarketProbability(.9,.1,0))
+            f.player_services[method].forecast.return_value=SimpleNamespace(forecasts={},selection=lambda _:MarketProbability(.95,.05,0))
         points_key=qm.prompt_key(first);points=qm.market_key(points_key)
         combos=qm.market_key(qm.prompt_key(combo))
         methods={points:['UO'],combos:['OAM']}
         pv,pi=fields('market','NBA','123',methods)
         tv,ti=thresholds('market','NBA','123',{points:{'probability':90},points_key:{'probability':80},
-            qm.market_key(qm.prompt_key(spread)):{'edge':40},qm.market_key(qm.prompt_key(total)):{'probability':79}})
+            qm.market_key(qm.prompt_key(spread)):{'edge':20},qm.market_key(qm.prompt_key(total)):{'probability':64}})
         values={'sport':'NBA','market-quick-filter':1,'market-quick-probability':85,'market-quick-edge':5,
                 'market-quick-game-methods':['PPP'],'market-quick-player-methods':['WHP'],'market-url':'#nba-game-123',
                 'market-snapshot':f.saved['pulled_at'],'market-category':FILTER_CATEGORY,'workspace-page':'market',
@@ -150,6 +152,11 @@ class PromptMethodChecks(TestCase):
             saved=json.loads(db.execute('SELECT payload FROM quick_runs').fetchone()[0])
         self.assertEqual(saved['request']['prompt_criteria'],request['prompt_criteria'])
         self.assertEqual({row['method'] for row in saved['matches']},{'UO','OAM','PPP'})
+        adjusted = next(row for row in saved['matches'] if row['method']=='UO')
+        self.assertAlmostEqual(adjusted['probability'], (.95+350/450)/2)
+        self.assertAlmostEqual(adjusted['edge'], adjusted['probability']-350/450)
+        self.assertAlmostEqual(adjusted['raw_probability'], .95)
+        self.assertIn('Player 0',adjusted['selection'])
         self.assertFalse(any(row['selection'].startswith('Player 1') for row in saved['matches']))
         self.assertIn('Click Quick Filtering',str(invoke(f.app,'quick_filter_markets',
             {**values,'_threshold_values':[99,*tv[1:]]},pv,pi,json.dumps(ti[0],sort_keys=True,separators=(',',':'))+'.value')))
@@ -157,7 +164,10 @@ class PromptMethodChecks(TestCase):
         uniform=invoke(f.app,'request_quick_filter',global_values,pv,pi)['mispricing-request']['data']
         self.assertFalse({'prompt_methods','prompt_criteria'} & uniform.keys())
         uniform_results=invoke(f.app,'quick_filter_markets',{**global_values,'mispricing-request':uniform},pv,pi)
-        self.assertIn('1 qualifying selections',str(uniform_results))
+        # Defaults restore WHP and remove all overrides. The spread has a
+        # raw 90% estimate but only a 70% midpoint at even odds.
+        self.assertIn('0 qualifying selections',str(uniform_results))
+        self.assertIn('Top 3 by probability',str(uniform_results))
 
     def test_kalshi_market_thresholds_apply_to_both_contract_sides(self):
         f=self.fixture(kalshi.KalshiFilterCallbacks)
@@ -253,7 +263,7 @@ class PromptMethodChecks(TestCase):
 
     def test_same_players_different_statistics_have_independent_consensus(self):
         f=self.fixture(fanduel.MispricingChecks)
-        row=dict(f.saved['rows'][0],group='Points',market='Points',market_key='player_points_alternate',subject='Player 0')
+        row=dict(f.saved['rows'][0],group='Points',market='Points',market_key='player_points_alternate',subject='Player 0',odds=-200)
         f.saved.update(sport='NBA',rows=[row,dict(row,market='Assists',market_key='player_assists_alternate'),
             dict(row,market='Points + Assists',market_key='player_points_assists_alternate'),dict(row,subject='Player 1')])
         overrides={qm.prompt_key(f.saved['rows'][0]):['UO','PGE'],qm.prompt_key(f.saved['rows'][1]):['OAM'],

@@ -13,6 +13,12 @@ identify players whose presence can be relevant to historical role estimates.
 Without supplied scenario weights, their participation comes from the saved
 rotation patterns.
 
+The NBA history loader reconciles missing team minutes with both eligible
+player boxes before selecting rotation templates. ESPN club codes map to
+the corresponding box-score teams. The latest published correction in the
+packet supersedes an older report. A conflicting status at the same time
+cannot establish an absence. Expected returns use the Eastern date of tipoff.
+
 Each simulated team uses 240 regulation minutes. Player arrays preserve the
 same scenario across both teams and across prop statistics. ILA estimates role
 and shot conversion from matching combinations of teammate presence, with

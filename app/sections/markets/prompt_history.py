@@ -2,11 +2,12 @@
 import math
 import re
 from html import escape
+from textwrap import wrap
 
 import pandas as pd
 from dash import html
 
-from sports_analytics.historical_links import history_href,target_metric
+from sports_analytics.historical_links import history_href, target_metric, game_days
 from sports_analytics.display_time import EASTERN
 from sports_analytics.nfl_markets import DEDICATED_SPORTSBOOKS, SPORTSBOOKS
 from models.Player_Stats.Weighted_Historical_Performance.markets import stat_spec
@@ -39,7 +40,12 @@ def fanduel_target(snapshot,row):
     elif finite(line) and selection in {'Over','Under'} and (key in {'totals','alternate_totals'} or stat_spec(sport,key)):
         target.update(line=line,compare='gt' if selection=='Over' else 'lt',push=True)
     else:return None
-    target['prompt']=str(row.get('market',''))+' · '+name+' · '+str(selection)+(f' {line:g}' if finite(line) else '')
+    if key in {'alternate_spreads', 'spreads'}:
+        target['prompt'] = f'{name} {line:+g}' if line else f'{name} to win'
+    elif key in {'totals', 'alternate_totals'}:
+        target['prompt'] = f'Game total · {selection} {line:g}'
+    else:
+        target['prompt']=str(row.get('market',''))+' · '+name+' · '+str(selection)+(f' {line:g}' if finite(line) else '')
     target['origin']=f'#{sport.lower()}-game-'+str(snapshot.get('game_id',''))
     return target
 
@@ -146,6 +152,15 @@ def button(snapshot,row,provider='FanDuel',side='yes'):
                            title='An exact historical statistic for this prompt is not connected.')
     parameters={key:target[key] for key in ('line','compare','prompt','origin','note') if key in target}
     if 'line' in target:parameters['push']='1' if target['push'] else '0'
+    if target['kind'] == 'team':
+        teams = ([snapshot.get('away_team'), snapshot.get('home_team')] if provider in SPORTSBOOKS
+                 else _teams(snapshot))
+        if len(teams) == 2 and all(teams):
+            from app.sections.exchanges.kalshi_view import team_identity
+            names = [team_identity(name, target['sport'])['name'] for name in teams]
+            selected = team_identity(target['name'], target['sport'])['name']
+            if names.count(selected) == 1:
+                parameters['opponent'] = teams[1 - names.index(selected)]
     stamp=snapshot.get('commence_time') or (snapshot.get('game') or {}).get('start')
     if stamp:parameters['as_of']=stamp
     return html.A('Historical Data',href=history_href(target['sport'],target['kind'],target['name'],target['market'],snapshot,prompt=parameters),
@@ -156,12 +171,10 @@ def button(snapshot,row,provider='FanDuel',side='yes'):
 def prior_history(frame,target):
     if not target or not target.get('as_of'):return frame
     cutoff=pd.Timestamp(target['as_of'])
-    dates=pd.to_datetime(frame['event_date'],utc=True,errors='coerce')
-    # NBA boxes often carry a date at midnight UTC, not the actual tipoff.
-    # Exclude the linked game date so a reopened archive cannot count its result.
-    days=dates.dt.tz_convert(EASTERN).dt.date.where(dates.ne(dates.dt.normalize()),dates.dt.date)
-    mask=dates.notna() & days.lt(cutoff.tz_convert(EASTERN).date())
-    if 'available_at' in frame:mask &= pd.to_datetime(frame['available_at'],utc=True,errors='coerce').lt(cutoff)
+    days = game_days(frame)
+    end = cutoff.tz_convert(EASTERN).date()
+    mask = days.map(lambda day: pd.notna(day) and day < end).astype(bool)
+    if 'available_at' in frame:mask &= pd.to_datetime(frame['available_at'],utc=True,errors='coerce',format='mixed').lt(cutoff)
     return frame[mask].copy()
 
 
@@ -199,11 +212,11 @@ def annotate(figure,history,metric,target,result):
     bounds=[0,target['line'],*[value for value in history[metric] if finite(value)]]
     low,high=min(bounds),max(bounds);padding=max(1,(high-low)*.08)
     figure.update_yaxes(range=[low-padding,high+padding])
-    figure.add_annotation(x=0,y=1.36,xref='paper',yref='paper',showarrow=False,xanchor='left',
-        text=f"{hits}/{count} historical hits ({100*hits/count:.1f}%) · {int(result.eq('Miss').sum())} misses · {pushes} pushes" if count else 'No recorded prompt outcomes')
-    if components:
-        figure.add_annotation(x=0,y=1.23,xref='paper',yref='paper',showarrow=False,xanchor='left',
-            text='Colors = statistics · Solid = hit · Striped = miss · Crosshatched = push',font=dict(size=11))
-    figure.update_layout(height=520,margin={'t':155},legend=dict(y=1.01,yanchor='bottom',font=dict(size=10)),
-        title={'text':escape(target.get('prompt','Market prompt')),'font':{'size':13},'y':.99,'yanchor':'top'})
+    figure.add_annotation(x=0,y=1,xref='paper',yref='paper',showarrow=False,xanchor='left',
+        yanchor='bottom',yshift=14,align='left',
+        text=f"{hits}/{count} historical hits ({100*hits/count:.1f}%)<br>{int(result.eq('Miss').sum())} misses · {pushes} pushes" if count else 'No recorded prompt outcomes')
+    title = wrap(target.get('prompt') or 'Market prompt', width=32)
+    figure.update_layout(height=520,margin={'t':80+16*len(title)},
+        legend=dict(yref='container',y=.01,yanchor='bottom',font=dict(size=11)),
+        title={'text':'<br>'.join(map(escape,title)),'font':{'size':13},'y':.95,'yanchor':'top'})
     return hits,count,pushes

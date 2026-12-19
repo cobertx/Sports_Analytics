@@ -22,7 +22,8 @@ from models.Player_Stats.Weighted_Historical_Performance.core import WHPForecast
 from models.Player_Stats.Weighted_Historical_Performance.prediction_service import PlayerMarketForecast
 from sports_analytics.availability import AvailabilityStore, parse
 from sports_analytics.data import DataSourceError
-from sports_analytics.availability_adjustment import AvailabilityAdjuster, inputs, absence_columns, adjusted_distribution, summary, note
+from sports_analytics.availability_adjustment import AvailabilityAdjuster, inputs, absence_columns, adjusted_distribution, summary, note, club
+from models.Player_Stats.Playing_Time_Rotation.prediction_service import PlayingTimeRotationMarketService, team_code
 from app.sections.information.availability_view import panel
 
 NOW = datetime(2026,11,12,12,tzinfo=timezone.utc)
@@ -156,6 +157,65 @@ class AvailabilityChecks(TestCase):
         packet,error = self.store.load({**game,'pulled_at':(NOW-timedelta(hours=1)).isoformat()})
         self.assertIsNone(packet);self.assertIn('archive',error)
         self.assertEqual(self.fetch.call_count,1)
+
+    def test_rotation_keeps_eligible_archive_when_refresh_crosses_scan_cutoff(self):
+        game = dict(snapshot(), pulled_at=(NOW+timedelta(minutes=6)).isoformat())
+        self.store.load(snapshot())  # Out at noon
+        self.clock += timedelta(minutes=7)
+        self.fetch.return_value = payload('Active')
+        service = PlayingTimeRotationMarketService(availability=self.store)
+        def rotation(at):
+            return service._availability(dict(game, pulled_at=at.isoformat()), pd.Timestamp(at), ['BOS','NYK'])
+        earlier = rotation(NOW+timedelta(minutes=6))
+        self.assertEqual(earlier['excluded'], [['BOS', 'player alpha']])
+        self.assertEqual(pd.Timestamp(earlier['fetched_at']), NOW)
+        self.assertEqual(rotation(self.clock)['excluded'], [])
+        self.assertEqual(rotation(NOW-timedelta(seconds=1)), {})
+        self.assertEqual(self.fetch.call_count, 2)
+
+    def test_nba_report_clubs_match_box_score_clubs_in_both_forecast_paths(self):
+        for source, canonical in [('NY', 'NYK'), ('NO', 'NOP'), ('SA', 'SAS'),
+                                  ('GS', 'GSW'), ('UTAH', 'UTA'), ('WSH', 'WAS')]:
+            with self.subTest(source=source):
+                self.assertEqual(club(source, 'NBA'), canonical)
+                self.assertEqual(team_code(source), canonical)
+        self.assertEqual(club('WAS', 'NFL'), 'WSH')
+        self.assertEqual(club('NO', 'NFL'), 'NO')
+
+    def test_evening_game_uses_eastern_return_day_across_forecasts(self):
+        game = dict(snapshot(), pulled_at=NOW.isoformat())
+        injury = self.fetch.return_value['injuries'][0]
+        injury['displayName'] = 'New York Knicks'
+        entry = injury['injuries'][0]
+        entry['athlete']['team']['abbreviation'] = 'NY'
+        entry['details'] = {'returnDate': '2026-11-13'}
+        service = PlayingTimeRotationMarketService(availability=self.store)
+        key = ('Player Alpha', 'player_points')
+        base = PlayerMarketForecast({key: WHPForecast(20,9,'normal',True,[],[],{})})
+        # Midnight UTC is still the Nov 12 slate. A Nov 13 return is too late.
+        for time, expected_out in [('2026-11-13T00:00Z', True), ('2026-11-13T04:30Z', True),
+                                   ('2026-11-13T23:00Z', False)]:
+            with self.subTest(tipoff=time):
+                game['commence_time'] = time
+                state = service._availability(game, pd.Timestamp(NOW), ['BOS','NYK'])
+                self.assertEqual(state['excluded'], [['NYK','player alpha']] if expected_out else [])
+                adjusted = self.engine.apply(game, base, 'WHP')
+                self.assertEqual(key not in adjusted.forecasts, expected_out)
+                self.assertIn(key, base.forecasts)
+
+    def test_latest_status_correction_wins_and_ambiguous_status_does_not_exclude(self):
+        entry = self.fetch.return_value['injuries'][0]['injuries'][0]
+        entries = self.fetch.return_value['injuries'][0]['injuries']
+        entries.append(dict(entry, status='Active', date='2026-11-12T11:00Z'))
+        entries.append(dict(entry, date='2026-11-12T13:00Z'))  # unpublished at retrieval
+        for stamp in ('2026-11-12T10:00Z', '2026-11-12T11:00Z'):
+            entry['date'] = stamp
+            self.clock += timedelta(minutes=6)
+            base = PPPForecast('BOS','NYK',110,100,12,15,{})
+            result = self.engine.apply(snapshot(), base, 'PPP')
+            self.assertEqual(result.home_mean, base.home_mean)
+            self.assertFalse(summary(result)['applied'])
+            self.repo.load.assert_not_called()
 
     def test_bad_or_stale_feed_never_makes_an_adjustment(self):
         with self.assertRaises(Exception):parse(dict(articles=[]),'NBA',NOW.isoformat())

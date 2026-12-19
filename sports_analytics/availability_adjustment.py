@@ -15,20 +15,19 @@ from models.Player_Stats.Usage_Opportunity.distributions import UsageOpportunity
 from models.Player_Stats.Usage_Opportunity.historical_data import UsageHistoryRepository, eligible
 from models.Player_Stats.Weighted_Historical_Performance.historical_data import identity_name
 from models.Player_Stats.Weighted_Historical_Performance.markets import stat_spec
-from .availability import AvailabilityStore, OUT
+from .availability import AvailabilityStore, OUT, nba_reports, nba_still_out, nba_team_code
 from .data import DataSourceError
-from .nba_markets import NBA_TEAM_CODES
 from .nfl_markets import NFL_TEAM_CODES
 from .page_cache import forecast_revision
 
-OVERLAY_VERSION = 2
+OVERLAY_VERSION = 3
 
 
 def club(value, sport):
-    codes = NBA_TEAM_CODES if sport == 'NBA' else NFL_TEAM_CODES
-    value = codes.get(value, str(value).upper())
-    aliases = ({'BRK':'BKN', 'PHO':'PHX', 'CHO':'CHA', 'WSH':'WAS'} if sport == 'NBA' else
-               {'LA':'LAR', 'STL':'LAR', 'WAS':'WSH', 'JAC':'JAX', 'OAK':'LV', 'SD':'LAC'})
+    if sport == 'NBA':
+        return nba_team_code(value)
+    value = NFL_TEAM_CODES.get(value, str(value).upper())
+    aliases = {'LA':'LAR', 'STL':'LAR', 'WAS':'WSH', 'JAC':'JAX', 'OAK':'LV', 'SD':'LAC'}
     return aliases.get(value, value)
 
 
@@ -257,13 +256,16 @@ class AvailabilityAdjuster:
         else:result.availability = info
         if error or packet is None:return result
         sport = snapshot['sport']; teams = {club(snapshot[k],sport) for k in ('home_team','away_team')}
-        reports = [r for r in packet['reports'] if club(r.get('team_code') or r['team'],sport) in teams]
+        reports = (nba_reports(packet, teams) if sport == 'NBA' else
+                   [r for r in packet['reports'] if club(r.get('team_code') or r['team'],sport) in teams])
         info['injuries'] = [dict(team=club(r.get('team_code') or r['team'],sport),player=r['player'],status=r['status'])
                             for r in reports if r['status'].casefold() not in {'active','healthy'}]
         uncertain = [r['player']+' ('+r['status']+')' for r in reports if r['status'].casefold() not in OUT|{'active','healthy'}]
         info['uncertain'] = uncertain
         # Don't carry an Out tag past a supplied return date for a later game.
         def still_out(report):
+            if sport == 'NBA':
+                return nba_still_out(report, snapshot['commence_time'])
             value = report.get('return_date')
             if not value:return True
             try:return pd.Timestamp(value).date()>pd.Timestamp(snapshot['commence_time']).date()

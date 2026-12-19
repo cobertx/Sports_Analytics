@@ -10,26 +10,20 @@ import pandas as pd
 
 from models.Player_Stats.Usage_Opportunity.distributions import UsageOpportunityForecast
 from models.Player_Stats.Usage_Opportunity.historical_data import (
-    TEAM_ALIASES, UsageHistoryRepository, eligible_history_pair, identity_name, match_player, PlayerHistoryIndex,
+    UsageHistoryRepository, eligible_history_pair, identity_name, match_player, PlayerHistoryIndex,
 )
 from models.Player_Stats.Usage_Opportunity.markets import market_spec, prop_key
 from models.Player_Stats.Usage_Opportunity.nba_model import simulate_nba
 from models.Player_Stats.Usage_Opportunity.prediction_service import UsageMarketForecast
 from models.replay import input_digest
-from sports_analytics.availability import OUT
+from sports_analytics.availability import AvailabilityStore, OUT, nba_reports, nba_still_out, nba_team_code as team_code
 from sports_analytics.data import DataSourceError
-from sports_analytics.nba_markets import NBA_TEAM_CODES
 from sports_analytics.result_cache import load_json, save_json
 
 from .config import RotationConfig
 from .rotation import draw_rotation
 
 ROOT = Path(__file__).resolve().parents[3] / "data/modeling/player_stats/playing_time_rotation"
-
-
-def team_code(name):
-    code = NBA_TEAM_CODES.get(name, name)
-    return TEAM_ALIASES["NBA"].get(code, code)
 
 
 class RotationMarketForecast(UsageMarketForecast):
@@ -64,7 +58,16 @@ class PlayingTimeRotationMarketService:
                                        [snapshot["home_team"], snapshot["away_team"]], refresh)
 
     def _availability_packet(self, snapshot):
-        return self.availability.load(snapshot) if self.availability is not None else (None, None)
+        if self.availability is None:
+            return None, None
+        packet, error = self.availability.load(snapshot)
+        if packet and not error and isinstance(self.availability, AvailabilityStore):
+            # A live refresh can finish after the scan cutoff. It must neither
+            # replace a valid pre-cutoff report nor leak into this rotation.
+            cutoff = min(pd.Timestamp(snapshot[key]) for key in ("pulled_at", "commence_time"))
+            if pd.Timestamp(packet["fetched_at"]) > cutoff:
+                return self.availability.at_cutoff(snapshot, minutes=30)
+        return packet, error
 
     def _availability(self, snapshot, cutoff, clubs):
         packet, error = self._availability_packet(snapshot)
@@ -72,28 +75,15 @@ class PlayingTimeRotationMarketService:
         fetched = pd.to_datetime((packet or {}).get("fetched_at"), errors="coerce", utc=True)
         if error or pd.isna(fetched) or fetched > cutoff:
             return {}
-        game_date = pd.Timestamp(snapshot["commence_time"]).date()
-        latest = {}
-        for report in packet["reports"]:
-            club = team_code(report.get("team_code") or report["team"])
-            published = pd.to_datetime(report.get("reported_at"), errors="coerce", utc=True)
-            if club not in clubs or pd.isna(published) or published > cutoff or published > fetched:
-                continue
-            key = (club, identity_name(report["player"]))
-            previous = latest.get(key)
-            status = report["status"].casefold()
-            if previous is None or published > previous[0]:
-                latest[key] = (published, {status}, report)
-            elif published == previous[0]:
-                previous[1].add(status)
         reports, excluded = [], []
-        for (club, player), (_, statuses, report) in sorted(latest.items()):
-            if len(statuses) != 1 or statuses & {"active", "healthy"}:
+        for report in sorted(nba_reports(packet, clubs), key=lambda r: (r["team_code"], identity_name(r["player"]))):
+            club = report["team_code"]
+            status = report["status"].casefold()
+            if status in {"active", "healthy"}:
                 continue
             reports.append(dict(team=club, player=report["player"], status=report["status"]))
-            return_date = pd.to_datetime(report.get("return_date"), errors="coerce")
-            if statuses & OUT and (pd.isna(return_date) or return_date.date() > game_date):
-                excluded.append([club, player])
+            if status in OUT and nba_still_out(report, snapshot["commence_time"]):
+                excluded.append([club, identity_name(report["player"])])
         return dict(rotation=True, fetched_at=packet["fetched_at"], injuries=reports, excluded=excluded)
 
     def _roster(self, players, clubs):

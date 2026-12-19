@@ -18,6 +18,25 @@ from check_kalshi import components
 
 
 class SummaryFilteringChecks(TestCase):
+    def test_nba_summary_prices_only_fanduel_and_rechecks_edge(self):
+        from models.Game_Outcome.PPP.PPP import fair_american_odds
+        saved = bundle()
+        saved['sport'] = 'NBA'
+        target = dict(market_key='alternate_totals',line=211.5,selection='Over')
+        rows = [dict(target=target,index=i,side=None,provider=provider,implied=.78,category='Game Lines')
+                for i,provider in enumerate(['FanDuel','DraftKings'])]
+        def run(edge):
+            priced = [dict(row,probability=.86,model_odds=fair_american_odds(.86),edge=.08) for row in rows]
+            with patch('sports_analytics.summary_filtering.prepare_forecast',return_value=(rows,{})), \
+                 patch('sports_analytics.summary_filtering.calculate',return_value=dict(rows=priced,errors=[])):
+                return calculate_filter(saved,['PPP'],['WHP'],dict(probability=.8,edge=edge),Mock(),Mock(),
+                                        use_current_history=False)['matches']
+        quotes = {m['provider']:m for m in run(.01)}
+        self.assertEqual(quotes['DraftKings']['probability'],.86)
+        self.assertAlmostEqual(quotes['FanDuel']['probability'],.82)
+        self.assertAlmostEqual(quotes['FanDuel']['model_odds'],fair_american_odds(.82))
+        self.assertEqual([row['provider'] for row in run(.04)],['DraftKings'])
+
     def test_all_methods_reuse_one_quote_preparation(self):
         from sports_analytics import market_summary
         with patch.object(market_summary,'entries',wraps=market_summary.entries) as entries:

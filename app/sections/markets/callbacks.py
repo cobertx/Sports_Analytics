@@ -2,6 +2,7 @@
 
 from copy import copy
 from datetime import date
+from functools import partial
 import hashlib
 import json
 from uuid import uuid4
@@ -15,6 +16,8 @@ from sports_analytics.page_cache import forecast_revision
 from sports_analytics.player_history_refresh import refresh_live_history
 from sports_analytics.filter_jobs import request_key
 from sports_analytics.nba_markets import NBA_CATEGORIES
+from sports_analytics.nba_quick_audit import comparable_band
+from sports_analytics import nba_quick_probability
 from sports_analytics.ncaaf_forecast_service import NCAAFMarketForecastService
 from models.season_weights import POLICY_VERSION
 from app.sections.markets.market_view import CATEGORIES, game_header, latest_pull_text, market_sections
@@ -22,7 +25,7 @@ from app.sections.markets.market_navigation import market_game_id, market_game_s
 from app.shell.navigation import scoped_callback
 from app.sections.markets.mispricing import (
     ALL_PROBABILITIES, FILTER_CATEGORY, consensus_rankings, criteria_values, filter_context,
-    quick_progress, rank_markets, results as mispricing_results, run_forecasts, selected_methods,
+    prioritize_probability, quick_progress, rank_markets, results as mispricing_results, run_forecasts, selected_methods,
 )
 from app.sections.markets import quick_filter_monitor, quick_methods, quick_visibility
 from sports_analytics.display_time import format_eastern
@@ -436,7 +439,10 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
         forecasts={method:result[1] for method,result in evaluated.items()}
         ranked=quick_methods.consensus(rankings,assignments,snapshot['rows'],criteria,
             lambda item:(item['row']['market_key'],item['row']['subject'],item['row']['selection'],str(item['row']['line'])),
-            consensus_rankings,prompt_criteria=request.get('prompt_criteria'))
+            partial(consensus_rankings, nba_fanduel=sport == 'NBA'),prompt_criteria=request.get('prompt_criteria'))
+        if sport == 'NBA':
+            ranked['probability_policy'] = nba_quick_probability.POLICY
+            prioritize_probability(ranked, criteria)
         context=[location_hash,selection]
         previous=previous_history if previous_history and previous_history.get('context')==context else {}
         history=dict(context=context,filter_key=request,game=dict(previous.get('game',{})),player=dict(previous.get('player',{})),weighting_policy=POLICY_VERSION)
@@ -453,6 +459,12 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
                 errors.append('CollegeFootballData returned HTTP 429. This scan used the saved history that was available.')
         injuries=availability_note(*(record[0] for record in forecasts.values()))
         if injuries:errors.append(injuries)
+        if sport == 'NBA' and ranked['matches'] and hasattr(filtered_results_service, 'nba_history'):
+            ranked['prior_results'] = filtered_results_service.nba_history(source, ranked, criteria)
+            for item in ranked['matches']:
+                band = comparable_band(item, ranked['prior_results'])
+                if band:
+                    item['prior_band'] = band
         if ranked['evaluated'] or not ranked['unavailable']:
             if report:report(95,'Saving filtered selections')
             try:

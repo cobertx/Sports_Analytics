@@ -18,7 +18,7 @@ from app.sections.backtesting.backtesting_view import find_model
 from app.sections.markets import quick_methods
 from models.Player_Stats.Playing_Time_Rotation import PlayingTimeRotationMarketService, RotationConfig
 from models.Player_Stats.Playing_Time_Rotation.rotation import draw_rotation, project_minutes
-from models.Player_Stats.Usage_Opportunity.historical_data import eligible
+from models.Player_Stats.Usage_Opportunity.historical_data import eligible, eligible_history_pair
 from scripts.callback_fixtures import callback_functions
 from sports_analytics.backtesting_service import BacktestingService
 from sports_analytics.data import DataSourceError
@@ -72,6 +72,30 @@ class PlayingTimeRotationChecks(TestCase):
         self.assertTrue(((minutes >= 0) & (minutes <= 48)).all())
         self.assertTrue((rotation.minutes["BOS0"] == 0).any())
         self.assertTrue((rotation.minutes["BOS0"] > 0).any())
+
+    def test_missing_team_minutes_use_both_published_player_boxes(self):
+        stats = ["pts", "fgm", "ftm"]
+        totals = self.players.groupby(["game_id", "team"])[stats].sum()
+        boxes = self.teams.drop(columns=["fgm", "ftm"]).join(totals, on=["game_id", "team"])
+        expected = self.service.forecast(self.snapshot).forecasts["BOS Player 0", "player_points"]
+        # Current ESPN team rows can lack the entire column, or only this
+        # season's values when concatenated with an older NBA Stats season.
+        for partial in (boxes.drop(columns="min"), boxes.assign(min=pd.NA)):
+            self.repository.load.return_value = self.players, partial
+            recovered = self.service.forecast(self.snapshot).forecasts["BOS Player 0", "player_points"]
+            self.assertEqual(recovered.diagnostics["rotation_games"], 13)
+            np.testing.assert_array_equal(recovered.probabilities, expected.probabilities)
+            self.assertTrue("min" not in partial or partial["min"].isna().all())
+
+        last = self.players.game_id.iloc[-1]
+        delayed = self.players.copy()
+        delayed.loc[delayed.index[-1], "available_at"] = self.cutoff
+        missing = boxes.drop(columns="min")
+        for players, teams in [(delayed, missing), (self.players, missing.iloc[:-1]),
+                               (self.players, missing.assign(pts=missing.pts + 1))]:
+            self.repository.load.return_value = players, teams
+            _, inputs = eligible_history_pair(self.repository, "NBA", self.snapshot["commence_time"], [], self.cutoff)
+            self.assertTrue(inputs.loc[inputs.game_id.eq(last), "min"].isna().all())
 
     def test_prop_distribution_cache_and_cutoff(self):
         result = self.service.forecast(self.snapshot)

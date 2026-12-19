@@ -57,9 +57,25 @@ def layout():
                                                    placeholder="Loading statistics...", clearable=False)),
                     field("Baseline window", dcc.Dropdown(id="window", options=[{"label": f"{n} games", "value": n} for n in (3, 5, 10)],
                                                          value=5, clearable=False)),
-                    field('History range', dcc.Dropdown(id='historical-range', value='all', clearable=False,
-                        options=[dict(label='All saved games',value='all'),dict(label='Selected season and phase',value='selected')])),
+                    html.Div([
+                        html.Div(field('History range', dcc.Dropdown(id='historical-range', value='all', clearable=False,
+                            options=[dict(label='All saved games',value='all'),dict(label='Selected season and phase',value='selected')])),
+                            id='history-range-field'),
+                        html.Div(field('Detailed history', dcc.Dropdown(id='historical-view', value='primary',
+                            options=[dict(label='Selected season',value='primary')], clearable=False, searchable=False)),
+                            id='historical-view-field', hidden=True),
+                    ]),
                 ], className="analysis-filters"),
+                html.Section([
+                    field("Same-position teammate", dcc.Dropdown(
+                        id="historical-absence", options=[], value=None,
+                        placeholder="All games", clearable=True, searchable=True)),
+                    html.Div([
+                        html.Strong(id="historical-absence-summary"),
+                        html.Span(id="historical-absence-baseline"),
+                        html.Small(id="historical-absence-note"),
+                    ], role="status", **{"aria-live": "polite"}),
+                ], id="historical-absence-field", hidden=True, className="panel history-availability"),
                 html.Div([
                     html.Div([html.Div() for _ in range(3)],className='history-skeleton-cards'),
                     html.Div([html.Span(className='action-spinner', **{'aria-hidden':'true'}),
@@ -92,6 +108,10 @@ def layout():
                                          sort_action="native", filter_action="native",
                                          style_table={"overflowX": "auto"},
                                          style_cell=table_cell(minWidth='95px'),
+                                         style_data_conditional=[{
+                                             "if": {"filter_query": '{teammates_out} contains "Out · "'},
+                                             "backgroundColor": "#302a20", "color": "#f6c667",
+                                         }],
                                          style_header=table_header(),
                                          style_filter=table_filter()),
                 ], className="panel table-panel"),

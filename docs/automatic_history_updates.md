@@ -18,6 +18,24 @@ Inspect `data/cache/history_updates.json` or the dashboard's `/api/history-updat
 
 ## NBA source coverage
 
+NBA FanDuel Quick Filtering uses the same saved price as the quote being evaluated.
+For half-point game spreads, totals and player Overs, let p be the lowest selected
+method probability and q the implied probability of the quoted American odds.
+The filter uses min(p, (p + q) / 2) and subtracts q for edge. This keeps half of
+a positive model gap. An 86% estimate at 76% implied becomes 81% with a 5 percentage
+point edge. The price includes the bookmaker margin. This adjustment does not establish
+fair odds or guarantee the displayed hit rate. No method refit or price request is needed.
+Raw method probabilities and the original snapshots remain available.
+
+Earlier saved selections are rescored for the historical comparison before filtering
+and removing repeats. Rates next to individual results group estimates in five
+percentage point ranges by market family and method set. Each game counts equally.
+Previously unsaved lines are missing from this comparison, and model inputs can change.
+
+NBA team boxes from ESPN can omit minutes. Usage & Opportunity, Opponent-Adjusted Matchup, Pace & Game Environment, Playing-Time Rotation and Injury & Lineup Adjustment share the same pregame check. Before selecting a player or team, they reconcile the two eligible team boxes with published player points, made field goals, made free throws and rounded minutes. Both sides must support the same duration. Regulation accounts for 240 team minutes and each overtime adds 25. A recovered value becomes usable only after the last required box is available. Supplied minutes stay intact. Incomplete games cannot supply inferred minutes. Check the last usable team game as well as the last player appearance when investigating stale forecasts.
+
+For NBA availability, ESPN club codes such as GS, NY, NO, SA and UTAH map to the same teams as the box scores. The most recent published status in the eligible packet supersedes older entries. Conflicting reports at the same timestamp cannot establish an absence. A calendar return date is compared with the Eastern tipoff date, including games scheduled after midnight UTC. An out designation can remove a prop or change available minutes. A game-level scoring adjustment still requires enough comparable prior games.
+
 Current-season box history starts with the ESPN SportsDataverse release. The updater also checks the recent ESPN scoreboard and fills pending archive releases with final box scores. Both team scores must agree with the final game header. Player boxes require matching scoring and shooting totals before the appearances can enter history. If the NBA identity registry's primary URL fails, the loader checks its mirror before falling back to ESPN IDs. The usual completeness checks protect saved appearances and first-seen availability. NBA EPA additionally requires the possession and play-by-play archives and can lag the box-score methods when events are still unpublished or fail reconciliation.
 
 ## NFL source coverage
