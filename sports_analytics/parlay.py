@@ -14,12 +14,16 @@ from models.season_weights import POLICY_VERSION
 def quote_key(snapshot,row,index):
     identity = [snapshot.get('sport','NFL'),str(snapshot.get('game_id',snapshot.get('event_id',''))),
                 snapshot.get('pulled_at'),index,row]
+    if snapshot.get('bookmaker') == 'draftkings':
+        identity.insert(0, 'draftkings')
     return sha256(json.dumps(identity,sort_keys=True,allow_nan=False).encode()).hexdigest()[:32]
 
 
 def selection_key(snapshot,row):
     identity = [snapshot['sport'],str(snapshot['game_id']),row['market_key'].removesuffix('_alternate'),
                 row['subject'],row['selection'],row['line']]
+    if snapshot.get('bookmaker') == 'draftkings':
+        identity.insert(0, 'draftkings')
     return sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()[:32]
 
 

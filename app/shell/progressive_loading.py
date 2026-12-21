@@ -77,12 +77,12 @@ def register(app):
         Input('entity', 'value'), Input('metric', 'value'), Input('market-url', 'hash'),
         Input('sport', 'value'), Input('entity-type', 'value'))
 
-    app.clientside_callback('''function(hash,selection,category,method,player,history){
-        return window.dash_clientside.market_transition.market_guard(hash,selection,category,method,player,history);
+    app.clientside_callback('''function(hash,selection,category,method,player,history,scope){
+        return window.dash_clientside.market_transition.market_guard(hash,selection,category,method,player,history,scope);
     }''', Output('market-game-detail', 'className'), Input('market-url', 'hash'),
         Input('market-snapshot', 'value'), Input('market-category', 'value'),
         Input('market-forecast-method', 'value'), Input('player-forecast-method', 'value'),
-        Input('market-forecast-history', 'data'))
+        Input('market-forecast-history', 'data'), Input('market-category-scope','data'))
     for provider in ('kalshi', 'polymarket'):
         app.clientside_callback('''function(hash,selection,category,view,quotes){
             return window.dash_clientside.market_transition.quote_guard('''+repr(provider)+''',hash,selection,category,view,quotes);

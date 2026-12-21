@@ -47,7 +47,7 @@ def _backtests(service, route, sport):
                       for run in runs[:8]])
 
 
-def _markets(schedule, markets, sport, page, game=None):
+def _markets(schedule, markets, sport, page, game=None, provider="FanDuel"):
     if game:
         service = markets[sport]
         options = service.snapshot_options(game)
@@ -58,7 +58,7 @@ def _markets(schedule, markets, sport, page, game=None):
         if not saved or str(saved['game_id']) != game:
             return
         return dict(kind='game', title=f"{sport} · {saved['away_team']} at {saved['home_team']}",
-                    note='Latest saved FanDuel lines · '+format_eastern(saved['pulled_at']),
+                    note=f'Latest saved {provider} lines · '+format_eastern(saved['pulled_at']),
                     columns=['Market','Selection','Line','Odds'],
                     rows=[[row['market'], row['selection'], row.get('line'), row.get('odds')]
                           for row in saved['rows'][:8]])
@@ -93,7 +93,7 @@ def _exchange(pages, match):
                        game['title'],len(game['events'])] for game in games[:8]])
 
 
-def register(app, schedule, markets, backtesting, pages):
+def register(app, schedule, markets, backtesting, pages, draftkings=None):
     season = app.layout['season'].value
 
     @app.server.post(app.config.routes_pathname_prefix + '_dashboard/first')
@@ -117,8 +117,10 @@ def register(app, schedule, markets, backtesting, pages):
                 result = _exchange(pages, match)
                 if not result and not match[3]:
                     result = _markets(schedule, markets, match[1].upper(), match[2]+'-market')
+            elif match := re.fullmatch(r'#(nba|nfl|ncaaf)-draftkings-(?:market|game-(\d+))', route):
+                result = _markets(schedule, draftkings or {}, match[1].upper(), 'games', match[2], 'DraftKings')
             elif match := re.fullmatch(
-                    r'#(nba|nfl|ncaaf)-(games|game-(\d+)|market-summary|arbitrage-opportunities|(?:draftkings|betmgm)-market)', route):
+                    r'#(nba|nfl|ncaaf)-(games|game-(\d+)|market-summary|arbitrage-opportunities|betmgm-market)', route):
                 result = _markets(schedule, markets, match[1].upper(), match[2], match[3])
         except (DataSourceError, OSError, sqlite3.Error, KeyError, TypeError, ValueError, IndexError):
             # The normal scoped callbacks own refreshes and source errors.

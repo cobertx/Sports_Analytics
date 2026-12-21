@@ -12,7 +12,7 @@ and [EPA guide](models/Game_Outcome/EPA/EPA_Implementation_Guide.pdf), plus the
 windows, minimum game counts, new-season carryover, formulas, calibration and
 saved-model behavior. The source research PDFs are retained separately.
 
-Each sport's left toolbar groups **FanDuel**, **Kalshi**, **Polymarket**, **Market Summary** and **Filtered Results** under **Market Data**. **Historical Data** opens nested **Team Statistics** and **Player Statistics** pages for NBA/NFL (NCAAF's standard menu has Team Statistics). These pages contain the historical filters, charts, career histories, and game log. **Backtesting** opens a model overview and nested model pages. Switching pages preserves the historical controls. Historical subpages use `#historical-team` and `#historical-player`, apply to the selected sport tab, and support browser back/forward navigation.
+Each sport's left toolbar groups **FanDuel**, **DraftKings**, **BetMGM**, **Kalshi**, **Polymarket**, **Market Summary** and **Filtered Results** under **Market Data**. **Historical Data** opens nested **Team Statistics** and **Player Statistics** pages for NBA/NFL (NCAAF's standard menu has Team Statistics). These pages contain the historical filters, charts, career histories, and game log. **Backtesting** opens a model overview and nested model pages. Switching pages preserves the historical controls. Historical subpages use `#historical-team` and `#historical-player`, apply to the selected sport tab, and support browser back/forward navigation.
 
 NBA player forecasts include **Playing-Time Rotation (PTR)**. It simulates box-score
 opportunities from 240-minute team rotations and reports projected minutes and
@@ -169,7 +169,7 @@ props, pushes, ambiguous matches and unsupported lines. A lower Brier score
 means a smaller average squared probability error.
 
 **Filtered Results** (`#nba-filtered-results`, `#nfl-filtered-results`, `#ncaaf-filtered-results`)
-collects every qualifying selection from completed FanDuel and Kalshi Quick Filtering
+collects every qualifying selection from completed FanDuel, DraftKings, Kalshi and Polymarket Quick Filtering
 runs, including the top three and remaining matches. Reports persist in
 `data/cache/filtered_results.sqlite3`. The page reads local data only and sorts by
 calculated probability descending, then edge descending. Optional controls recheck
@@ -183,14 +183,29 @@ latest view. Games disappear at their scheduled start, while their reports remai
 saved. New Quick Filtering runs save automatically; earlier unsaved runs need to
 be rerun once. Refreshing this page does not spend credits or recalculate models.
 
-**DraftKings** in **Market Data** has a dedicated game browser for NBA, NFL and
-NCAAF. **Pull DraftKings** requests moneyline, spreads, totals, and available
-standard and alternate player props using the existing Odds API connection.
-The pull displays its credit estimate and saves a separate CSV archive under
-`data/market_data/draftkings/`. Use the **Saved snapshot** selector to
-reopen saved prices. Selected games show collapsible markets with the same odds
-and model columns as FanDuel and Kalshi. Game and player models, charts, and
-Quick Filtering use the selected snapshot.
+**DraftKings** in **Market Data** shares the FanDuel game browser for NBA,
+NFL and NCAAF. **Get free lines** on a card or game page reads a public
+[odds-fetcher league file](https://github.com/kevbowl/odds-fetcher) over HTTPS.
+The publisher collects The Odds API data. The dashboard downloads static JSON
+without an API account, key or credits. The file is reused for 90 seconds per
+league. Only matching pregame DraftKings moneylines, spreads and totals with
+valid two-sided prices updated within 30 minutes are saved. The file can lag,
+omit markets or be unavailable. A failed refresh never triggers a paid request.
+
+**Full markets** on a DraftKings game page explicitly requests The Odds API
+package with player props and alternate lines using configured keys. It costs up
+to 27 credits for NBA or 31 for NFL and NCAAF. **Saved snapshot** distinguishes
+free game lines from full pulls. Free snapshots use the source quote time.
+Previous full pulls remain available separately in `data/market_data/draftkings/`.
+
+The game page groups standard and alternate lines by team or player. NBA has
+separate stat tabs including Combos and Defense. Football has Passing, Receiving,
+Rushing and TD Scorer tabs. Tabs appear when the snapshot contains those quotes.
+Use **Mispricing Filter** for criteria and Quick Filtering. The NBA FanDuel price
+adjustment and its historical hit rates remain specific to FanDuel.
+Game links such as `#nba-draftkings-game-123` restore DraftKings selections
+separately from FanDuel. Browsing saved quotes uses no Odds API credits.
+Quick Filtering uses the selected snapshot.
 
 **BetMGM** in **Market Data** supports NBA, NFL and NCAAF. **Pull BetMGM** uses the
 configured Odds API keys to fetch moneyline, spread, total and available player
@@ -232,13 +247,13 @@ timestamps across browser requests so unchanged results can be reused.
 Choose PPP/EPA/ELO for game outcomes or WHP/UO/OAM/PGE for player props.
 NBA player props also include PTR. Exchange buying prices are also shown in cents.
 Saved sportsbook quotes load without spending credits. **Pull Live Markets** refreshes all
-providers and shows the combined estimated cost of the FanDuel, DraftKings and BetMGM requests.
-Kalshi and Polymarket use public data. Each individual source pull refreshes only that
-source and retain the other saved quotes.
-FanDuel displays the estimated maximum before the pull: 13 API credits for NBA or
-17 for NFL/NCAAF; the final charge depends on the markets returned. Exchange buttons
-show 0 Odds API credits. A source without a matching event is disabled until the game
-list is refreshed and a match is found. Failed individual pulls retain saved quotes.
+providers. Only FanDuel and BetMGM use credits here, up to 40 combined for NBA
+or 48 for NFL and NCAAF. The final charge depends on the markets returned.
+**Pull DraftKings** uses the same free game lines as the game page. Kalshi
+and Polymarket also use public data. Each individual source pull refreshes
+only that source and retains the other saved quotes. Failed individual pulls
+retain saved quotes. A failed public DraftKings refresh also keeps its saved
+quotes during a combined pull.
 **Recalculate estimates** reruns the selected methods without
 pulling odds. Each method runs once for the combined game rather than once per provider.
 The parallel **Quick Filtering** tab accepts separate methods, probability and edge
@@ -616,6 +631,7 @@ ODDS_API_KEY=your_primary_api_key_here
 ODDS_API_KEY_2=your_backup_api_key_here
 ODDS_API_KEY_3=your_second_backup_api_key_here
 ODDS_API_KEY_4=your_third_backup_api_key_here
+ODDS_API_KEY_5=your_fourth_backup_api_key_here
 ```
 
 Backup keys are optional. The app tries configured keys in order, moving to the next key when the provider explicitly reports `OUT_OF_USAGE_CREDITS` or a saved balance shows zero remaining credits. It rechecks an exhausted allowance through the free sports endpoint after five minutes so it can use replenished credits. A quota error that may have incurred a charge stops the pull, as does exhaustion of all configured allowances. Identical key values are counted once. Raw credentials stay on the server. [The Odds API error codes](https://the-odds-api.com/liveapi/guides/v4/api-error-codes.html#out-of-usage-credits)
@@ -736,12 +752,12 @@ Schedules load only while FanDuel Market is selected, refresh every five minutes
 
 ## Parlay analysis slip
 
-In any saved FanDuel game, click **Market odds** to add/remove a leg in the
-bottom-docked parlay slip. Each leg shows market implied probability, default
+In a saved FanDuel or DraftKings game, click **Market odds** to add or remove
+a leg. Each book has a separate parlay slip. Each leg shows market implied probability, default
 PPP/WHP probability and fair odds. The footer shows leg count and combined
 market/calculated odds and probabilities. Collapse, individual removal, Clear
 all and browser-session persistence are included. Same-game combinations are
-explicitly labeled independent-leg estimates, not a FanDuel SGP quote.
+explicitly labeled as independent-leg estimates.
 See [pricing, push handling and limitations](docs/PARLAY.md).
 
 ## Run locally

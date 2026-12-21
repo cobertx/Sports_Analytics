@@ -64,7 +64,7 @@ def slip_contents(legs):
     if summary['conflict']:
         notes.append(html.P('Conflicting selections: no outcome wins every leg. Remove opposing selections to price this combination.',className='parlay-conflict',role='alert'))
     if summary['same_game']:
-        notes.append(html.P('Same-game price and probability are independent-leg estimates. FanDuel correlation-adjusted SGP pricing is not available from these individual quotes.',className='parlay-assumption'))
+        notes.append(html.P('Same-game price and probability are independent-leg estimates. Sportsbook correlation-adjusted SGP pricing is not available from these individual quotes.',className='parlay-assumption'))
     else:
         notes.append(html.P('Combined odds multiply individual decimal odds. Calculated probability assumes independent legs.',className='parlay-assumption'))
     if summary['missing_models']:

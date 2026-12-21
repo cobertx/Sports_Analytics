@@ -11,18 +11,20 @@ from dash import Input, Output, State, ctx, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 from flask import has_request_context
 from sports_analytics.data import DataSourceError
+from sports_analytics.draftkings_public import PUBLIC_SOURCE
 from sports_analytics.history_freshness import current_analysis_snapshot, saved_nba_history
 from sports_analytics.page_cache import forecast_revision
 from sports_analytics.player_history_refresh import refresh_live_history
 from sports_analytics.filter_jobs import request_key
 from sports_analytics.nba_markets import NBA_CATEGORIES
+from sports_analytics.nfl_markets import SPORTSBOOK_NAMES
 from sports_analytics.nba_quick_audit import comparable_band
 from sports_analytics import nba_quick_probability
 from sports_analytics.ncaaf_forecast_service import NCAAFMarketForecastService
 from models.season_weights import POLICY_VERSION
 from app.sections.markets.market_view import CATEGORIES, game_header, latest_pull_text, market_sections
-from app.sections.markets.market_navigation import market_game_id, market_game_sport, remembered_market
-from app.shell.navigation import scoped_callback
+from app.sections.markets.market_navigation import market_bookmaker, market_prefix, market_game_id, market_game_sport, remembered_market
+from app.shell.navigation import full_market_label, sportsbook_labels, scoped_callback
 from app.sections.markets.mispricing import (
     ALL_PROBABILITIES, FILTER_CATEGORY, consensus_rankings, criteria_values, filter_context,
     prioritize_probability, quick_progress, rank_markets, results as mispricing_results, run_forecasts, selected_methods,
@@ -44,7 +46,14 @@ from app.sections.parlay.callbacks import register as register_parlay
 
 
 def register(app, market_services, game_services, player_services, *, ncaaf_model_data,
-             availability_service, market_page_tasks, filter_jobs, filtered_results_service):
+             availability_service, market_page_tasks, filter_jobs, filtered_results_service, draftkings_services=None):
+    books = {'fanduel': market_services, 'draftkings': draftkings_services or {}}
+    def book_service(location, sport):
+        service = books[market_bookmaker(location)].get(sport)
+        if service is None:
+            raise PreventUpdate
+        return service
+
     app.clientside_callback('''function(page,history,hash,snapshot,category){
         return page!=='market'||category==='Mispricing'||category==='Additional Information'||!history||!history.pending||
             JSON.stringify(history.context)!==JSON.stringify([hash,snapshot]);
@@ -54,13 +63,26 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
     app.clientside_callback('function(hash,sport,page){return window.dash_clientside.market_transition.select(hash,sport,page);}',
         Output('sport','value'),Output('workspace-page','value'),Input('market-url','hash'),State('sport','value'),State('workspace-page','value'))
 
-    app.clientside_callback('''function(hash){const m=/^#(nba|nfl|ncaaf)-game-[0-9]+$/.exec(hash||''),sport=m?.[1]||'nfl';
-        return ['#'+sport+'-games','FanDuel only ? Up to '+({nba:13,nfl:17,ncaaf:17}[sport])+' credits per new pull'];}''',
-        Output('market-back-link','href'),Output('market-detail-credit','children'),Input('market-url','hash'))
+    # List and slip need to refresh on a book change, not every game or tab.
+    app.clientside_callback("""function(hash,previous){
+        const route=window.dash_clientside.market_transition.route(hash);
+        const book=route?.bookmaker||'fanduel';
+        return route?.provider==='market'&&book!==previous?book:window.dash_clientside.no_update;
+    }""", Output('market-bookmaker','data'), Input('market-url','hash'), State('market-bookmaker','data'))
+
+    detail_labels = {f'#{market_prefix(sport, book)}-game-': (*sportsbook_labels(sport, book),
+                     "Get free lines" if book == "draftkings" else "Pull Live Markets", full_market_label(sport))
+                     for sport in market_services for book in books}
+    app.clientside_callback('''function(hash){
+        const labels='''+json.dumps(detail_labels)+''';
+        const prefix=(hash||'').replace(/[0-9]+$/, '');
+        return labels[prefix]||labels['#nfl-game-'];
+    }''',Output('market-back-link','href'),Output('market-detail-credit','children'),
+        Output('market-detail-pull','children'),Output('market-detail-full','children'),Input('market-url','hash'))
 
     quick_methods.register_controls(app,'market')
     app.clientside_callback('''function(hash,previous,saved){const no=window.dash_clientside.no_update;
-        const route=window.dash_clientside.market_navigation.route(hash),entry=route&&window.dash_clientside.market_navigation.entry(saved,route.sport);
+        const route=window.dash_clientside.market_navigation.route(hash),entry=route&&window.dash_clientside.market_navigation.entry(saved,route.sport,route.bookmaker);
         if(!route)return [no,no];
         const options=route.sport==='NBA'?${nba}:${other};
         const allowed=value=>options.some(option=>option.value===value);
@@ -83,8 +105,10 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
         if page!='market' or sport not in market_services:raise PreventUpdate
         if not game_id or market_game_sport(location_hash)!=sport:
             return {"display":"block"},{"display":"none"},no_update,no_update,no_update,no_update
+        bookmaker = market_bookmaker(location_hash)
         triggered = set(ctx.triggered_prop_ids)
         current_game = previous_context if (previous_context and previous_context.get('sport') == sport
+                                            and previous_context.get('bookmaker','fanduel') == bookmaker
                                             and str(previous_context.get('id')) == game_id) else None
         navigating = triggered <= {'market-url.hash','workspace-page.value','nav-market.data'}
         from_list = (list_style or {}).get("display") == "block"
@@ -93,6 +117,7 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
 
         pulled_snapshot = None
         if ("market-refresh-signal.data" in triggered and refreshed
+                and refreshed.get("bookmaker","fanduel") == bookmaker
                 and refreshed.get("sport", "NFL") == sport and str(refreshed.get("game_id")) == game_id):
             pulled_snapshot = refreshed.get("snapshot")
         game = next((game for game in (games or []) if str(game["id"]) == game_id), None)
@@ -100,10 +125,16 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
         # during refresh. Keep the open game and its snapshot scoped to the URL.
         if current_game and not game and not pulled_snapshot and not from_list:
             return (no_update,)*6
-        service = market_services[sport]
+        service = book_service(location_hash, sport)
         snapshots = service.snapshot_options(game_id) if hasattr(type(service), "snapshot_options") else service.history(game_id)
-        options = [{"label": format_eastern(item["pulled_at"]),
-                    "value": item.get("csv_file", item["pulled_at"])} for item in snapshots]
+        def snapshot_label(item):
+            stamp = format_eastern(item["pulled_at"])
+            if bookmaker != "draftkings":
+                return stamp
+            return stamp + (" · Free game lines" if item.get("source") == PUBLIC_SOURCE else " · Full markets")
+
+        options = [{"label": snapshot_label(item), "value": item.get("csv_file", item["pulled_at"])}
+                   for item in snapshots]
         available = {option['value'] for option in options}
         # Card pulls affect the archive while detail controls are offscreen.
         # Advance to a newly saved pull on reentry and preserve an older
@@ -122,48 +153,70 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
                 "home": {"name": saved["home_team"], "abbreviation": saved.get("home_abbreviation", "HOME")},
                 "away": {"name": saved["away_team"], "abbreviation": saved.get("away_abbreviation", "AWAY")}, "time_tbd": False}
         context = {**game, "sport": sport, "token": current_game["token"] if current_game else uuid4().hex} if game else None
+        if context and bookmaker == "draftkings":
+            context["bookmaker"] = bookmaker
         remembered=remembered_market(market_return,sport,location_hash)
         restored=remembered.get('snapshot') if remembered else None
-        chosen = next((value for value in (pulled_snapshot, previous, restored) if value in available),
+        chosen = next((value for value in (pulled_snapshot, previous if current_game else None, restored) if value in available),
                       options[0]['value'] if options else None)
-        return ({"display": "none"}, {"display": "block"}, game_header(game, snapshots[0] if snapshots else None, sport), options,
+        return ({"display": "none"}, {"display": "block"}, game_header(game, snapshots[0] if snapshots else None, sport, SPORTSBOOK_NAMES[bookmaker]), options,
                 no_update if current_game and chosen == previous else chosen,
                 no_update if current_game and context == current_game else context)
 
     @app.callback(Output("market-refresh-signal", "data"),
-                  Input("market-detail-pull", "n_clicks"), State("market-detail-context", "data"),
-                  State("market-url", "hash"), State("sport", "value"), State("workspace-page", "value"),
-                  prevent_initial_call=True, running=[(Output("market-detail-pull", "disabled"), True, False)])
-    def pull_game_detail(clicks, game, location_hash, sport, page):
+                  Input("market-detail-pull", "n_clicks"), Input("market-detail-full", "n_clicks"),
+                  State("market-detail-context", "data"), State("market-url", "hash"),
+                  State("sport", "value"), State("workspace-page", "value"), prevent_initial_call=True,
+                  running=[(Output(button, "disabled"), True, False) for button in ("market-detail-pull", "market-detail-full")])
+    def pull_game_detail(clicks, full_clicks, game, location_hash, sport, page):
         game_id = market_game_id(location_hash)
-        if not clicks or sport not in market_services or market_game_sport(location_hash) != sport or page != "market" or not game_id:
+        full = bool(full_clicks) and ctx.triggered_id == "market-detail-full"
+        if (not clicks and not full) or sport not in market_services or market_game_sport(location_hash) != sport or page != "market" or not game_id:
             raise PreventUpdate
-        if not game or game.get("sport", "NFL") != sport or str(game.get("id")) != game_id:
-            return {"sport": sport, "game_id": game_id, "error": "Game information is not loaded yet. Refresh the upcoming schedule before pulling."}
+        bookmaker = market_bookmaker(location_hash)
+        if full and bookmaker != "draftkings":
+            raise PreventUpdate
+        result = dict(sport=sport, game_id=game_id, bookmaker=bookmaker)
+        if (not game or game.get("sport", "NFL") != sport or str(game.get("id")) != game_id
+                or game.get("bookmaker","fanduel") != bookmaker):
+            return {**result, "error": "Game information is not loaded yet. Refresh the upcoming schedule before pulling."}
         try:
-            snapshot = market_services[sport].pull(game, f"detail:{game_id}:{game['token']}:{clicks}")
+            service = book_service(location_hash, sport)
+            if full:
+                snapshot = service.pull_paid(game, f"full:{game_id}:{game['token']}:{full_clicks}")
+            else:
+                snapshot = service.pull(game, f"detail:{game_id}:{game['token']}:{clicks}")
         except DataSourceError as exc:
-            return {"sport": sport, "game_id": game_id, "error": str(exc), "attempt": clicks}
-        return {"sport": sport, "game_id": game_id, "snapshot": snapshot.get("csv_file", snapshot["pulled_at"]), "pulled_at": snapshot["pulled_at"]}
+            return {**result, "error": str(exc), "attempt": full_clicks if full else clicks}
+        return {**result, "snapshot": snapshot.get("csv_file", snapshot["pulled_at"]),
+                "pulled_at": snapshot["pulled_at"], "source": snapshot.get("source")}
 
     @scoped_callback(app,'market',Output("market-detail-pull-status", "children"), Input("market-refresh-signal", "data"), Input("market-url", "hash"))
     def detail_pull_status(result, location_hash):
+        if (result or {}).get('bookmaker','fanduel') != market_bookmaker(location_hash):
+            return []
         if not result or result.get("sport", "NFL") != market_game_sport(location_hash) or str(result.get("game_id")) != market_game_id(location_hash):
             return []
         if result.get("error"):
             return html.P(result["error"], className="market-pull-error")
-        return html.P("Saved new snapshot · " + format_eastern(result["pulled_at"]), className="detail-pull-success")
+        label = "Free game lines as of " if result.get("source") == PUBLIC_SOURCE else "Saved new snapshot · "
+        return html.P(label + format_eastern(result["pulled_at"]), className="detail-pull-success")
 
     def saved_snapshot(location_hash, selection):
         game_id = market_game_id(location_hash)
         if not game_id or not selection:
             return None
-        service = market_services[market_game_sport(location_hash)]
+        bookmaker = market_bookmaker(location_hash)
+        service = book_service(location_hash, market_game_sport(location_hash))
         reader = getattr(type(service), "saved_snapshot", None)
         if reader is not None:
-            return reader(service, game_id, selection)
-        return next((item for item in service.history(game_id)
-                     if item.get("csv_file", item["pulled_at"]) == selection), None)
+            snapshot = reader(service, game_id, selection)
+        else:
+            snapshot = next((item for item in service.history(game_id)
+                             if item.get("csv_file", item["pulled_at"]) == selection), None)
+        if snapshot and snapshot.get('bookmaker',bookmaker) == bookmaker:
+            return snapshot if 'bookmaker' in snapshot else {**snapshot,'bookmaker':bookmaker}
+        return None
 
     @scoped_callback(app,'market',Output("market-category", "children"), Output("market-category", "value"), Output("market-snapshot-status", "children"),
                   Output('market-category-scope', 'data'), Input("market-snapshot", "value"), Input("market-url", "hash"),
@@ -182,7 +235,7 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
                 return (no_update,) * 4
             if information_tab is not None:
                 return [information_tab], ADDITIONAL_INFORMATION, "No saved markets yet. Additional Information is available without pulling odds.", None
-            return [], None, "No saved markets yet. Use Pull Live Markets above to download a snapshot.", None
+            return [], None, "No saved markets yet. Use the pull button above to download a snapshot.", None
         available = {row["group"] for row in snapshot["rows"]}
         available.add(FILTER_CATEGORY)
         if information_tab is not None:available.add(ADDITIONAL_INFORMATION)
@@ -196,9 +249,26 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
         restored=remembered.get('category') if remembered and remembered.get('snapshot')==selection else None
         value = restored if restored in available else previous if previous in available else tabs[0].value if tabs else None
         cost = f"{snapshot['cost']} credits" if snapshot["cost"] is not None else "Cost not reported"
+        details = [html.Span(latest_pull_text(snapshot) + f" · {cost}")]
+        directory = "data/market_data"
+        if market_bookmaker(location_hash) == "draftkings":
+            directory += "/draftkings"
+            package = getattr(book_service(location_hash, sport), 'markets', {})
+            missing = snapshot.get("missing", [])
+            if snapshot.get("source") == PUBLIC_SOURCE:
+                details.append(html.Small("Public game lines from odds-fetcher. For props and alternates, select Full markets."))
+            else:
+                players = {row["subject"] for row in snapshot["rows"] if row["market_key"].startswith("player_")}
+                details.append(html.Small(f"{len(snapshot['rows'])} selections · {len(players)} players"))
+            if missing and isinstance(package, dict):
+                labels = [package.get(key, (None, key))[1] for key in missing]
+                details.append(html.Details([
+                    html.Summary(f"{len(missing)} requested markets unavailable"),
+                    html.Small("No current prices for " + ", ".join(labels) + "."),
+                ], className="snapshot-coverage"))
+        details.append(html.Small(f"Saved in {directory}", title=snapshot.get("csv_file", "Saved locally")))
         # A response for a snapshot can arrive after a different tab was clicked.
-        return tabs, no_update if value==previous else value, [html.Span(latest_pull_text(snapshot) + f" · {cost}"),
-                             html.Small("Saved in data/market_data", title=snapshot.get("csv_file", "Saved locally"))], scope
+        return tabs, no_update if value==previous else value, details, scope
 
     @app.callback(Output("market-applied-criteria", "data"), Output("market-criteria-status", "children"),
                   Output("market-category", "value", allow_duplicate=True),
@@ -213,6 +283,13 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
 
     prompt_fields,threshold_fields=quick_methods.pattern_fields('market')
 
+    def prompt_scope(location):
+        game_id = market_game_id(location)
+        if market_bookmaker(location)=='draftkings':
+            game_id = 'draftkings:'+game_id
+        return quick_methods.scope('market',market_game_sport(location),game_id)
+
+
     @scoped_callback(app,'market',Output('market-quick-prompts','children'),Input('market-quick-prompts-panel','open'),
                   Input('market-url','hash'),Input('market-snapshot','value'),Input('market-category','value'),
                   Input('workspace-page','value'))
@@ -221,7 +298,7 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
         if not opened or page!='market' or category!=FILTER_CATEGORY or not market_game_id(location_hash):return []
         snapshot=saved_snapshot(location_hash,selection)
         return quick_methods.controls('market',(snapshot or {}).get('rows',[]),
-            quick_methods.scope('market',market_game_sport(location_hash),market_game_id(location_hash)))
+            prompt_scope(location_hash))
 
     @app.callback(Output('mispricing-request','data'),Output('market-quick-status','children'),
                   Input('market-quick-filter','n_clicks'),State('market-quick-probability','value'),State('market-quick-edge','value'),
@@ -239,7 +316,7 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
             if not market_game_id(location_hash) or not selection:
                 raise ValueError('Choose a saved game snapshot before using Quick Filtering.')
             overrides=quick_methods.settings(prompt_values,prompt_ids,prompt_thresholds,threshold_ids,use_defaults,
-                quick_methods.scope('market',market_game_sport(location_hash),market_game_id(location_hash)))
+                prompt_scope(location_hash))
             request={**filter_context(location_hash,selection,methods,player_methods,criteria),**overrides,'sequence':clicks}
             if has_request_context():
                 snapshot = filtering_snapshot(location_hash, selection)
@@ -249,7 +326,7 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
                     raise DataSourceError(error)
                 request = {**request, 'job':job}
                 request = filter_jobs.tasks.track(owner,job,('market',location_hash,selection),request,
-                    provider='FanDuel',sport=snapshot['sport'],matchup=snapshot['away_team']+' at '+snapshot['home_team'],
+                    provider=SPORTSBOOK_NAMES[market_bookmaker(location_hash)],sport=snapshot['sport'],matchup=snapshot['away_team']+' at '+snapshot['home_team'],
                     methods=quick_methods.referenced_methods(methods,player_methods,overrides.get('prompt_methods',{})))
             return request, ''
         except (DataSourceError,OSError,ValueError) as exc:
@@ -403,6 +480,8 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
         game_methods=[method for method in quick_methods.game_methods(snapshot['sport']) if method in needed]
         chosen_players=[method for method in quick_methods.player_methods(snapshot['sport']) if method in needed]
         sport=snapshot['sport']
+        provider = SPORTSBOOK_NAMES[market_bookmaker(location_hash)]
+        nba_fanduel = sport == 'NBA' and provider == 'FanDuel'
         revisions,epoch=forecast_environment(sport)
         quote_key=forecast_snapshot_key(snapshot)
         source=current_analysis_snapshot(snapshot)
@@ -413,7 +492,7 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
             previous_scan = {}
 
         def evaluate(method,player):
-            key=request_key(['fanduel-method',quote_key,live_cutoff,forecast_method_revision(sport,method,method_environment)])
+            key=request_key(['sportsbook-method',provider,quote_key,live_cutoff,forecast_method_revision(sport,method,method_environment)])
             if previous_scan.get('method_keys',{}).get(method)==key:
                 cached=previous_scan.get('unavailable',{}).get(method)
                 if cached is not None:
@@ -439,9 +518,10 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
         forecasts={method:result[1] for method,result in evaluated.items()}
         ranked=quick_methods.consensus(rankings,assignments,snapshot['rows'],criteria,
             lambda item:(item['row']['market_key'],item['row']['subject'],item['row']['selection'],str(item['row']['line'])),
-            partial(consensus_rankings, nba_fanduel=sport == 'NBA'),prompt_criteria=request.get('prompt_criteria'))
-        if sport == 'NBA':
+            partial(consensus_rankings, nba_fanduel=nba_fanduel),prompt_criteria=request.get('prompt_criteria'))
+        if nba_fanduel:
             ranked['probability_policy'] = nba_quick_probability.POLICY
+        if sport == 'NBA':
             prioritize_probability(ranked, criteria)
         context=[location_hash,selection]
         previous=previous_history if previous_history and previous_history.get('context')==context else {}
@@ -459,7 +539,7 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
                 errors.append('CollegeFootballData returned HTTP 429. This scan used the saved history that was available.')
         injuries=availability_note(*(record[0] for record in forecasts.values()))
         if injuries:errors.append(injuries)
-        if sport == 'NBA' and ranked['matches'] and hasattr(filtered_results_service, 'nba_history'):
+        if nba_fanduel and ranked['matches'] and hasattr(filtered_results_service, 'nba_history'):
             ranked['prior_results'] = filtered_results_service.nba_history(source, ranked, criteria)
             for item in ranked['matches']:
                 band = comparable_band(item, ranked['prior_results'])
@@ -468,7 +548,7 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
         if ranked['evaluated'] or not ranked['unavailable']:
             if report:report(95,'Saving filtered selections')
             try:
-                filtered_results_service.save(snapshot,ranked,criteria,request=request)
+                filtered_results_service.save(snapshot,ranked,criteria,provider=provider,request=request)
             except (DataSourceError,OSError,ValueError) as exc:
                 errors.append('Quick Filtering completed, but its report was not saved: '+str(exc))
         elif report:
@@ -546,7 +626,7 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
                 methods,player_methods=selected_methods(methods,player_methods,market_game_sport(location_hash))
                 criteria=criteria_values(probability,edge)
                 overrides=quick_methods.settings(prompt_values,prompt_ids,prompt_thresholds,threshold_ids,use_defaults,
-                    quick_methods.scope('market',market_game_sport(location_hash),market_game_id(location_hash)))
+                    prompt_scope(location_hash))
             except ValueError:return changed_selection()
             expected=filter_context(location_hash,selection,methods,player_methods,criteria)
             if any((request or {}).get(key,{})!=overrides.get(key,{}) for key in ('prompt_methods','prompt_criteria')):
@@ -630,9 +710,9 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
         history = {"context": context, "view_key":view_key,"game": dict(previous.get("game", {})), "player": dict(previous.get("player", {}))}
         snapshot = saved_snapshot(location_hash, selection)
         if not snapshot:
-            return html.P("Use Pull Live Markets above to download this game's first snapshot.", className="saved-market-empty"), history
+            return html.P("Use the pull button above to download this game's first snapshot.", className="saved-market-empty"), history
         if not snapshot["rows"]:
-            return html.P("The saved response contains no FanDuel selections.", className="saved-market-empty"), history
+            return html.P(f"The saved response contains no {SPORTSBOOK_NAMES[market_bookmaker(location_hash)]} selections.", className="saved-market-empty"), history
         snapshot = {**snapshot, "sport": market_game_sport(location_hash)}
         player_method=player_method or 'WHP'
         if category!='Game' and player_method not in quick_methods.player_methods(snapshot['sport']):raise PreventUpdate

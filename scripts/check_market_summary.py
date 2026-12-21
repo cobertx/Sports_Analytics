@@ -647,7 +647,8 @@ class SummaryCallbackChecks(TestCase):
         for sport in ['NBA','NFL','NCAAF']:
             href=f'#{sport.lower()}-market-summary'
             self.assertEqual(route(href),sport)
-            self.assertEqual(self.cb['restore_game_route'](f'#{sport.lower()}-draftkings-market'),(sport,'market-summary'))
+            self.assertEqual(self.cb['restore_game_route'](f'#{sport.lower()}-draftkings-market'),(sport,'market'))
+            self.assertEqual(self.cb['restore_game_route'](f'#{sport.lower()}-draftkings-game-123'),(sport,'market'))
             self.assertEqual(self.cb['restore_game_route'](f'#{sport.lower()}-betmgm-market'),(sport,'market-summary'))
             self.assertEqual(self.cb['restore_game_route'](href),(sport,'market-summary'))
             self.assertEqual(self.cb['navigate']('market-summary',sport)[0],{'display':'none'})
@@ -666,9 +667,18 @@ class SummaryCallbackChecks(TestCase):
         self.quotes(True,quoted)
         self.fd.pull.assert_called_once();self.assertIn('summary:NFL:123:',self.fd.pull.call_args.args[1])
         self.dk.pull.assert_called_once()
+        self.dk.pull_paid.assert_not_called()
         self.mgm.pull.assert_called_once()
         self.assertEqual(self.kalshi.all_quotes.call_args.kwargs,dict(refresh=True,save=True))
         self.assertEqual(self.poly.all_quotes.call_args.kwargs,dict(refresh=True,save=True))
+
+    def test_failed_public_board_during_bulk_refresh_keeps_saved_draftkings(self):
+        previous,_=self.quotes()
+        self.dk.pull.side_effect=DataSourceError('Public file unavailable')
+        result,status=self.quotes(True,previous)
+        self.assertEqual(result['providers']['DraftKings']['snapshot'],previous['providers']['DraftKings']['snapshot'])
+        self.assertIn('Saved quotes kept',str(status))
+        self.dk.pull_paid.assert_not_called()
 
     def test_individual_pull_controls_show_costs_for_all_supported_sports(self):
         ids={getattr(c,'id',None):c for c in components(self.app.layout) if isinstance(getattr(c,'id',None),str)}
@@ -677,8 +687,10 @@ class SummaryCallbackChecks(TestCase):
             self.assertTrue(ids['summary-source-'+provider.lower()].disabled)
         for sport,cost in [('NBA',13),('NFL',17),('NCAAF',17)]:
             self.assertEqual(pull_estimate(sport,'FanDuel'),f'Estimated up to {cost} API credits')
-            self.assertEqual(pull_estimate(sport,'BetMGM'),pull_estimate(sport,'DraftKings'))
-            for provider in ('Kalshi','Polymarket'):self.assertIn('0 Odds API credits',pull_estimate(sport,provider))
+            full_cost = 27 if sport=='NBA' else 31
+            self.assertEqual(pull_estimate(sport,'BetMGM'), f'Estimated up to {full_cost} API credits')
+            self.assertIn(f'Up to {cost+full_cost} Odds API credits',self.cb['summary_visibility']('market-summary',sport)[-1])
+            for provider in ('DraftKings','Kalshi','Polymarket'):self.assertIn('0 Odds API credits',pull_estimate(sport,provider))
 
     def test_source_controls_enable_only_current_matched_sources_in_the_browser(self):
         from check_navigation_pipeline import node,run_client

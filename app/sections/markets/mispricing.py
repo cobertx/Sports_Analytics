@@ -18,6 +18,7 @@ from app.sections.markets.lazy_markets import markets as lazy_markets
 from sports_analytics.filter_jobs import forecast_progress
 from sports_analytics import nba_quick_probability
 from sports_analytics.history_freshness import ScanInputs, saved_nba_history
+from sports_analytics.nfl_markets import SPORTSBOOK_NAMES
 
 
 FILTER_CATEGORY = 'Mispricing'
@@ -295,6 +296,7 @@ def nba_context(ranked):
 
 
 def results(snapshot, ranked, criteria, errors=(), *, player_forecasts=None):
+    provider = SPORTSBOOK_NAMES.get(snapshot.get('bookmaker'), 'FanDuel')
     consensus=ranked.get('consensus',False)
     adjusted = ranked.get('probability_policy') == nba_quick_probability.POLICY
     matches=ranked['matches']
@@ -313,8 +315,8 @@ def results(snapshot, ranked, criteria, errors=(), *, player_forecasts=None):
             probability = [probability, html.Small(prior_band_text(band), className='nba-band-rate')]
         label, action = prop_probability.row_action(selection_text(row), prop_probability.sportsbook_line(row), view, methods=methods)
         return html.Tr([
-            html.Td(rank),html.Td([label,*line_actions(snapshot,row,surface='quick-filter',grouped=True)]),
-            html.Td(MARKET_NAMES.get(row['market_key'],(row['market'],))[0]),
+            html.Td(rank),html.Td([label,*line_actions(snapshot,row,provider,surface='quick-filter',grouped=True)]),
+            html.Td(row["market"] if provider=="DraftKings" else MARKET_NAMES.get(row['market_key'],(row['market'],))[0]),
             html.Td(method_details(item)),html.Td(f"{row['odds']:+g}"),
             html.Td(probability_text(item['implied'])),html.Td(probability),
             html.Td(f"{item['edge']*100:+.2f}",className='mispricing-edge',**{'data-sign':signed_state(item['edge'])}),

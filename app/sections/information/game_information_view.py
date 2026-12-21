@@ -9,7 +9,7 @@ from sports_analytics.information import official_sources,time_text
 
 
 def active(game,page,location):
-    match=re.fullmatch(r'#(nba|nfl)-game-(\d+)',location or '')
+    match=re.fullmatch(r'#(nba|nfl)-(?:draftkings-)?game-(\d+)',location or '')
     return bool(page=='market' and game and match and
                 (game.get('sport'),str(game.get('id')))==(match[1].upper(),match[2]))
 
@@ -104,7 +104,7 @@ def register(app,service):
         return {'display':'block' if category==ADDITIONAL_INFORMATION and active(game,page,location) else 'none'}
 
     app.clientside_callback('''function(game,page,hash,category,packet){
-        const m=/^#(nba|nfl)-game-(\\d+)$/.exec(hash||'');
+        const m=/^#(nba|nfl)-(?:draftkings-)?game-(\\d+)$/.exec(hash||'');
         const active=page==='market'&&game&&m&&game.sport===m[1].toUpperCase()&&String(game.id)===m[2]&&
             (game.sport==='NFL'||category==='Additional Information');
         return [!active,packet&&packet.pending?1500:300000];

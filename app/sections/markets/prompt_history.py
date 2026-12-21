@@ -145,7 +145,9 @@ def exchange_target(snapshot,row,provider,side='yes',*,include_protected=False):
 
 def button(snapshot,row,provider='FanDuel',side='yes'):
     target=fanduel_target(snapshot,row) if provider in SPORTSBOOKS else exchange_target(snapshot,row,provider,side)
-    if target and provider in DEDICATED_SPORTSBOOKS.values():
+    if target and provider=='DraftKings' and str(snapshot.get('game_id','')).isdigit():
+        target={**target,'origin':f"#{target['sport'].lower()}-draftkings-game-{snapshot['game_id']}"}
+    elif target and provider in DEDICATED_SPORTSBOOKS.values():
         target={**target,'origin':f"#{target['sport'].lower()}-{provider.lower()}-market"}
     if not target:
         return html.Button('Historical Data',className='market-history-button',disabled=True,

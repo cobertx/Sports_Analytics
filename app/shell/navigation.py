@@ -8,13 +8,13 @@ from dash._utils import to_json
 from dash.exceptions import PreventUpdate
 from sports_analytics.data import SOURCES
 from sports_analytics.nba_markets import NBA_MARKETS
-from sports_analytics.nfl_markets import DEDICATED_SPORTSBOOKS, NFL_MARKETS, sportsbook_markets
+from sports_analytics.nfl_markets import SPORTSBOOK_NAMES, NFL_MARKETS, sportsbook_markets
 from sports_analytics.ncaaf_markets import NCAAF_MARKETS
 from sports_analytics.kalshi_analysis import FILTER
 from sports_analytics.schedule import FANDUEL_LINKS
 from app.sections.historical.historical_view import navigation as historical_navigation, historical_route
 from sports_analytics.historical_links import history_target
-from app.sections.markets.market_navigation import remembered_market
+from app.sections.markets.market_navigation import market_bookmaker, market_game_id, market_game_sport, remembered_market
 from app.sections.backtesting.backtesting_view import (backtesting_route, navigation as backtesting_navigation,
                                summary_route as backtest_summary_route, PERFORMANCE_ROUTE)
 from sports_analytics.information import route as information_route
@@ -138,14 +138,6 @@ def register(app):
         *[State(identity,'data') for identity in identities],State('nav-active','data'))
 
 
-def market_game_id(value):
-    match=re.fullmatch(r'#(?:nba|nfl|ncaaf)-game-(\d+)',value or '')
-    return match[1] if match else None
-
-
-def market_game_sport(value):
-    return value[1:].split('-game-',1)[0].upper() if market_game_id(value) else None
-
 
 def navigate(page, sport):
     odds = sport == "ODDS_API"
@@ -186,6 +178,8 @@ def restore_game_route(location_hash,sport=None,page=None):
         return (no_update if next_sport==sport else next_sport,
                 no_update if next_page==page else next_page)
     if location_hash=='#pnl-history':return destination('PNL','pnl')
+    if market_bookmaker(location_hash)=='draftkings':
+        return destination(location_hash.split('-')[0][1:].upper(),'market')
     if market_summary.route(location_hash):return destination(market_summary.route(location_hash),'market-summary')
     if filtered_results_route(location_hash):return destination(filtered_results_route(location_hash),'filtered-results')
     if information_route(location_hash):return destination(information_route(location_hash)['sport'],'information')
@@ -226,9 +220,19 @@ def exchange_visibility(provider,page, sport, location_hash, frequency, selected
 
 
 def market_detail_labels(location_hash):
-    sport = market_game_sport(location_hash) or "NFL"
-    credits = len(NBA_MARKETS) if sport == "NBA" else len(NCAAF_MARKETS) if sport == "NCAAF" else 17
-    return f"#{sport.lower()}-games", f"FanDuel only · Up to {credits} credits per new pull"
+    return sportsbook_labels(market_game_sport(location_hash) or "NFL", market_bookmaker(location_hash))
+
+
+def sportsbook_labels(sport, book):
+    if book == 'draftkings':
+        return f"#{sport.lower()}-draftkings-market", "DraftKings · Moneyline, spread and total · 0 API credits"
+    package = {'NBA': NBA_MARKETS, 'NFL': NFL_MARKETS, 'NCAAF': NCAAF_MARKETS}[sport]
+    return f"#{sport.lower()}-games", f"{SPORTSBOOK_NAMES[book]} only · Up to {len(package)} credits per new pull"
+
+
+def full_market_label(sport):
+    package = {'NBA': NBA_MARKETS, 'NFL': NFL_MARKETS, 'NCAAF': NCAAF_MARKETS}[sport]
+    return f"Full markets · Up to {len(sportsbook_markets(package))} API credits"
 
 
 
@@ -261,11 +265,11 @@ def in_game_visibility(page, sport):
 def summary_visibility(page,sport):
     active=page=='market-summary' and sport in SOURCES
     package={'NBA':NBA_MARKETS,'NFL':NFL_MARKETS,'NCAAF':NCAAF_MARKETS}.get(sport,{})
-    credits=len(package)+(len(DEDICATED_SPORTSBOOKS)*len(sportsbook_markets(package)) if package else 0)
+    credits=len(package)+(len(sportsbook_markets(package)) if package else 0)
     return ({'display':'grid' if active else 'none'},{} if sport in SOURCES else {'display':'none'},
             'sidebar-group'+(' active' if page in {'market','kalshi','polymarket','market-summary','filtered-results'} else ''),
             f'#{sport.lower()}-market-summary','sport-page-link'+(' active' if active else ''),
-            f'Up to {credits} Odds API credits for FanDuel, DraftKings and BetMGM combined. Kalshi and Polymarket use public data.')
+            f'Up to {credits} Odds API credits for FanDuel and BetMGM combined. DraftKings game lines, Kalshi and Polymarket are free.')
 
 
 

@@ -60,6 +60,7 @@ def chart_criteria_controls():
 
 
 def pull_estimate(sport,provider):
+    if provider == 'DraftKings':return '0 Odds API credits · free game lines'
     if provider not in SPORTSBOOKS:return '0 Odds API credits · public market data'
     package={'NBA':NBA_MARKETS,'NFL':NFL_MARKETS,'NCAAF':NCAAF_MARKETS}.get(sport)
     if package and provider in DEDICATED_SPORTSBOOKS.values():package=sportsbook_markets(package)
@@ -74,7 +75,7 @@ def source_pulls():
             html.Button('Pull '+provider,id='summary-pull-'+provider.lower(),n_clicks=0,className='pull-markets-button',
                 title='Pull only '+provider+' quotes for this game'),
             html.Small(pull_estimate(None,provider),id='summary-source-'+provider.lower()+'-cost',className='summary-source-cost',
-                title='The final charge depends on the markets returned.' if provider in SPORTSBOOKS else 'This source does not use The Odds API.'),
+                title='The final charge depends on the markets returned.' if provider in {'FanDuel', 'BetMGM'} else 'This source does not use The Odds API.'),
         ],id='summary-source-'+provider.lower(),disabled=True,className='summary-source-pull')
         for provider in PROVIDERS
     ],className='summary-source-pulls',role='group',**{'aria-label':'Pull individual market sources'})
@@ -89,8 +90,6 @@ def layout():
         dcc.Store(id='summary-catalog'),dcc.Store(id='summary-quotes'),dcc.Store(id='summary-models'),dcc.Store(id='summary-rendered'),
         dcc.Store(id='summary-model-completed'),
         dcc.Interval(id='summary-cache-poll',interval=1500,n_intervals=0,disabled=True),
-        market_provider_heading('DraftKings', 'https://sportsbook.draftkings.com/',
-                                class_name='draftkings-market-heading'),
         market_provider_heading('BetMGM', 'https://www.betmgm.com/en/sports',
                                 class_name='betmgm-market-heading'),
         html.Section([
@@ -122,7 +121,8 @@ def layout():
                 html.Button('Recalculate estimates',id='summary-recalculate',n_clicks=0,className='export-button'),
             ],id='summary-forecast-controls',className='forecast-methods'),
             html.P('Saved sportsbook quotes load without spending API credits. Pull Live Markets refreshes all five sources. '
-                   'FanDuel, DraftKings and BetMGM pulls use The Odds API credits. Odds use American format. Edge is before fees.',
+                   'Only FanDuel and BetMGM use credits here. DraftKings uses free game lines. '
+                   'For props and alternates, open the DraftKings game and choose Full markets. Odds use American format. Edge is before fees.',
                    className='ppp-comparison-note summary-multi-source'),
             html.P('Each pull saves a timestamped snapshot. Saved quotes load without spending API credits. '
                    'Odds use American format, and model probabilities exclude pushes.',

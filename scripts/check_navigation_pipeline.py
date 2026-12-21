@@ -136,12 +136,13 @@ class NavigationPipelineChecks(TestCase):
             ('#nfl-game-123', []),
             ('#nfl-kalshi-game-KXNFLGAME-TEST', []),
             ('#historical-player?sport=NBA&name=Player+A', []),
-            ('#nba-draftkings-market', ['summary_quick_market_types']),
-            ('#nba-market-summary', []),
-            ('#nba-game-123', ['market_quick_market_types']),
+            ('#nba-draftkings-market', ['market_quick_market_types']),
+            ('#nba-draftkings-game-123', []),
+            ('#nba-market-summary', ['summary_quick_market_types']),
+            ('#nba-game-123', []),
             ('#nba-draftkings-market', []),
-            ('#nfl-draftkings-market', ['summary_quick_market_types']),
-            ('#nfl-game-123', ['market_quick_market_types']),
+            ('#nfl-draftkings-market', ['market_quick_market_types']),
+            ('#nfl-game-123', []),
         ]
         result = run_client(self.app, steps=[dict(label=route, hash=route) for route, _ in cases])
         for step, (route, expected) in zip(result['steps'], cases, strict=True):

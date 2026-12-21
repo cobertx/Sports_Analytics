@@ -74,7 +74,7 @@ def selection_label(row):
         return f'{direction or "Side unavailable"} · {selection}'
     if row['provider'] == 'Polymarket' and direction:
         return f'{direction} · {selection}'
-    if row['provider'] == 'FanDuel' and direction in {'Yes','No'} and not selection.endswith(f' · {direction}'):
+    if row['provider'] in {'FanDuel','DraftKings'} and direction in {'Yes','No'} and not selection.endswith(f' · {direction}'):
         return f'{direction} · {selection}'
     return selection
 

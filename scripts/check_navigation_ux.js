@@ -195,6 +195,7 @@ function checkQuickFiltering() {
 
   for (const [provider, oldGame, newGame] of [
     ['market','#nfl-game-123','#nfl-game-456'],
+    ['market','#nfl-draftkings-game-123','#nfl-game-123'],
     ['kalshi','#nfl-kalshi-game-KXNFLGAME-OLD','#nfl-kalshi-game-KXNFLGAME-NEW'],
   ]) {
     const [results,status] = slots[provider];
@@ -270,7 +271,11 @@ function checkQuickFiltering() {
   check(next.visible,'The newly selected game can publish results');
   move(draftkings);
   check(!next.visible,'Changing the provider view invalidates the previous scan for the same game ID');
-  const draft = publish(results,draftkings,'new');
+  check(!publish(results,draftkings,'new').visible,'DraftKings never shows the summary scan');
+  const detail = '#nfl-draftkings-game-123';
+  move(detail);
+  select('market','saved.csv');
+  const draft = publish(slots.market[0],detail,'saved.csv');
   check(draft.visible,'DraftKings can publish its own results');
   move(betmgm);
   check(!draft.visible,'DraftKings results stay hidden on BetMGM');

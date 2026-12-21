@@ -119,7 +119,7 @@ def logo_badge(name, abbreviation, sport="NFL"):
 
 
 def market_section_id(snapshot,market_key,player):
-    identity='\0'.join(str(value) for value in [snapshot.get('sport','NFL'),snapshot.get('game_id',snapshot.get('event_id','')),
+    identity='\0'.join(str(value) for value in [snapshot.get('bookmaker','fanduel'),snapshot.get('sport','NFL'),snapshot.get('game_id',snapshot.get('event_id','')),
                         snapshot.get('pulled_at',''),market_key,player])
     return 'market-section-'+sha256(identity.encode()).hexdigest()[:24]
 
@@ -221,7 +221,7 @@ def player_probability_chart(snapshot, key, forecasts, *, waiting=False):
             implied, estimate, _ = _line_values(row, forecast)
             quotes.append(dict(comparison=outcome, provider=provider, method=method, implied=implied,
                                odds=row['odds'], probability=estimate.probability if estimate else None))
-    return prop_probability.chart(key, quotes, waiting=waiting, fits=forecasts, fanduel_ladder=provider == 'FanDuel')
+    return prop_probability.chart(key, quotes, waiting=waiting, fits=forecasts, ladder_provider=provider)
 
 
 def _comparison_figure(snapshot, forecast, market_key, group, method="PPP", criteria=None, curve=None):
@@ -233,6 +233,8 @@ def _comparison_figure(snapshot, forecast, market_key, group, method="PPP", crit
     lines = [row["line"] for row in selected]
     city = group.rsplit(" ", 1)[0] if spreads else group
     labels = [f"{city} {'-' if line < 0 else '+'} {abs(line):g}" if spreads else f"{group} {line:g}" for line in lines]
+    labels = [f"{city} moneyline" if row.get('market')=='Moneyline' else label
+              for row,label in zip(selected,labels)]
     values = [_line_values(row, forecast) for row in selected]
     model_probabilities = [estimate.probability if estimate else None for _, estimate, _ in values]
     market_probabilities = [implied for implied, _, _ in values]
@@ -368,6 +370,7 @@ def market_sections(snapshot, category, forecast=None, model_error=None, criteri
                     loading=False,lazy=True,prop_context=None):
     player_method = method in {"WHP", "UO", "OAM", "PGE", "PTR", "ILA"}
     sport = snapshot.get("sport", "NFL")
+    provider = SPORTSBOOK_NAMES.get(snapshot.get("bookmaker"), "FanDuel")
     group_combos = sport == "NBA" and category == "Combos"
     groups = OrderedDict()
     row_indices = {id(row):index for index,row in enumerate(snapshot['rows'])}
@@ -375,7 +378,9 @@ def market_sections(snapshot, category, forecast=None, model_error=None, criteri
         if row["group"] != category:
             continue
         player = row["subject"] if row["market_key"].startswith("player_") else ""
-        groups.setdefault((row["market_key"], player), []).append(row)
+        # A two-way moneyline is priced as a zero spread but gets its own table.
+        key = "moneyline" if row.get("market")=="Moneyline" else row["market_key"]
+        groups.setdefault((key, player), []).append(row)
     sections = []
     view=lazy_markets.view() if lazy else None
     prop_view = prop_panel = None
@@ -387,7 +392,7 @@ def market_sections(snapshot, category, forecast=None, model_error=None, criteri
                 lambda selected, _: player_probability_chart(snapshot, selected, {method: forecast}, waiting=loading))
     prop_action_context={'context':prop_context} if prop_context else {}
     evaluated = 0
-    matched_counts = {"alternate_spreads": 0, "alternate_totals": 0}
+    matched_counts = {"moneyline": 0, "alternate_spreads": 0, "alternate_totals": 0}
     combo_sections = {}
     def combo_order(group):
         market, player = group
@@ -403,13 +408,19 @@ def market_sections(snapshot, category, forecast=None, model_error=None, criteri
         if player:
             # A ladder header opens the first displayed selection. Each row's
             # Historical Data button continues to carry its own exact threshold.
-            prompt_link=history_button(snapshot,rows[0])
+            prompt_link=history_button(snapshot,rows[0],provider)
             link=html.A('Player history',href=getattr(prompt_link,'href',None) or history_href(sport,'player',player,key,snapshot),
                         className='market-history-link',
                         title=f"View {player} history for {selection_text(rows[0])}; use a row's Historical Data button for another line")
-            title=[player,' ',link] if group_combos else [player,' - ',MARKET_NAMES.get(key,(rows[0]['market'],''))[0],' ',link]
+            label = MARKET_NAMES.get(key,(rows[0]['market'],''))[0]
+            if provider == "DraftKings" and key in MARKET_NAMES:
+                label = MARKET_NAMES[key][1]
+            title=[player,' ',link] if group_combos else [player,' - ',label,' ',link]
+        elif provider == "DraftKings":
+            title = {"alternate_spreads":"Spreads", "alternate_totals":"Game totals"}.get(key, rows[0]["market"])
         else:title=rows[0]['market']
-        comparison = key in {"alternate_spreads", "alternate_totals"} or (player_method and key.startswith("player_"))
+        comparison = key in {"alternate_spreads", "alternate_totals"} or (
+            key=="moneyline" and rows[0]["market_key"]=="alternate_spreads") or (player_method and key.startswith("player_"))
         values = {id(row): _line_values(row, forecast) for row in rows} if comparison else {}
         matches = {identity: criteria_match(estimate.probability if estimate else None, edge, criteria)
                    for identity, (_, estimate, edge) in values.items()}
@@ -442,7 +453,7 @@ def market_sections(snapshot, category, forecast=None, model_error=None, criteri
             selection = selection_text(row)
             label, action = prop_probability.row_action(selection, prop_probability.sportsbook_line(row), prop_view,
                                                        **prop_action_context)
-            actions = line_actions(snapshot, row, grouped=not row['market_key'].startswith('player_'))
+            actions = line_actions(snapshot, row, provider, grouped=not row['market_key'].startswith('player_'))
             description = html.Div([label, *actions], className='market-selection market-prompt')
             if comparison:
                 implied, estimate, edge = values[id(row)]
@@ -470,6 +481,10 @@ def market_sections(snapshot, category, forecast=None, model_error=None, criteri
         def body(count,rows=rows,outcome=outcome):
             return html.Div([outcome(row) for row in rows[:count]],className='market-outcomes')
         prop_key=next((line for row in rows if (line:=prop_probability.sportsbook_line(row)) is not None),None) if player else None
+        expanded = index < 2 or (provider == "DraftKings" and category == "Game")
+        if provider == "DraftKings":
+            count_label = f"{len(rows)} selection" + ("" if len(rows)==1 else "s")
+            title = [*(title if isinstance(title, list) else [title]), html.Small(count_label, className="market-selection-count")]
         section = html.Details([
             html.Summary([html.Strong(title),
                           html.Span(f"{match_count} matches", className="criteria-match-count") if match_count else
@@ -480,9 +495,9 @@ def market_sections(snapshot, category, forecast=None, model_error=None, criteri
                      className="market-comparison-heading market-line-comparison") if comparison else None,
             html.P('Calculated probability unavailable: '+unavailable_reason, className='mispricing-error', role='status')
                 if unavailable_reason else None,
-            lazy_markets.panel(view,index,body,len(rows),initial=index<2) if lazy else body(len(rows)),
+            lazy_markets.panel(view,index,body,len(rows),initial=expanded) if lazy else body(len(rows)),
         ], id=market_section_id(snapshot,key,player),key=f"{snapshot.get('game_id', snapshot.get('event_id', ''))}:{snapshot.get('pulled_at', '')}:{key}:{player}",
-           open=index < 2, className="sportsbook-market" + (
+           open=expanded, className="sportsbook-market" + (
             " market-criteria-group" if match_count else " market-criteria-no-match" if no_match else ""))
         if group_combos:
             combo = key.removesuffix('_alternate')
@@ -494,8 +509,10 @@ def market_sections(snapshot, category, forecast=None, model_error=None, criteri
                     for label, players in combo_sections.items())
     if not loading and (category == "Game" or player_method) and isinstance(criteria, dict) and criteria:
         matched = sum(matched_counts.values())
-        message = (f"{matched} qualifying selections: {matched_counts['alternate_spreads']} spreads and {matched_counts['alternate_totals']} totals."
-                   if matched else f"No markets match these criteria. {evaluated} spread/total selections evaluated."
+        description = (f"{matched_counts['moneyline']} moneylines, " if ('moneyline','') in groups else '')
+        description += f"{matched_counts['alternate_spreads']} spreads and {matched_counts['alternate_totals']} totals."
+        message = (f"{matched} qualifying selections: {description}"
+                   if matched else f"No markets match these criteria. {evaluated} game selections evaluated."
                    if evaluated else "Criteria could not be evaluated: model estimates or market prices are unavailable.")
         if player_method:
             message = (f"{matched} qualifying {method} player selections; {evaluated} evaluated." if matched else

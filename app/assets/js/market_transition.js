@@ -5,8 +5,10 @@ let shellLatest=null;
 const guards={};
 let historyRoute=null,historyHydrated=false,historyManual=false,historySelection=null;
 const plain = 'app-shell';
-const sportsbookModes = ['draftkings', 'betmgm'];
+const sportsbookModes = ['betmgm'];
 const sportsbookScreen = mode => `${plain} market-screen market-screen-summary market-screen-sportsbook market-screen-${mode}`;
+const bookClass = route => route.bookmaker==='draftkings'?' market-screen-draftkings':'';
+const sameBook = (route, data) => route.provider!=='market' || (data?.bookmaker||'fanduel')===(route.bookmaker||'fanduel');
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 // Retained team results can still carry the player-team value from older renders.
 const sameHistoryScope=(actual,expected)=>!!actual&&Object.keys(expected).every(key=>
@@ -20,9 +22,11 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
       const api=window.dash_clientside.market_transition,destination=api.destination(hash);
       const special={RESEARCH:'backtesting',PNL:'pnl',ODDS_API:'odds'}[sport],route=api.route(hash);
       if(special)return 'app-shell workspace-screen workspace-screen-'+special;
+      if(route?.bookmaker==='draftkings'&&route.sport!==sport&&page==='market')
+        return 'app-shell market-screen market-screen-market market-screen-list market-screen-draftkings';
       if(route&&route.sport!==sport)return plain;
       if(sportsbookModes.includes(route?.provider))return sportsbookScreen(route.provider);
-      if(route)return 'app-shell market-screen market-screen-'+route.provider+' market-screen-'+(route.game?'detail':'list');
+      if(route)return 'app-shell market-screen market-screen-'+route.provider+' market-screen-'+(route.game?'detail':'list')+bookClass(route);
       const target=destination?.page||page||'historical';
       return 'app-shell workspace-screen workspace-screen-'+target;
     },
@@ -31,17 +35,19 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
       guards[provider]=[provider,hash,sport,context,catalog,schedule];
       const route=window.dash_clientside.market_transition.route(hash),base=provider==='market'?'market-page':'kalshi-page';
       if(!route||route.provider!==provider)return base;
-      if(sport&&route.sport!==sport)return base+' market-sport-list'+(catalog?.sport===sport&&!catalog.pending?'':' market-screen-pending');
-      const ready=route.game?context?.sport===route.sport&&String(context.id)===route.game:catalog?.sport===route.sport&&!catalog.pending;
+      if(sport&&route.sport!==sport)return base+' market-sport-list'+(sameBook(route,catalog)&&catalog?.sport===sport&&!catalog.pending?'':' market-screen-pending');
+      const ready=sameBook(route,route.game?context:catalog)&&(route.game?context?.sport===route.sport&&String(context.id)===route.game:catalog?.sport===route.sport&&!catalog.pending);
       const games=provider==='market'?schedule:catalog?.games;
-      const unavailable=!ready&&route.game&&catalog?.sport===route.sport&&!catalog.updating&&Array.isArray(games)&&
+      const unavailable=!ready&&route.game&&sameBook(route,catalog)&&catalog?.sport===route.sport&&!catalog.updating&&Array.isArray(games)&&
         !games.some(game=>String(game.id)===route.game);
       return base+(ready?'':unavailable?' market-screen-unavailable':' market-screen-pending');
     },
-    market_guard: function(hash,selection,category,method,player,history) {
+    market_guard: function(hash,selection,category,method,player,history,scope) {
       if(window.location.hash&&hash!==window.location.hash)return window.dash_clientside.no_update;
-      guards.marketResults=[hash,selection,category,method,player,history];
-      const game=/^#(?:nba|nfl|ncaaf)-game-\d+$/.test(hash||'');
+      guards.marketResults=[hash,selection,category,method,player,history,scope];
+      const game=/^#(?:nba|nfl|ncaaf)-(?:draftkings-)?game-\d+$/.test(hash||'');
+      if(game&&scope!==undefined&&selection&&!same(scope,[hash,selection]))
+        return 'market-detail-view market-snapshot-pending market-quotes-pending';
       if(game&&!category)return 'market-detail-view market-no-category';
       const active=game&&!['Mispricing','Additional Information'].includes(category);
       const stale=active&&(!same(history?.context,[hash,selection])||history?.view_key?.[0]!==category);
@@ -109,8 +115,8 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
       return [value.sport&&value.sport!==sport?value.sport:no,value.page!==page?value.page:no];
     },
     readiness: function(game,kalshi,poly,scope,kalshiGames,polyGames,forecast,kalshiView,polyView,previous,extra) {
-      const context=value=>value?{sport:value.sport,id:value.id}:null;
-      const catalog=value=>value?{sport:value.sport,...(Array.isArray(value.games)?{games:value.games.map(game=>({id:game.id}))}:{}),
+      const context=value=>value?{sport:value.sport,id:value.id,...(value.bookmaker?{bookmaker:value.bookmaker}:{})}:null;
+      const catalog=value=>value?{sport:value.sport,...(value.bookmaker?{bookmaker:value.bookmaker}:{}),...(Array.isArray(value.games)?{games:value.games.map(game=>({id:game.id}))}:{}),
         ...(value.updating?{updating:true}:{}),...(value.error?{error:true}:{})}:null;
       const view=value=>value?{context:value.context,view_scope:value.view_scope}:null;
       const value={game:context(game),kalshi:context(kalshi),poly:context(poly),scope:catalog(scope),
@@ -133,7 +139,7 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
         method,playerMethod,kalshiSnapshot,kalshiMethod,kalshiPlayerMethod,polySnapshot,r.status);
     },
     feedback: function(hash,classes,previous){
-      const route=window.dash_clientside.market_transition.route(hash),name=route?{market:'FanDuel',kalshi:'Kalshi',polymarket:'Polymarket'}[route.provider]:null;
+      const route=window.dash_clientside.market_transition.route(hash),name=route?{market:route.bookmaker==='draftkings'?'DraftKings':'FanDuel',kalshi:'Kalshi',polymarket:'Polymarket'}[route.provider]:null;
       const value=/market-screen-unavailable/.test(classes||'')?'Game unavailable. Use the game list’s refresh control, or choose another game.':
         /market-screen-pending/.test(classes||'')?'Loading '+(route?.sport||'')+' '+(name||'market')+(route?.game?' game…':' games…'):
         /quotes-pending/.test(classes||'')?'Loading the selected market category…':
@@ -170,7 +176,9 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
       return mode==='arbitrage'||sportsbookModes.includes(mode)?mode:'summary';
     },
     route: function(hash) {
-      const summary=/^#(nba|nfl|ncaaf)-(?:market-summary|(draftkings|betmgm)-market)$/.exec(hash||'');
+      const draft=/^#(nba|nfl|ncaaf)-draftkings-(?:market|game-(\d+))$/.exec(hash||'');
+      if(draft)return {sport:draft[1].toUpperCase(),provider:'market',bookmaker:'draftkings',game:draft[2]||null};
+      const summary=/^#(nba|nfl|ncaaf)-(?:market-summary|(betmgm)-market)$/.exec(hash||'');
       if(summary)return {sport:summary[1].toUpperCase(),provider:summary[2]||'summary',game:null};
       const arbitrage=/^#(nba|nfl|ncaaf)-arbitrage-opportunities$/.exec(hash||'');
       if(arbitrage)return {sport:arbitrage[1].toUpperCase(),provider:'arbitrage',game:null};
@@ -207,8 +215,8 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
       if(route.provider==='filtered')return 'app-shell market-screen market-screen-filtered';
       const context={market:game,kalshi,polymarket}[route.provider];
       const catalog={market:scope,kalshi:kalshiGames,polymarket:polymarketGames}[route.provider];
-      const ready=route.game ? context?.sport===route.sport&&String(context.id)===route.game : catalog?.sport===route.sport;
-      const unavailable=!ready&&route.game&&(route.provider!=='market'||catalog?.checked)&&!catalog?.updating&&catalog?.sport===route.sport&&Array.isArray(catalog.games)&&
+      const ready=sameBook(route,route.game?context:catalog)&&(route.game ? context?.sport===route.sport&&String(context.id)===route.game : catalog?.sport===route.sport);
+      const unavailable=!ready&&route.game&&sameBook(route,catalog)&&(route.provider!=='market'||catalog?.checked)&&!catalog?.updating&&catalog?.sport===route.sport&&Array.isArray(catalog.games)&&
         !catalog.games.some(game=>String(game.id)===route.game);
       const stale=ready&&route.game&&route.provider==='market'&&
         category!=='Mispricing'&&category!=='Additional Information'&&
@@ -227,7 +235,7 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
         (exchangeView?.view_scope?.[1]!==kalshiMethod||exchangeView?.view_scope?.[2]!==kalshiPlayerMethod||
          status!==undefined&&(!models||models[0]!==sport||String(models[1])!==route.game||models[8]!==kalshiSnapshot||models[9]!==kalshiMethod||models[10]!==kalshiPlayerMethod));
       const updating=ready&&!exchangeStale&&quoteMatches&&q.updating;
-      return 'app-shell market-screen market-screen-'+route.provider+' market-screen-'+(route.game?'detail':'list')+
+      return 'app-shell market-screen market-screen-'+route.provider+' market-screen-'+(route.game?'detail':'list')+bookClass(route)+
         (ready?'':unavailable?' market-screen-unavailable':' market-screen-pending')+(stale?' market-quotes-pending':'')+
         (exchangeStale?' exchange-quotes-pending':'')+(modelStale?' market-model-pending':'')+
         (exchangeModelStale?' exchange-model-pending':'')+(updating||ready&&!stale&&forecast?.pending&&forecast?.keep_visible&&route.provider==='market'?' market-view-updating':'');

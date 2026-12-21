@@ -15,7 +15,8 @@ from .kalshi import parse_time
 from app.sections.markets.market_view import MARKET_NAMES, selection_text
 
 SPORTS = {'NBA', 'NFL', 'NCAAF'}
-PROVIDERS = {'FanDuel', 'Kalshi', 'Polymarket'}
+SAVED_SPORTSBOOKS = {'FanDuel', 'DraftKings'}
+PROVIDERS = SAVED_SPORTSBOOKS | {'Kalshi', 'Polymarket'}
 
 
 def route(value):
@@ -71,12 +72,13 @@ class FilteredResults:
             raise ValueError('Choose a supported sport and source for filtered results.')
         if not re.fullmatch(r'[A-Za-z0-9_.-]{1,200}',game_id):
             raise ValueError('The filtered game has no valid identifier.')
-        start = parse_time(snapshot.get('commence_time') if provider == 'FanDuel' else (game or {}).get('start'))
+        start = parse_time(snapshot.get('commence_time') if provider in SAVED_SPORTSBOOKS else (game or {}).get('start'))
         if not start:
             raise ValueError('The filtered game needs its scheduled start.')
-        if provider == 'FanDuel':
+        if provider in SAVED_SPORTSBOOKS:
             matchup = snapshot['away_team']+' at '+snapshot['home_team']
-            href = f'#{sport.lower()}-game-{game_id}'
+            prefix = '-draftkings' if provider == 'DraftKings' else ''
+            href = f'#{sport.lower()}{prefix}-game-{game_id}'
         else:
             from app.sections.exchanges.kalshi_view import matchup as teams
             resolved = teams(game)
@@ -90,11 +92,11 @@ class FilteredResults:
             if (not all(isinstance(value,(int,float)) and math.isfinite(value) for value in (probability,implied,edge))
                     or not 0 <= probability <= 1 or not 0 <= implied <= 1):
                 raise ValueError('Filtered results need finite probabilities, prices and edges.')
-            if provider == 'FanDuel':
+            if provider in SAVED_SPORTSBOOKS:
                 key = (row['market_key'],row['subject'],row['selection'],row.get('line'))
                 selection = selection_text(row)
                 direction = row['selection']
-                market = MARKET_NAMES.get(row['market_key'],(row['market'],))[0]
+                market = row['market'] if provider=='DraftKings' else MARKET_NAMES.get(row['market_key'],(row['market'],))[0]
                 category = 'Player Props' if row['market_key'].startswith('player_') else 'Game Lines'
                 odds = row.get('odds')
             else:

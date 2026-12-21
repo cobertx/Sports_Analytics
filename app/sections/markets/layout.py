@@ -13,7 +13,8 @@ from app.components.controls import field
 
 def layout():
     return html.Section([
-        market_provider_heading("FanDuel", FANDUEL_LINKS["NBA"], link_id="fanduel-link"),
+        market_provider_heading("FanDuel", FANDUEL_LINKS["NBA"], link_id="fanduel-link", class_name="fanduel-market-heading"),
+        market_provider_heading("DraftKings", "https://sportsbook.draftkings.com/", class_name="draftkings-market-heading"),
         html.Div([
             html.Div([
                 field("Schedule window", dcc.Dropdown(id="market-days", value=7, clearable=False,
@@ -29,7 +30,11 @@ def layout():
             html.Div([
                 html.A("← Back to upcoming games", id="market-back-link", href="#nfl-games", className="back-to-games"),
                 html.Div([
-                    html.Button("Pull Live Markets", id="market-detail-pull", n_clicks=0, className="pull-markets-button"),
+                    html.Div([
+                        html.Button("Pull Live Markets", id="market-detail-pull", n_clicks=0, className="pull-markets-button"),
+                        html.Button("Full markets · Uses API credits", id="market-detail-full", n_clicks=0,
+                                    className="export-button", title="Request game lines, alternate lines and player props from The Odds API"),
+                    ], className="market-pull-actions"),
                     html.Small("FanDuel only · Up to 17 credits per new pull", id="market-detail-credit"),
                 ], className="detail-pull-control"),
             ], className="detail-page-actions"),

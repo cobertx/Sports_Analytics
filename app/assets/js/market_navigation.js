@@ -18,9 +18,11 @@
   let controls = {};
   let lastNotice=null;
   const routeFor = hash => {
-    const match=/^#(nba|nfl|ncaaf)-(game-(\d+)|(kalshi|polymarket)-game-([A-Z0-9_.-]+))$/.exec(hash||'');
+    const match=/^#(nba|nfl|ncaaf)-(game-(\d+)|(draftkings|kalshi|polymarket)-game-([A-Z0-9_.-]+))$/.exec(hash||'');
     if(!match)return null;
     const sport=match[1].toUpperCase(),provider=match[4]||'market',game=match[3]||match[5];
+    if(provider==='draftkings')return /^\d+$/.test(game)?
+      {sport,provider:'market',bookmaker:provider,game,key:provider+':'+sport}:null;
     if(provider==='polymarket'&&!/^\d+$/.test(game)||provider==='kalshi'&&(!game.startsWith('KX'+sport+'GAME-')||game.length>200))return null;
     return {sport,provider,game,key:provider+':'+sport};
   };
@@ -36,9 +38,11 @@
       if(Number.isInteger(value.rows)&&value.rows>=0&&value.rows<=5000)entry.rows=value.rows;
       result[r.key]=entry;
     }
-    return result; // At most three providers times three validated sports.
+    return result; // At most four providers times three validated sports.
   };
   const savedState=()=>({v:2,entries:{...entries}});
+  const wrongBook = (route,context) => route.provider==='market'&&
+    (context?.bookmaker||'fanduel')!==(route.bookmaker||'fanduel');
   const roots={market:'market-game-detail',kalshi:'kalshi-detail',polymarket:'polymarket-detail'};
   const headers={market:'market-game-header',kalshi:'kalshi-game-header',polymarket:'polymarket-game-header'};
   const notice=message=>{if(message===lastNotice)return;lastNotice=message;
@@ -69,7 +73,7 @@
     if(/quotes-pending|market-screen-pending/.test(shell?.className||'')||panel.closest?.('.market-screen-pending')||
        /quotes-pending/.test(panel.className||''))return;
     const selected=controls[route.provider];
-    if(selected?.context&&(selected.context.sport!==route.sport||String(selected.context.id)!==route.game))return;
+    if(selected?.context&&(wrongBook(route,selected.context)||selected.context.sport!==route.sport||String(selected.context.id)!==route.game))return;
     if(selected&&(selected.snapshot!==pending.snapshot||selected.category!==pending.category)){
       notice('The previous snapshot or category is unavailable. Showing the available game view.');
       pending={...pending,snapshot:selected.snapshot,category:selected.category,section:headers[route.provider],rows:0};
@@ -123,7 +127,7 @@
       polymarket: 'polymarket-page-link', 'market-summary': 'market-summary-page-link',
       'filtered-results': 'filtered-results-page-link', 'in-game': 'in-game-page-link'};
     const primaryIds = new Set([...Object.values(primary),'draftkings-page-link','betmgm-page-link','arbitrage-page-link']);
-    const mode=api.summary_mode(hash);
+    const mode=api.route(hash)?.bookmaker||api.summary_mode(hash);
     const activePage = mode==='summary'?primary[destination.page]:`${mode}-page-link`;
     let activeRoute = hash;
     if (destination.page === 'historical') {
@@ -149,7 +153,7 @@
         const route = routeFor(hash);
         if(!route)return window.dash_clientside.no_update;
         const selected=all?.[route.provider]||{snapshot,category};
-        if(all&&(!selected.context||selected.context.sport!==route.sport||String(selected.context.id)!==route.game))return window.dash_clientside.no_update;
+        if(all&&(!selected.context||wrongBook(route,selected.context)||selected.context.sport!==route.sport||String(selected.context.id)!==route.game))return window.dash_clientside.no_update;
         snapshot=selected.snapshot;category=selected.category;
         if(!snapshot||!category)return window.dash_clientside.no_update;
         const previous = entries[route.key];

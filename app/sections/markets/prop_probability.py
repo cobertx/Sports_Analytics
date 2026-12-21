@@ -144,7 +144,7 @@ def matching_side(key, row_key):
     return row_key and row_key[:3] == key[:3] and row_key[4] == key[4]
 
 
-def add_fanduel_edge(figure, lines, prices, forecasts, method, selected):
+def add_sportsbook_edge(figure, lines, prices, forecasts, method, selected, provider):
     comparisons = {}
     for line in lines:
         quote = prices.get(line)
@@ -187,15 +187,15 @@ def add_fanduel_edge(figure, lines, prices, forecasts, method, selected):
         figure.add_trace(go.Scatter(x=x, y=y, text=[f'{price:.2%}' for price in implied], customdata=edges,
             mode='markers', name=name, legendgroup=name, legendrank=1100,
             marker=dict(color=PALETTE['warning'], size=9, symbol='circle', line=dict(color=PALETTE['panel'], width=1)),
-            hovertemplate='Model %{y:.2%}<br>FanDuel %{text}<br>Edge +%{customdata:.2f} pp<extra>%{fullData.name}</extra>'))
+            hovertemplate='Model %{y:.2%}<br>'+provider+' %{text}<br>Edge +%{customdata:.2f} pp<extra>%{fullData.name}</extra>'))
     if selected in comparisons:
         return comparisons[selected][2]
     return None
 
 
-def chart(key, rows, *, waiting=False, fits=None, fanduel_ladder=False):
+def chart(key, rows, *, waiting=False, fits=None, ladder_provider=None):
     prices, forecasts = defaultdict(dict), defaultdict(dict)
-    fanduel_lines = set()
+    ladder_lines = set()
     title = None
     for row in rows:
         outcome = row.get('comparison')
@@ -205,8 +205,8 @@ def chart(key, rows, *, waiting=False, fits=None, fanduel_ladder=False):
         title = title or outcome['group']
         line, push = row_key[3], row_key[5]
         provider, price = row['provider'], row.get('implied')
-        if fanduel_ladder and provider == 'FanDuel':
-            fanduel_lines.add(line)
+        if provider == ladder_provider:
+            ladder_lines.add(line)
         if price is not None and price < prices[provider].get(line, (math.inf, False))[0]:
             prices[provider][line] = (price, push, row.get('odds'))
         method, probability = row.get('method'), row.get('probability')
@@ -234,7 +234,7 @@ def chart(key, rows, *, waiting=False, fits=None, fanduel_ladder=False):
         if selected in points:
             values.append(html.Li(f'{name} {points[selected][0]:.2%}'))
 
-    fanduel_lines = sorted(fanduel_lines)
+    ladder_lines = sorted(ladder_lines)
     payloads=player_payloads(key,fits or {})
     for index, method in enumerate(dict.fromkeys([*forecasts,*payloads])):
         color=FORECAST_COLORS[index % len(FORECAST_COLORS)]
@@ -250,15 +250,15 @@ def chart(key, rows, *, waiting=False, fits=None, fanduel_ladder=False):
                       connect=method not in payloads, fill=fill if method not in payloads else None)
     for provider, points in prices.items():
         color, symbol, dash = SOURCE_STYLES[provider]
-        ladder = fanduel_ladder and provider == 'FanDuel'
+        ladder = provider == ladder_provider
         add_trace(f'{provider} implied', points, SPORTSBOOK_PROBABILITY_COLOR if ladder else color, symbol, dash,
-                  size=5 if ladder else 7, connect=ladder, lines=fanduel_lines if ladder else None,
+                  size=5 if ladder else 7, connect=ladder, lines=ladder_lines if ladder else None,
                   fill=PROBABILITY_FILLS['sportsbook'] if ladder else None, market=True)
-    if fanduel_lines and prices.get('FanDuel'):
+    if ladder_lines and prices.get(ladder_provider):
         for method, estimates in forecasts.items():
-            edge = add_fanduel_edge(figure, fanduel_lines, prices['FanDuel'], estimates, method, selected)
+            edge = add_sportsbook_edge(figure, ladder_lines, prices[ladder_provider], estimates, method, selected, ladder_provider)
             if edge is not None:
-                values.append(html.Li(html.Span(f'{method} edge vs FanDuel {100 * edge:+.2f} pp', className='market-edge',
+                values.append(html.Li(html.Span(f'{method} edge vs {ladder_provider} {100 * edge:+.2f} pp', className='market-edge',
                                                **{'data-sign':signed_state(edge)})))
 
     heading = f'{title or "Player prop"} · {direction} {selected:g}'
@@ -273,7 +273,7 @@ def chart(key, rows, *, waiting=False, fits=None, fanduel_ladder=False):
             if figure.data else html.P('No quoted or forecast probabilities are available.', className='chart-note'),
         html.P('Market points mark quoted thresholds. Sportsbook prices include bookmaker margin, and exchange prices are before fees. '
                'Whole-number sportsbook forecasts exclude pushes. Each source shows its lowest implied probability at each line.'
-               + (' Gold marks positive edge over FanDuel. Shading connects positive edge between comparable quotes.'
-                  if fanduel_lines else ''), className='chart-note') if figure.data else None,
+               + (f' Gold marks positive edge over {ladder_provider}. Shading connects positive edge between comparable quotes.'
+                  if ladder_lines else ''), className='chart-note') if figure.data else None,
     ], className='panel ppp-chart prop-probability-chart'+(' prop-quotes-only' if not forecasts and not payloads else ''), tabIndex=-1,
        **{'aria-label': heading+' probability comparison'})

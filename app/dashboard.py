@@ -196,6 +196,7 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
         html.Div([dcc.Input(id='workspace-page',type='hidden',value='historical'),
                   dcc.Input(id='entity-type',type='hidden',value='team')],style={'display':'none'}),
         RouteHash(id="market-url"), dcc.Store(id="market-schedule", data=[]),
+        dcc.Store(id="market-bookmaker", data="fanduel"),
         dcc.Store(id="market-detail-context"), dcc.Store(id="market-refresh-signal"),
         dcc.Store(id='market-category-scope'),
         dcc.Store(id='market-schedule-scope'),
@@ -317,7 +318,7 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
                        "OAM": opponent_adjusted_service, "PGE": pace_game_environment_service,
                        "PTR": playing_time_rotation_service, "ILA": injury_lineup_service}
     forecast_game_markets, forecast_player_markets, exchange_source_revision, method_revision = register_markets(
-        app, market_services, game_services, player_services, ncaaf_model_data=ncaaf_model_data,
+        app, market_services, game_services, player_services, draftkings_services=draftkings_services, ncaaf_model_data=ncaaf_model_data,
         availability_service=availability_service, market_page_tasks=market_page_tasks,
         filter_jobs=filter_jobs, filtered_results_service=filtered_results_service,
     )
@@ -325,11 +326,11 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
     register_odds_api(app, odds_service, api_usage_log, market_services,
                       additional_markets=(*draftkings_services.values(), *betmgm_services.values()))
 
-    market_schedule.register(app, schedule_service, market_services)
+    market_schedule.register(app, schedule_service, market_services, draftkings_services)
 
     register_historical(app, service, career_service, career_tasks, ncaaf_model_data, backtesting_service,
                         getattr(availability_service, 'store', None))
-    register_first_data(app, schedule_service, market_services, backtesting_service, exchange_pages)
+    register_first_data(app, schedule_service, market_services, backtesting_service, exchange_pages, draftkings_services)
 
     register_backtest_summary(app,backtesting_service)
     register_performance(app,backtesting_service)

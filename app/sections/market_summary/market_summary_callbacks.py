@@ -49,7 +49,11 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
     quick_chart_result=register_quick(app,quote_jobs,game_forecast,player_forecast,source_revision,quick_jobs,
                                       method_revision=method_revision)
     costs={provider:{sport:view.pull_estimate(sport,provider) for sport in SOURCES} for provider in books}
+    app.clientside_callback("""function(sport,saved){
+        return window.dash_clientside.market_navigation.href(saved,sport,'draftkings');
+    }""",Output('draftkings-page-link','href'),Input('sport','value'),Input('market-return','data'))
     for mode in DEDICATED_SPORTSBOOKS:
+        if mode=='draftkings':continue
         app.clientside_callback("function(sport){return '#'+sport.toLowerCase()+'-"+mode+"-market';}",
             Output(mode+'-page-link','href'),Input('sport','value'))
     app.clientside_callback("function(sport){return '#'+sport.toLowerCase()+'-arbitrage-opportunities';}",
@@ -329,7 +333,7 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
                 provider_game=game if provider in books else linked.get(provider)
             if snapshot and (snapshot.get('sport')!=sport or str(snapshot.get('game_id'))!=str(provider_game['id'])):
                 snapshot,error=None,'The provider returned quotes for another game.'
-            if targeted==provider and error and prior.get('snapshot'):
+            if (targeted==provider or (provider=='DraftKings' and provider in requested)) and error and prior.get('snapshot'):
                 snapshot=prior['snapshot'];provider_game=prior['game']
                 error='Saved quotes kept. '+error
             if provider in books and provider not in requested and prior.get('error') and snapshot==prior.get('snapshot'):

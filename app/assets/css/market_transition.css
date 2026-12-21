@@ -5,7 +5,11 @@
 .market-screen #information-page,.market-screen #pnl-page,
 .market-screen #market-page,.market-screen #kalshi-page,.market-screen #polymarket-page,.market-screen #market-summary-page,
 .market-screen #filtered-results-page { display: none !important; }
-.market-screen-market #market-page { display: block !important; }
+.market-screen-market #sport-pages { grid-template-columns: minmax(0, 1fr); }
+.market-screen-market #market-page { display: block !important; min-width: 0; }
+.market-screen-market .snapshot-coverage > summary { cursor: pointer; color: var(--accent); }
+.market-selection-count { margin-inline-start: var(--space-2); font-weight: 400; color: var(--muted); white-space: nowrap; }
+.market-snapshot-pending :is(#market-snapshot-status, #market-category, #mispricing-filter-panel, #market-quote-content, #market-prop-result) { visibility: hidden; }
 .market-screen-kalshi #kalshi-page,.market-screen-polymarket #polymarket-page { display: grid !important; }
 .market-screen-summary #market-summary-page { display: grid !important; }
 .market-screen-filtered #filtered-results-page { display: grid !important; }
@@ -15,12 +19,15 @@
 .market-screen-detail #market-game-detail,.market-screen-detail #kalshi-detail,.market-screen-detail #polymarket-detail { display: block !important; }
 .market-screen-pending #market-list,.market-screen-pending #kalshi-list,.market-screen-pending #polymarket-list,
 .market-screen-pending #market-game-detail,.market-screen-pending #kalshi-detail,.market-screen-pending #polymarket-detail { display: none !important; }
+.market-pull-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.app-shell:not(.market-screen-draftkings) #market-detail-full,
+.market-screen-draftkings #market-page .fanduel-market-heading,
 .app-shell:not(.market-screen-draftkings) .draftkings-market-heading,
 .app-shell:not(.market-screen-betmgm) .betmgm-market-heading { display: none; }
 .market-screen-detail #market-page > .market-provider-heading { margin-bottom: var(--space-3); }
 .market-screen-unavailable #kalshi-detail,.market-screen-unavailable #polymarket-detail { display: none !important; }
 .market-screen .sport-page-link.active { background: transparent; color: var(--muted); font-weight: 400; }
-.market-screen-market #market-page-link,.market-screen-kalshi #kalshi-page-link,.market-screen-polymarket #polymarket-page-link,.market-screen-summary:not(.market-screen-sportsbook):not(.market-screen-arbitrage) #market-summary-page-link,.market-screen-draftkings #draftkings-page-link,.market-screen-betmgm #betmgm-page-link,.market-screen-arbitrage #arbitrage-page-link,
+.market-screen-market:not(.market-screen-draftkings) #market-page-link,.market-screen-kalshi #kalshi-page-link,.market-screen-polymarket #polymarket-page-link,.market-screen-summary:not(.market-screen-sportsbook):not(.market-screen-arbitrage) #market-summary-page-link,.market-screen-draftkings #draftkings-page-link,.market-screen-betmgm #betmgm-page-link,.market-screen-arbitrage #arbitrage-page-link,
 .market-screen-filtered #filtered-results-page-link {
   background: var(--selected); color: var(--accent); font-weight: 650;
 }

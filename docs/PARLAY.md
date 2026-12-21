@@ -1,13 +1,14 @@
-# FanDuel Market parlay analysis slip
+# FanDuel and DraftKings parlay analysis slips
 
 Click a saved **Market odds** button to add that selection to the bottom slip.
 Click the selected button again or its remove control to remove the leg. The
 header collapses/expands the slip; Clear all empties it. Selected market buttons
 are blue and expose their pressed state for keyboard/screen-reader access.
 
-The slip supports multiple games and sports. It persists in the current browser
-tab's session storage, including page reloads. It hides outside FanDuel Market
-without discarding selections. Each leg retains the clicked saved price and
+FanDuel and DraftKings each have a separate slip. Each supports multiple games
+and sports, and persists in the current browser tab across reloads. Switching
+books hides the previous slip and preserves its selections. Clear all applies
+only to the current book. Each leg retains the clicked saved price and
 snapshot time. Loading a new snapshot does not silently reprice existing legs;
 clicking the same selection in a newer snapshot replaces its saved quote.
 Exactly duplicated rows have distinct button IDs but one semantic selection,
@@ -51,7 +52,7 @@ American odds round to whole numbers and probabilities to two decimals.
 Combined calculated probabilities assume independent legs. Multiple legs from
 the same game are allowed, as requested, but **both their price and probability
 are explicitly labeled independent-leg estimates**. Multiplying individual
-quotes cannot reproduce FanDuel's correlation-adjusted SGP/SGP+ quote. The app
+quotes cannot reproduce a sportsbook's correlation-adjusted same-game price. The app
 has no bookmaker SGP-pricing endpoint and does not apply an invented correlation
 factor. Nested props, combined stats and game/player correlations remain
 dependent even when not logically contradictory.
@@ -59,8 +60,7 @@ dependent even when not logically contradictory.
 The conflict check catches opposing spreads, incompatible totals and incompatible
 integer thresholds on the same player's same statistic. A conflict suppresses
 the combined market quote and reports zero probability of every leg winning.
-This is not a complete FanDuel eligibility validator; compatible-looking picks
-may still be ineligible or differently priced at the sportsbook.
+The sportsbook determines whether these picks can be combined and how to price them.
 
 ## Pushes, voids and missing values
 
