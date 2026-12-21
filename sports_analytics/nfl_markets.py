@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 from requests.structures import CaseInsensitiveDict
 
 from .data import DataSourceError
+from .draftkings_public import DraftKingsBoard, GAME_LINES, PUBLIC_ACCOUNT, PUBLIC_SOURCE
 from .odds_api import credit_headers
 from .usage_log import ApiUsageLog
 
@@ -192,6 +193,8 @@ class NflMarketService:
         self._history_cache = OrderedDict()
         self._history_lock = threading.Lock()
         self._lock = threading.Lock()
+        if bookmaker == "draftkings":
+            self.public_board = DraftKingsBoard(self.sport)
 
     def _connect(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -212,7 +215,8 @@ class NflMarketService:
         snapshot.setdefault("game_date", played.astimezone(GAME_TIMEZONE).date().isoformat())
         home = re.sub(r"[^a-z0-9]", "", snapshot["home_abbreviation"].lower())
         away = re.sub(r"[^a-z0-9]", "", snapshot["away_abbreviation"].lower())
-        return f"{self.sport.lower()}_{home}_{away}_{snapshot['game_date']}_{taken:%Y%m%dT%H%M%S%fZ}.csv"
+        suffix = "_public" if snapshot.get("source") == PUBLIC_SOURCE else ""
+        return f"{self.sport.lower()}_{home}_{away}_{snapshot['game_date']}_{taken:%Y%m%dT%H%M%S%fZ}{suffix}.csv"
 
     def _export_csv(self, snapshot, account):
         """Atomic, readable outcome rows plus complete response JSON once per file."""
@@ -420,6 +424,15 @@ class NflMarketService:
         return self._copy_snapshots(snapshots)
 
     def _accounts(self):
+        if self.bookmaker != "draftkings":
+            return self._paid_accounts()
+        try:
+            paid = self._paid_accounts() if self.api is not None else []
+        except DataSourceError:
+            paid = []
+        return [PUBLIC_ACCOUNT, *paid]
+
+    def _paid_accounts(self):
         configured = getattr(self.api, 'account_ids', None)
         accounts = configured() if callable(configured) else None
         if isinstance(accounts, (list, tuple)) and accounts and all(isinstance(a,str) for a in accounts):
@@ -487,6 +500,8 @@ class NflMarketService:
             except (OSError, ValueError, KeyError, StopIteration, TypeError, csv.Error):
                 continue
         snapshots = sorted(saved.values(), key=lambda item: item["pulled_at"], reverse=True)
+        if account == PUBLIC_ACCOUNT:
+            return snapshots
         try:
             attempts = []
             for (audit,) in failed:
@@ -539,6 +554,37 @@ class NflMarketService:
         return len(self._saved(None))
 
     def pull(self, game, request_id):
+        if self.bookmaker != "draftkings":
+            return self.pull_paid(game, request_id)
+        try:
+            events = self.public_board.events()
+            try:
+                event = match_event(events, game, self.sport_key)
+            except DataSourceError:
+                raise DataSourceError("No unique match for this game in the public DraftKings file.") from None
+            payload = self.public_board.lines(event, game)
+            snapshot = snapshot_data(payload, event, game["id"], {}, {k: self.markets[k] for k in GAME_LINES},
+                                     self.sport, bookmaker_key=self.bookmaker)
+            # The quote timestamp stays stable when another click sees the same file.
+            updated = max(row["updated"] for row in snapshot["rows"])
+            snapshot.update(source=PUBLIC_SOURCE, cost=0, retrieved_at=snapshot["pulled_at"],
+                            pulled_at=datetime.fromisoformat(updated).isoformat(timespec="microseconds"),
+                            game={key: value for key, value in game.items() if key != "token"},
+                            raw_response=payload, notices=["Public game lines only · odds-fetcher · 0 API credits"])
+            if snapshot["missing"]:
+                names = ", ".join(self.markets[key][1] for key in snapshot["missing"])
+                snapshot["notices"].append("Missing or stale game lines · " + names)
+            self._export_csv(snapshot, PUBLIC_ACCOUNT)
+            return snapshot
+        except DataSourceError as exc:
+            raise DataSourceError(f"{exc} No DraftKings API credits used.") from None
+        except OSError:
+            raise DataSourceError("Could not save the public game lines. Check folder access. No DraftKings API credits used.") from None
+
+    def pull_paid(self, game, request_id):
+        """Request the full package only after an explicit credit-bearing action."""
+        if self.api is None:
+            raise DataSourceError("Configure The Odds API to pull full markets. Free game lines need no key.")
         account = self.api.account_id()
         # Preserve existing NFL click identities; other sports get a namespace.
         namespace = "" if self.sport == "NFL" else self.sport + ":"
