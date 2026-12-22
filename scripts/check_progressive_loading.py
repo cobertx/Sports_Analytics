@@ -70,10 +70,37 @@ class ProgressiveLoadingChecks(TestCase):
             dict(output='summary-market-sections.className',args=[dict(id='v1',sport='NFL',game=dict(id='123')),['v1','PPP','WHP','All Markets'],'456','NFL','All Markets'],expected='summary-quotes-pending'),
             dict(output='career-poll.disabled',args=['historical',dict(pending=True),'NBA'],expected=False),
             dict(output='career-poll.disabled',args=['historical',dict(pending=True),'RESEARCH'],expected=True),
-            dict(output='kalshi-model-poll.disabled',args=['kalshi',dict(pending=True),'NBA'],expected=False),
-            dict(output='kalshi-model-poll.disabled',args=['kalshi',dict(pending=True),'PNL'],expected=True),
             dict(output='summary-model-poll.disabled',args=['market-summary',dict(pending=False),'NFL'],expected=True)])
-        self.assertEqual(result['checks'],16)
+        self.assertEqual(result['checks'],14)
+
+    def test_kalshi_model_poll_requires_an_active_game_and_matching_filter_scan(self):
+        from check_navigation_pipeline import node,run_client
+        if not node():self.skipTest('Node unavailable')
+        f=self.fixture(kalshi.KalshiFilterCallbacks)
+        output='kalshi-model-poll.disabled'
+        game='KXNBAGAME-TEST'
+        route=kalshi.view.href('NBA',game)
+        scan=dict(selection='live',snapshot=dict(game_id=game))
+        inputs=f.app.callback_map[output]['inputs']
+
+        def poll(disabled,*,page='kalshi',pending=True,sport='NBA',category='Game Lines',
+                 location=route,selection='live',filtered=None):
+            values={'workspace-page':page,'kalshi-models':dict(pending=pending),'sport':sport,
+                    'kalshi-category':category,'market-url':location,'kalshi-snapshot':selection,
+                    'kalshi-filter-quotes':filtered}
+            return dict(output=output,args=[values[item['id']] for item in inputs],expected=disabled)
+
+        cases=[
+            poll(False),poll(True,pending=False),poll(True,page='historical'),poll(True,sport='PNL'),
+            poll(True,location=kalshi.view.href('NBA')),poll(True,location=None),
+            poll(True,category='Additional Information'),
+            poll(True,category='Mispricing Filter'),
+            poll(False,category='Mispricing Filter',filtered=scan),
+            poll(True,category='Mispricing Filter',filtered=scan,selection='game:saved.json'),
+            poll(True,category='Mispricing Filter',filtered=scan,location=kalshi.view.href('NBA','KXNBAGAME-OTHER')),
+        ]
+        result=run_client(f.app,steps=[],references=cases)
+        self.assertEqual(result['checks'],len(cases))
 
     def test_kalshi_http_returns_pending_without_waiting_and_reuses_exact_completed_result(self):
         f=self.fixture(kalshi.KalshiFilterCallbacks)
