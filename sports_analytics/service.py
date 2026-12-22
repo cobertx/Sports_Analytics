@@ -116,6 +116,10 @@ class DataService:
         age=datetime.now(timezone.utc)-datetime.fromisoformat(cached.fetched_at)
         return 0<=age.total_seconds()<ttl and self.compatible(query,cached)
 
+    def refresh_pending(self, key):
+        """Read the in-memory refresh state without opening SQLite or starting work."""
+        return self._refresh.pending(key)
+
     def load(self, query, refresh=False, local_first=False):
         """With local_first, return saved data or queue a first download.
 

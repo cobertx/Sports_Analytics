@@ -9,17 +9,39 @@ from app.shell.navigation import scoped_callback
 from app.sections.markets.mispricing import criteria_values,quick_progress,selected_methods
 from app.sections.markets import quick_filter_monitor, quick_methods, quick_visibility
 from sports_analytics.filter_jobs import QuickScanTasks,request_key
+from sports_analytics.data import DataSourceError
 from sports_analytics.summary_filtering import calculate_filter
+from sports_analytics.filtered_results import completed_scan
 from sports_analytics.availability import revision as availability_revision
 from app.sections.market_summary import market_summary_view as view
-from sports_analytics.market_summary import POLICY_VERSION
+from sports_analytics.market_summary import POLICY_VERSION,entries
 from sports_analytics.nfl_markets import DEDICATED_SPORTSBOOKS
 
 
-def register(app,quotes,game_forecast,player_forecast,source_revision,jobs=None,*,method_revision=None):
+def register(app,quotes,game_forecast,player_forecast,source_revision,jobs=None,*,method_revision=None,filtered_results=None):
     jobs=jobs if jobs is not None else QuickScanTasks(capacity=8)
     app._summary_quick_jobs=jobs
     prompt_fields,threshold_fields=quick_methods.pattern_fields('summary')
+
+    def prompt_scope(bundle, sport, selected):
+        mode=bundle.get('mode')
+        game=f'{mode}:{selected}' if mode in DEDICATED_SPORTSBOOKS else selected
+        return quick_methods.scope('summary',sport,game)
+
+    @scoped_callback(app,'market-summary',Output('summary-quick-prompts','children'),
+        Input('summary-quick-prompts-panel','open'),Input('summary-quotes','data'),Input('summary-game','value'),
+        Input('summary-category','value'),Input('workspace-page','value'),Input('sport','value'),
+        prevent_initial_call=True)
+    def summary_prompt_methods(opened,reference,selected,category,page,sport):
+        if ctx.triggered_id=='summary-quick-prompts-panel' and not opened:
+            return no_update
+        if not opened or page!='market-summary' or category!=view.QUICK:
+            return []
+        bundle=quotes.resolve(reference)
+        if not bundle or bundle['sport']!=sport or str(bundle['game']['id'])!=selected:
+            return []
+        targets=(row['target'] for row in entries(bundle) if row['target'])
+        return quick_methods.controls('summary',targets,prompt_scope(bundle,sport,selected))
 
     def revision(sport,methods,players,overrides=None):
         referenced=quick_methods.referenced_methods(methods,players,overrides or {})
@@ -77,7 +99,7 @@ def register(app,quotes,game_forecast,player_forecast,source_revision,jobs=None,
                 raise ValueError('No source quotes are available yet. Load a source before running Quick Filtering.')
             methods,players=selected_methods(methods,players,sport);criteria=criteria_values(probability,edge)
             settings=quick_methods.settings(prompt_values,prompt_ids,prompt_thresholds,threshold_ids,use_defaults,
-                quick_methods.scope('summary',sport,selected))
+                prompt_scope(bundle,sport,selected))
             overrides=settings.get('prompt_methods',{})
             source=revision(sport,methods,players,overrides)
             key=request_key(['summary-quick-v1',bundle['id'],methods,players,criteria,settings,POLICY_VERSION,availability_revision(sport),source,token])
@@ -99,6 +121,12 @@ def register(app,quotes,game_forecast,player_forecast,source_revision,jobs=None,
                     after=[revision(sport,methods,players,overrides),availability_revision(sport)]
                     if before==after:
                         report(97,'Publishing filtered selections')
+                        if filtered_results is not None and completed_scan(ranked):
+                            try:
+                                filtered_results.save_summary(bundle,ranked,criteria,
+                                    request=dict(methods=methods,players=players,**settings))
+                            except (DataSourceError,OSError,ValueError,TypeError,KeyError) as exc:
+                                ranked['errors'].append(f'Could not save filtered results. {exc}')
                         return {**ranked,'input_revision':after,'quick_bundle':bundle}
                 raise ValueError('Historical inputs changed during the scan. Run Quick Filtering again.')
             _,_,error=jobs.scan(key,compute)

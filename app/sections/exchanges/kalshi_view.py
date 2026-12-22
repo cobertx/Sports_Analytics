@@ -15,7 +15,7 @@ from app.sections.markets.market_view import logo_badge, market_provider_heading
 from app.shell.loading import market_loading
 from sports_analytics.nba_markets import NBA_TEAM_CODES
 from sports_analytics.nfl_markets import NFL_TEAM_CODES
-from app.sections.markets.mispricing import quick_controls
+from app.sections.markets.mispricing import chart_criteria_controls, quick_controls
 from sports_analytics.kalshi_analysis import FILTER, implied, adapter
 from app.sections.markets import prop_probability, quick_methods, quick_visibility
 from app.sections.markets.market_view import probability_text
@@ -179,7 +179,8 @@ def layout(provider='Kalshi'):
                 field('Player Forecast Method',dcc.Dropdown(id='polymarket-player-method',value='WHP',clearable=False,
                     options=quick_methods.player_options(detailed=True))),
             ],className='forecast-methods') if polymarket else None,
-            html.Details([html.Summary('Quick Filtering'), quick_controls(prefix,f'{prefix}-quick-results',heading=False)],
+            html.Details([html.Summary('Mispricing Filter'),chart_criteria_controls(prefix),
+                          quick_controls(prefix,f'{prefix}-quick-results')],
                          className='panel market-criteria') if polymarket else None,
             dcc.Tabs(id=f'{prefix}-category', value='Game Lines', children=[], mobile_breakpoint=0, className='market-category-tabs'),
             filter_panel() if not polymarket else None,

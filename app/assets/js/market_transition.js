@@ -178,8 +178,8 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
     route: function(hash) {
       const draft=/^#(nba|nfl|ncaaf)-draftkings-(?:market|game-(\d+))$/.exec(hash||'');
       if(draft)return {sport:draft[1].toUpperCase(),provider:'market',bookmaker:'draftkings',game:draft[2]||null};
-      const summary=/^#(nba|nfl|ncaaf)-(?:market-summary|(betmgm)-market)$/.exec(hash||'');
-      if(summary)return {sport:summary[1].toUpperCase(),provider:summary[2]||'summary',game:null};
+      const summary=/^#(nba|nfl|ncaaf)-(?:market-summary|(betmgm)-market)(?:\?game=(\d+))?$/.exec(hash||'');
+      if(summary)return {sport:summary[1].toUpperCase(),provider:summary[2]||'summary',game:summary[3]||null};
       const arbitrage=/^#(nba|nfl|ncaaf)-arbitrage-opportunities$/.exec(hash||'');
       if(arbitrage)return {sport:arbitrage[1].toUpperCase(),provider:'arbitrage',game:null};
       const filtered=/^#(nba|nfl|ncaaf)-filtered-results$/.exec(hash||'');

@@ -13,8 +13,8 @@ report timestamp and any expected return date. No API key is required. This is
 an unofficial public endpoint, with no guaranteed schema or availability; it is
 not a complete roster/transaction service. Headlines are never interpreted as
 participation probabilities. Only reported Out/IR/PUP/suspended statuses enter
-the adjustment. Questionable/doubtful statuses remain at baseline and are shown
-as uncertain. A report's absence is not evidence that a player is healthy.
+the adjustment. Questionable and doubtful statuses remain uncertain for teammate effects.
+The live NBA player check below also screens individual props. A report's absence is not evidence that a player is healthy.
 An Out report with an expected return on/before a later game is not carried into
 that game. The window is 48 hours for NBA and seven days for NFL.
 
@@ -30,6 +30,46 @@ and immutable `archive/<sport>/<UTC date>/` snapshots. For past games, only an
 archive retrieved before the earlier of quote capture and kickoff, and no more
 than 30 minutes old at that cutoff, is eligible. Today's status is never replayed
 into old games. No archive means the original historical forecast.
+
+## NBA pregame roster check
+
+Within 48 hours of tipoff, the dashboard checks player props from WHP, UO,
+OAM, PGE, PTR and ILA before ranking or pricing either side. This check runs
+on a copy after any teammate adjustment. PTR and ILA keep their own rotation
+calculations. A withheld prop has no price. A missed game can void either side.
+
+Calculation workers share ESPN team rosters, depth charts and the previous
+starting five in each five-minute interval. The roster and depth chart must
+match the club and carry a timestamp within the past hour. A roster needs at
+least 12 distinct players. The last lineup requires five verified starters
+from the final summary for the latest eligible complete ESPN game. The team
+and player histories are limited to the stats cutoff. The dashboard checks
+current news even when the displayed odds are older. Quick Filtering for
+upcoming games can use newly available history as of the scan.
+
+The dashboard withholds a player's props under any of these conditions.
+
+- A current unavailable or doubtful status, an inactive roster entry, or a
+  player missing from a verified current roster conflicts with the forecast.
+- The player missed the last two complete team games, missed the latest and at
+  least three of five, or logged under 10 minutes in each of the last two.
+  Only complete games during the current season and club stint count.
+- The depth chart shows a reserve at every listed position and the latest
+  minutes fell by at least eight and at least one third relative to the median
+  of the preceding four complete team games.
+- A previous starter now ranks as a reserve behind an active first choice
+  who did not start the last game and has no unresolved status.
+- For PTR or ILA, fewer than half of that method's simulated rotations
+  include the player.
+
+A reserve listing alone leaves a steady role eligible. These thresholds are
+screening rules, without a calibrated probability of missing the game. A depth
+chart can lag a coaching decision. The roster panel lists withheld players,
+methods, reasons and missing inputs. Missing feeds leave the other checks
+in effect. The dashboard does not infer a coach's decision from headlines.
+Run a new scan after lineup changes. Historical replays and previous saved
+scans retain their original information. Live roster checks do not change
+backtest metrics or redistribute a withheld player's minutes to teammates.
 
 ## Historical participation
 
@@ -110,8 +150,28 @@ validated cross-player parlay correlations.
 The game/player market page includes an **Injury & roster adjustment** section
 with original-to-adjusted forecasts, playing/nonplaying averages, counts, win
 rates where relevant, and recent absence share. Skipped/uncertain inputs remain
-visible. Quick Filtering, exchange and summary status messages show one concise
-game injury list (team, player and status), without repeated model-adjustment explanations.
+visible. Quick Filtering and the provider and summary pages share the **Injury impact**
+cards. Box scores are restricted to regular-season appearances for the listed club
+before the stats cutoff. Each share is the player's sum divided by the team's sum
+over the same appearances. Missing denominators and ambiguous player identities
+stay unavailable. NFL production rows do not establish games played without a
+recorded appearance. The displayed sample can differ from an official games-played count.
+
+The score comparison adds the recorded own and opponent adjustments from both
+teams once per method. It shows the home margin and total. A selection reports
+the margin for its named team, including on a No contract. Teammate changes
+come from each adjusted distribution's original and final means. Multiple absences
+can contribute to one change. The full shift cannot be assigned to each player.
+Rotation and lineup methods may account for absences without recording a
+before/after shift. Such methods have no numeric change shown here.
+
+The injury-only view keeps the completed scan's order and restricts the list to
+a named player's own prop or a recorded change from a selected method. A status
+and a projection shift can appear on the same line. Counts can therefore overlap.
+Historical production is descriptive and supplies no extra adjustment. Saved
+results preserve the line context when the scan ran. Earlier reports without
+that information stay blank. The [offline method audit](MARKET_FORECAST_AUDIT.md)
+includes a separate comparison of PTR and ILA where archived reports exist.
 Cache identities include the original forecast, input revisions, source packet
 and implementation version; original model objects and saved quotes are not
 mutated.
@@ -122,7 +182,7 @@ of this overlay. Prospective evaluation needs archived pregame availability
 and matched original/adjusted forecasts on the same games. Opponent/trend
 controls and shrinkage reduce confounding but do not prove a causal injury
 effect. Weather, uncertain participation mixtures, minutes restrictions,
-automatic transaction integration and replacement-specific efficiency remain
+transaction-specific workload redistribution and replacement-specific efficiency remain
 future work.
 
 Offline checks: `python scripts/check_availability.py` covers both sports,

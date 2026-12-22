@@ -553,10 +553,15 @@ class SummaryCallbackChecks(TestCase):
         base=self.data['providers']['Polymarket']['snapshot']
         game_quotes={**base,'category':'Game Lines','selection':'live','rows':[binary(provider='Polymarket')]}
         scope=(context,'Game Lines','live',None,'polymarket','#nfl-polymarket-game-100')
-        result=cb(game_quotes,*scope,0,None)
+        def estimates(quotes):
+            model=self.cb['polymarket_models']
+            args=('PPP','WHP',context,quotes['category'],'live','polymarket',scope[-1])
+            state,_=model(quotes,0,*args,None)
+            self.app._page_tasks.queue.tasks.join()
+            return model(quotes,1,*args,state)[0] if state.get('pending') else state
+        result=cb(game_quotes,*scope,None,None)
         self.assertIn('Polymarket implied',str(result[0]))
-        self.app._page_tasks.queue.tasks.join()
-        result=cb(game_quotes,*scope,1,result[2])
+        result=cb(game_quotes,*scope,estimates(game_quotes),result[2])
         self.assertIn('Game total',str(result[0]))
         self.assertIn('Spread',str(result[0]))
         self.assertIn('PPP calculated distribution',str(result[0]))
@@ -568,14 +573,21 @@ class SummaryCallbackChecks(TestCase):
         selection=json.loads(getattr(section.children[0],'data-prop-chart'))
         self.assertEqual(selection['key'][2],'test quarterback')
         player_scope=(context,'Player Props','live',None,'polymarket',scope[-1])
-        self.assertEqual(cb(props,*player_scope,0,None),([],None,None))
+        self.assertEqual(cb(props,*player_scope,None,None),([],None,None))
         self.players['WHP'].forecast.assert_not_called()
         player_scope=(*player_scope[:3],{**selection,'click':1},*player_scope[4:])
-        waiting=cb(props,*player_scope,0,None)
-        self.app._page_tasks.queue.tasks.join()
-        completed=cb(props,*player_scope,1,waiting[2])
+        waiting=cb(props,*player_scope,None,None)
+        fitted_state=estimates(props)
+        completed=cb(props,*player_scope,fitted_state,waiting[2])
         self.assertIn('WHP calculated distribution',str(completed[1]))
         self.assertIn('Polymarket implied',str(completed[1]))
+        self.players['WHP'].forecast.assert_called_once()
+        updated={**props,'rows':[dict(props['rows'][0],yes_ask=.25,no_ask=.75)]}
+        repriced=cb(updated,*player_scope,fitted_state,completed[2])
+        self.assertIn('WHP calculated distribution',str(repriced[1]))
+        changed={**props,'rows':[dict(props['rows'][0],line=220.5)]}
+        self.assertNotIn('WHP calculated distribution',str(cb(changed,*player_scope,fitted_state,completed[2])[1]))
+        self.assertNotIn('WHP calculated distribution',str(cb(props,*player_scope,fitted_state,completed[2],'PPP','UO')[1]))
         self.players['WHP'].forecast.assert_called_once()
 
     def test_polymarket_table_shows_model_probabilities_and_reprices_current_edge(self):
@@ -749,27 +761,24 @@ class SummaryCallbackChecks(TestCase):
                 self.assertEqual({row['category'] for row in rows}, {'Game Lines', 'Player Props'})
                 rendered = sections(record, rows, 'Game Lines')
                 table = native_dom(rendered).find('table')[0]
-                if mode == 'draftkings':
-                    self.assertEqual(table.attrs['class'], 'draftkings-market-table')
-                    self.assertTrue(table.find('tr','market-comparison-heading'))
-                    ladder = table.find('tr','market-outcome')
-                    self.assertTrue(ladder)
-                    self.assertTrue(all(len(row.children) == 6 for row in ladder))
-                    self.assertTrue(all(len(row.find('td','summary-model-values')) == 3 for row in ladder))
-                    self.assertTrue(table.find('span','market-price'))
-                    self.assertTrue(table.find('button','market-structure-button'))
-                    player = native_dom(sections(record, rows, 'Player Props'))
-                    self.assertTrue(player.find('table','draftkings-market-table'))
-                    self.assertTrue(player.find('a','market-history-button'))
-                    identities, visible = table_states(rendered)
-                    with patch('app.sections.market_summary.market_summary_callbacks.ctx',
-                               SimpleNamespace(triggered_id='summary-quotes')):
-                        models, _ = self.cb['summary_models'](record,'PPP','WHP',0,'market-summary','NFL','123',None)
-                    updates = self.cb['summary_model_cells'](models,'PPP','WHP',visible,'market-summary','NFL',record,'123',identities)
-                    self.assertIn('66.67%',str(updates))
-                    self.assertNotIn('<small>DraftKings</small>',str(updates))
-                else:
-                    self.assertIn('summary-table--single-source', table.attrs['class'])
+                self.assertEqual(table.attrs['class'], 'single-book-table')
+                self.assertTrue(table.find('tr','market-comparison-heading'))
+                ladder = table.find('tr','market-outcome')
+                self.assertTrue(ladder)
+                self.assertTrue(all(len(row.children) == 6 for row in ladder))
+                self.assertTrue(all(len(row.find('td','summary-model-values')) == 3 for row in ladder))
+                self.assertTrue(table.find('span','market-price'))
+                self.assertTrue(table.find('button','market-structure-button'))
+                player = native_dom(sections(record, rows, 'Player Props'))
+                self.assertTrue(player.find('table','single-book-table'))
+                self.assertTrue(player.find('a','market-history-button'))
+                identities, visible = table_states(rendered)
+                with patch('app.sections.market_summary.market_summary_callbacks.ctx',
+                           SimpleNamespace(triggered_id='summary-quotes')):
+                    models, _ = self.cb['summary_models'](record,'PPP','WHP',0,'market-summary','NFL','123',None)
+                updates = self.cb['summary_model_cells'](models,'PPP','WHP',visible,'market-summary','NFL',None,record,'123',identities)
+                self.assertIn('66.67%',str(updates))
+                self.assertNotIn(f'<small>{provider}</small>',str(updates))
                 self.assertIn(provider, str(table))
                 self.assertNotIn('FanDuel', str(table))
                 with patch('app.sections.market_summary.market_summary_callbacks.ctx',
@@ -967,15 +976,15 @@ class SummaryCallbackChecks(TestCase):
                 self.cb['summary_models'](quoted,'PPP','WHP',0,'market-summary','NFL','123',browser,3)
         shown,_=self.cb['summary_sections'](quoted,browser,'All Markets','PPP','WHP','123','market-summary','NFL')
         identities,visible=table_states(shown)
-        cells=self.cb['summary_model_cells'](browser,'PPP','WHP',visible,'market-summary','NFL',quoted,'123',identities)
+        cells=self.cb['summary_model_cells'](browser,'PPP','WHP',visible,'market-summary','NFL',None,quoted,'123',identities)
         self.assertIn('70.00%',str(cells));self.engines['PPP'].forecast.assert_called_once()
         wrong={**browser,'bundle_id':'another-game'}
-        with self.assertRaises(PreventUpdate):self.cb['summary_model_cells'](wrong,'PPP','WHP',visible,'market-summary','NFL',quoted,'123',identities)
+        with self.assertRaises(PreventUpdate):self.cb['summary_model_cells'](wrong,'PPP','WHP',visible,'market-summary','NFL',None,quoted,'123',identities)
         with tasks.lock:tasks.values.pop(browser['job'])
         with patch('app.sections.market_summary.market_summary_callbacks.ctx',SimpleNamespace(triggered_id='summary-model-poll')):
             retry,_=self.cb['summary_models'](quoted,'PPP','WHP',0,'market-summary','NFL','123',browser,4)
         self.assertTrue(retry['pending']);self.assertTrue(retry['clear'])
-        cleared=self.cb['summary_model_cells'](retry,'PPP','WHP',visible,'market-summary','NFL',quoted,'123',identities)
+        cleared=self.cb['summary_model_cells'](retry,'PPP','WHP',visible,'market-summary','NFL',None,quoted,'123',identities)
         self.assertNotIn('70.00%',str(cleared))
         tasks.queue.tasks.join();self.assertIsNotNone(tasks.peek(browser['job']))
         self.engines['PPP'].forecast.assert_called_once()
@@ -983,9 +992,9 @@ class SummaryCallbackChecks(TestCase):
                 patch('app.sections.market_summary.market_summary_callbacks.ctx',SimpleNamespace(triggered_id='summary-recalculate')):
             failed,_=self.cb['summary_models'](quoted,'PPP','WHP',1,'market-summary','NFL','123',browser,5)
         self.assertEqual(failed['status'],'error')
-        self.assertNotIn('70.00%',str(self.cb['summary_model_cells'](failed,'PPP','WHP',visible,'market-summary','NFL',quoted,'123',identities)))
+        self.assertNotIn('70.00%',str(self.cb['summary_model_cells'](failed,'PPP','WHP',visible,'market-summary','NFL',None,quoted,'123',identities)))
         with self.assertRaises(PreventUpdate):
-            self.cb['summary_model_cells']({**failed,'bundle_id':'old-game'},'PPP','WHP',visible,'market-summary','NFL',quoted,'123',identities)
+            self.cb['summary_model_cells']({**failed,'bundle_id':'old-game'},'PPP','WHP',visible,'market-summary','NFL',None,quoted,'123',identities)
 
     def test_catalogs_load_in_parallel_and_game_cards_select_and_return_to_list(self):
         barrier=Barrier(3,timeout=5)
@@ -1009,6 +1018,9 @@ class SummaryCallbackChecks(TestCase):
             (dict(type='summary-game-choice', game='123'), [1], summary_url, None, '123'),
             ('summary-catalog', [1], summary_url, '123', no_update),
             ('summary-catalog', [], summary_url, None, no_update),
+            ('market-url', [], summary_url+'?game=123', None, '123'),
+            ('summary-catalog', [], summary_url+'?game=123', None, '123'),
+            ('summary-catalog', [], summary_url+'?game=999', '123', no_update),
             ('summary-catalog', [], summary_url, 'old-game', None),
             ('summary-back', [], summary_url, '123', None),
             ('market-url', [], summary_url, '123', no_update),
@@ -1066,7 +1078,7 @@ class SummaryCallbackChecks(TestCase):
         key,meta=next((key,meta) for key,meta in self.app.callback_map.items() if meta.get('callback') and
                       meta['callback'].__wrapped__.__name__=='summary_model_cells')
         pattern=next(item['id'] for item in meta['inputs'] if item['id'].startswith('{'))
-        values={'summary-models':models,'summary-game-method':'PPP','summary-player-method':'WHP',pattern:visible,
+        values={'summary-models':models,'summary-game-method':'PPP','summary-player-method':'WHP',pattern:visible,'summary-chart-criteria':None,
                 'workspace-page':'market-summary','sport':'NFL','summary-quotes':quoted,'summary-game':'123'}
         with self.app.server.test_client() as client:
             response=client.post('/_dash-update-component',json=dict(output=key,
@@ -1078,7 +1090,7 @@ class SummaryCallbackChecks(TestCase):
         self.assertEqual(len(data),len(identities));self.assertIn('70.00%',str(data));self.assertNotIn('summary-market-sections',data)
         self.assertEqual(sum(len(json.loads(v['data-models'])) for v in data.values()),row_count)
         with self.assertRaises(PreventUpdate):
-            self.cb['summary_model_cells'](models,'EPA','OAM',visible,'market-summary','NFL',quoted,'123',identities)
+            self.cb['summary_model_cells'](models,'EPA','OAM',visible,'market-summary','NFL',None,quoted,'123',identities)
         self.fd.pull.assert_not_called()
 
     def test_shared_cells_update_to_best_edge_source_without_changing_row_identity(self):
@@ -1088,7 +1100,7 @@ class SummaryCallbackChecks(TestCase):
         identities,visible=table_states(raw)
         with patch('app.sections.market_summary.market_summary_callbacks.ctx',SimpleNamespace(triggered_id='summary-quotes')):
             models,_=self.cb['summary_models'](quoted,'PPP','WHP',0,'market-summary','NFL','123',None)
-        values=self.cb['summary_model_cells'](models,'PPP','WHP',visible,'market-summary','NFL',quoted,'123',identities)
+        values=self.cb['summary_model_cells'](models,'PPP','WHP',visible,'market-summary','NFL',None,quoted,'123',identities)
         by_row={key:metrics for table in values for key,metrics in json.loads(table).items()}
         by_metric=dict(zip(('probability','odds','edge'),by_row[json.dumps(['Kalshi',0,'yes'],separators=(',',':'))]))
         self.assertIn('70.00%',by_metric['probability']);self.assertIn('-233',by_metric['odds'])

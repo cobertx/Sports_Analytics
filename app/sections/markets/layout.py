@@ -72,7 +72,7 @@ def layout():
             html.Div([
                 field("Estimated Probability (%)", dcc.Input(id="market-probability-threshold", type="number",
                       value=75, min=0, max=100, step="any")),
-                field("Edge (%)", dcc.Input(id="market-edge-threshold", type="number",
+                field("Edge (percentage points)", dcc.Input(id="market-edge-threshold", type="number",
                       value=5, min=-100, max=100, step="any")),
                 html.Button("Apply Criteria", id="market-apply-criteria", n_clicks=0, className="apply-criteria-button"),
             ], className="criteria-controls"),

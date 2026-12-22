@@ -5,10 +5,11 @@ from dash.exceptions import PreventUpdate
 
 from app.sections.exchanges import kalshi_view as exchange
 from app.sections.market_summary import summary_probability
-from app.sections.markets import game_distribution, prop_probability
+from app.sections.markets import prop_probability
 from sports_analytics import market_summary as analysis
 from sports_analytics.filter_jobs import request_key
-from sports_analytics.kalshi_analysis import implied
+from sports_analytics.kalshi_analysis import implied, tradable
+from app.sections.markets.market_view import criteria_match
 from sports_analytics.polymarket import PolymarketService
 
 
@@ -59,7 +60,13 @@ def contract_signature(row):
         'line','section','yes_label','no_label','rules_primary','rules_secondary','market_type','notional')])
 
 
-def decorate(snapshot,game,selected,method,player_method,models):
+def applied_criteria(game,applied):
+    if applied and (applied.get('sport'),applied.get('game_id'))==(game['sport'],game['id']):
+        return applied['criteria']
+
+
+def decorate(snapshot,game,selected,method,player_method,models,applied=None):
+    criteria=applied_criteria(game,applied)
     models=models or {}
     predictions=(models.get('predictions',{}) if models.get('context')==
         view_context(game,snapshot['category'],selected,method,player_method) else {})
@@ -72,13 +79,14 @@ def decorate(snapshot,game,selected,method,player_method,models):
         for side in ('yes','no'):
             price=implied(original,side)
             probability=estimate.get(side)
-            row.update({side+'_implied':price,side+'_probability':probability,
-                        side+'_edge':probability-price if probability is not None and price is not None else None})
+            edge=probability-price if probability is not None and price is not None else None
+            row.update({side+'_implied':price,side+'_probability':probability,side+'_edge':edge,
+                        side+'_match':tradable(original) and criteria_match(probability,edge,criteria)})
         rows.append(row)
     return {**snapshot,'rows':rows}
 
 
-def register_distributions(app, game_forecast, player_forecast, tasks):
+def register_distributions(app, tasks):
     app.clientside_callback("function(state,page,models){return page!=='polymarket'||!(state?.pending||models?.pending);}",
         Output('polymarket-model-poll','disabled'),Input('polymarket-distribution-state','data'),
         Input('workspace-page','value'),Input('polymarket-models','data'))
@@ -86,10 +94,11 @@ def register_distributions(app, game_forecast, player_forecast, tasks):
         Output('polymarket-prop-result','children'),Output('polymarket-distribution-state','data'),
         Input('polymarket-quotes','data'),Input('polymarket-context','data'),Input('polymarket-category','value'),
         Input('polymarket-snapshot','value'),Input('polymarket-prop-request','data-selection'),
-        State('workspace-page','value'),State('market-url','hash'),Input('polymarket-model-poll','n_intervals'),
+        State('workspace-page','value'),State('market-url','hash'),Input('polymarket-models','data'),
         State('polymarket-distribution-state','data'),Input('polymarket-game-method','value'),
-        Input('polymarket-player-method','value'),prevent_initial_call=True)
-    def polymarket_distributions(snapshot,game,category,selected,selection,page,location,_tick,previous,method='PPP',player_method='WHP'):
+        Input('polymarket-player-method','value'),Input('polymarket-chart-criteria','data'),prevent_initial_call=True)
+    def polymarket_distributions(snapshot,game,category,selected,selection,page,location,models,previous,
+                                 method='PPP',player_method='WHP',applied=None):
         if page!='polymarket':raise PreventUpdate
         if not game or route(location)!=(game['sport'],game['id']):
             return [],None,None
@@ -105,43 +114,38 @@ def register_distributions(app, game_forecast, player_forecast, tasks):
             return ([html.P('Team identities are needed to compare spreads and totals.',className='chart-note')]
                     if game_lines else []),None,None
 
-        rows,source=analysis.prepare_forecast(bundle)
-        kind='game' if game_lines else 'player'
+        # The chart must use the same fit, cutoff and contract definitions as the quote table.
+        models=models or {}
+        current=models.get('context')==view_context(game,category,selected,method,player_method)
         key=None if game_lines else selection['key']
+        predictions=models.get('predictions',{}) if current else {}
+        rows=analysis.entries(bundle)
         if key:
             rows=[row for row in rows if prop_probability.matching_side(key,prop_probability.player_line(row['comparison']))]
-        if source is not None:
-            source['rows']=(source['rows'] if game_lines else [row['target'] for row in rows if row['target']])
-        identity=context+[selected,method,player_method,key[:3] if key else None]
-        previous=previous or {}
-        cutoff=source['pulled_at'] if source else None
-        if selected=='live' and previous.get('identity')==identity and previous.get('cutoff') and source:
-            cutoff=source['pulled_at']=previous['cutoff']
-        fitted=payloads=None
-        pending=False
-        if source and source['rows'] and bundle['oriented']:
-            def compute():
-                if not game_lines:
-                    return player_forecast(source,player_method)[0],None
-                forecast=game_forecast(source,method)[0]
-                if forecast:
-                    try:return forecast,game_distribution.distributions(forecast,source,method)[0]
-                    except (AttributeError,ValueError,TypeError,OverflowError):pass
-                return forecast,None
-            job=request_key(['polymarket-distribution',identity,cutoff])
-            result,pending,_=tasks.read(job,compute)
-            if result is not None:fitted,payloads=result
-        fingerprint=request_key([[(row['comparison'],row['implied']) for row in rows],
-                                 selection.get('click') if key else None, bool(fitted),pending])
-        state=dict(identity=identity,cutoff=cutoff,fingerprint=fingerprint,pending=pending)
+        complete=current and bool(predictions)
+        for row in rows:
+            quote=snapshot['rows'][row['index']]
+            prediction=predictions.get(quote['ticker'])
+            if not prediction or prediction['signature']!=contract_signature(quote):
+                complete=False
+                continue
+            probability=prediction[row['side']]
+            row.update(method=prediction['method'],probability=probability)
+            if probability is not None and row['implied'] is not None:
+                row['edge']=probability-row['implied']
+        pending=bool(current and models.get('pending'))
+        cached=tasks.peek(models['job']) if complete and models.get('job') else None
+        payloads=cached.get('game_distributions') if cached else None
+        fitted=models.get('player_fit') if complete else None
+        criteria=applied_criteria(game,applied)
+        fingerprint=request_key([criteria,[(row['comparison'],row['implied'],row['probability'],row['tradable']) for row in rows],
+                                 selection.get('click') if key else None, bool(payloads),fitted])
+        state=dict(identity=context+[selected,method,player_method,key],job=models.get('job') if current else None,
+                   fingerprint=fingerprint,pending=pending)
         if state==previous:raise PreventUpdate
-        if fitted:
-            estimates=analysis.calculate(bundle,method,player_method,lambda *_:(fitted,None),
-                lambda *_:(fitted,None,{}),kinds=(kind,),prepared=(rows,source),inline=True)
-            rows=estimates['rows']
         if game_lines:
             return html.Section([html.H2('Game outcome distributions'),
-                *summary_probability.panel(bundle,rows,method,pending,distributions=payloads)],
+                *summary_probability.panel(bundle,rows,method,pending,distributions=payloads,criteria=criteria)],
                 className='game-distribution-market'),None,state
         content=prop_probability.chart(key,rows,waiting=pending,fits={player_method:fitted})
         return [],prop_probability.clicked(content,selection),state

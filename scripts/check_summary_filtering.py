@@ -18,7 +18,66 @@ from check_kalshi import components
 
 
 class SummaryFilteringChecks(TestCase):
-    def test_nba_summary_prices_only_fanduel_and_rechecks_edge(self):
+    def test_all_five_sources_show_injury_context_without_changing_prices(self):
+        from app.sections.market_summary.market_summary_view import quick_results
+        saved=bundle()
+        for provider in ['DraftKings','BetMGM']:
+            saved['providers'][provider]=deepcopy(saved['providers']['FanDuel'])
+        criteria=dict(probability=.5,edge=0)
+        game,player=GameForecast(),PlayerForecast()
+        def run():
+            return calculate_filter(saved,['PPP'],['WHP'],criteria,
+                lambda *_:(game,None),lambda *_:(player,None,{}),use_current_history=False)
+        baseline=run()
+        report=dict(teams=['PIT','NO'],sport='NFL',season=2026,cutoff=fixtures.STAMP,fetched_at=fixtures.STAMP,
+                    players=[dict(team='NO',player='Test Quarterback',status='Questionable',games=4,position='QB',
+                                  stats=dict(passing_yards=dict(share=.85,average=240))),
+                             dict(team='NO',player='Absent Receiver',status='Out')])
+        game.injury_report=dict(report,effects={'PPP':[dict(team='NO',own=-3,opponent=1,absences=['Absent Receiver'])]})
+        player.injury_report=dict(report,effects={})
+        ranked=run()
+        self.assertEqual([{k:v for k,v in row.items() if k!='injury_impact'} for row in ranked['matches']],
+                         baseline['matches'])
+        for provider in saved['providers']:
+            rows=[item for item in ranked['matches'] if item['provider']==provider]
+            self.assertEqual(len(rows),2,provider)
+            for row in rows:
+                context=row['injury_impact']
+                if row['category']=='Player Props':
+                    self.assertEqual(context['share'],'85.0% of NO pass yards')
+                    self.assertNotIn('changes',context)
+                else:
+                    self.assertEqual(context['changes'][0]['delta'],-2 if row['side'] else -4)
+        result=quick_results(saved,ranked,criteria)
+        self.assertIn('All qualifying lines have injury context.',str(result))
+        self.assertIn('Questionable',str(fixtures.native_dom(result)))
+
+    def test_closed_stale_and_disabled_exchange_quotes_never_qualify(self):
+        for state in (dict(status='closed'),dict(quote_stale=True),dict(tradable=False)):
+            saved=bundle()
+            for provider in ('Kalshi','Polymarket'):
+                for row in saved['providers'][provider]['snapshot']['rows']:
+                    row.update(state)
+            result=calculate_filter(saved,['PPP'],['WHP'],dict(probability=0,edge=-1),
+                lambda *_:(GameForecast(),None),lambda *_:(PlayerForecast(),None,{}))
+            self.assertEqual({item['provider'] for item in result['matches']},{'FanDuel'})
+            self.assertEqual((result['evaluated'],result['unavailable']),(2,8))
+
+    def test_polymarket_standalone_results_mount_without_the_summary_observer(self):
+        from app.sections.market_summary.market_summary_view import quick_results
+        saved=bundle()
+        saved['providers']={'Polymarket':saved['providers']['Polymarket']}
+        criteria=dict(probability=.5,edge=0)
+        ranked=calculate_filter(saved,['PPP','EPA'],['WHP','UO'],criteria,
+            lambda *_:(GameForecast(),None),lambda *_:(PlayerForecast(),None,{}))
+        result=quick_results(saved,ranked,criteria,standalone=True)
+        self.assertIn('summary-quick-table',str(result))
+        self.assertNotIn('summary-native-table',str(result))
+        self.assertIn('PPP: 70.00%',str(result))
+        self.assertIn('WHP: 65.00%',str(result))
+        self.assertIn('data-prop',str(result))
+
+    def test_nba_summary_uses_forecasts_and_full_edge_across_books(self):
         from models.Game_Outcome.PPP.PPP import fair_american_odds
         saved = bundle()
         saved['sport'] = 'NBA'
@@ -33,9 +92,10 @@ class SummaryFilteringChecks(TestCase):
                                         use_current_history=False)['matches']
         quotes = {m['provider']:m for m in run(.01)}
         self.assertEqual(quotes['DraftKings']['probability'],.86)
-        self.assertAlmostEqual(quotes['FanDuel']['probability'],.82)
-        self.assertAlmostEqual(quotes['FanDuel']['model_odds'],fair_american_odds(.82))
-        self.assertEqual([row['provider'] for row in run(.04)],['DraftKings'])
+        self.assertAlmostEqual(quotes['FanDuel']['probability'],.86)
+        self.assertAlmostEqual(quotes['FanDuel']['model_odds'],fair_american_odds(.86))
+        self.assertEqual({row['provider'] for row in run(.04)},{'FanDuel','DraftKings'})
+        self.assertEqual(run(.08),[])
 
     def test_all_methods_reuse_one_quote_preparation(self):
         from sports_analytics import market_summary

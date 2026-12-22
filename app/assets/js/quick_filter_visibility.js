@@ -40,7 +40,7 @@
     const route = navigation?.route(hash);
     const matches = provider === 'summary' ? navigation?.destination(hash)?.page === 'market-summary' :
       route?.provider === provider && route.game;
-    return matches && selection ? JSON.stringify([hash, selection]) : null;
+    return matches && selection ? JSON.stringify([provider === 'summary' ? hash.split('?')[0] : hash, selection]) : null;
   }
 
   function submittedScope(starter, hash) {
@@ -48,7 +48,7 @@
     if (!scope) return null;
     // The click captures the snapshot even if Dash is still refreshing the
     // view dropdown and its mirrored selection has yet to arrive.
-    return JSON.parse(scope)[0] === hash ? scope : null;
+    return JSON.parse(scope)[0] === hash.split('?')[0] ? scope : null;
   }
 
   function connect() {

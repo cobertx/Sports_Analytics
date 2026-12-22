@@ -100,7 +100,7 @@ def panel(bundle, rows, method, waiting=False, *, criteria=None, quick_rows=None
     groups = game_line_quotes(rows)
     quick = quick_rows is not None
     candidates = quick_rows if quick else (
-        (row for row in rows if criteria_match(row['probability'],row['edge'],criteria)) if criteria else ())
+        (row for row in rows if row.get('tradable',True) and criteria_match(row['probability'],row['edge'],criteria)) if criteria else ())
     matches = best_matches(candidates)
     teams = [team_identity(bundle['game'][side]['name'], bundle['sport'])['name'] for side in ('home', 'away')]
     specs = [

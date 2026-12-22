@@ -1,4 +1,4 @@
-"""Score archived NBA FanDuel selections against local regular-season boxes.
+"""Score archived NBA Quick Filtering selections against local regular-season boxes.
 
 Use --season YEAR (season start) and optional Quick Filtering percentages.
 Only saved pregame selections can be scored. No downloads or new predictions.
@@ -12,29 +12,37 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from sports_analytics.nba_quick_audit import load, replay_adjustment, select
+from sports_analytics.nba_quick_audit import load, replay_adjustment, replay_forecasts, select
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--season', type=int, required=True)
+    parser.add_argument('--provider', choices=('FanDuel', 'DraftKings', 'BetMGM', 'Kalshi', 'Polymarket'),
+                        default='FanDuel', help='Include standalone and Market Summary selections for this source')
     parser.add_argument('--cache', type=Path, default=ROOT / 'data/cache')
     parser.add_argument('--probability', type=float, help='Strict minimum probability in percent')
     parser.add_argument('--edge', type=float, help='Strict minimum edge in percentage points')
     parser.add_argument('--date', type=date.fromisoformat, help='Eastern game date YYYY-MM-DD')
     parser.add_argument('--csv', type=Path, help='Save the settled selections as CSV')
-    parser.add_argument('--adjust', action='store_true',
-                        help='Replay the NBA price adjustment on older saved lines before applying thresholds')
+    replay = parser.add_mutually_exclusive_group()
+    replay.add_argument('--adjust', action='store_true', help='Replay the legacy FanDuel midpoint rule')
+    replay.add_argument('--forecast', action='store_true', help='Use the original forecasts for saved midpoint lines')
     args = parser.parse_args()
     if args.probability is not None and not 0 <= args.probability <= 100:
         parser.error('Probability must be between 0 and 100.')
     if args.edge is not None and not -100 <= args.edge <= 100:
         parser.error('Edge must be between -100 and 100.')
+    if args.adjust and args.provider != 'FanDuel':
+        parser.error('The NBA midpoint adjustment applies only to FanDuel.')
     cache = args.cache.resolve()
-    history = load(cache/'filtered_results.sqlite3', cache/'sports.sqlite3', args.season)
+    history = load(cache/'filtered_results.sqlite3', cache/'sports.sqlite3', args.season, provider=args.provider)
     if args.adjust:
         history = replay_adjustment(history[0]), history[1]
-        print('Replaying the current adjustment on saved selections only. Missing quotes cannot be reconstructed.')
+        print('Replaying the legacy midpoint on saved selections only. Missing quotes cannot be reconstructed.')
+    elif args.forecast:
+        history = replay_forecasts(history[0]), history[1]
+        print('Using original forecasts on saved selections only. Missing quotes cannot be reconstructed.')
     records, counts = select(*history, day=args.date,
                              probability=None if args.probability is None else args.probability/100,
                              edge=None if args.edge is None else args.edge/100)

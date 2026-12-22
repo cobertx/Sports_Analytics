@@ -85,7 +85,8 @@ def register(app, service, *, view=None, provider='Kalshi',pages=None):
             return (no_update if same_catalog else catalog, message, no_update if same_games else view.cards(catalog))
         except (DataSourceError, OSError, ValueError, TypeError) as exc:
             if previous and not previous.get('pending') and (previous.get('sport'),previous.get('window_days'))==(sport,days):
-                return {**previous,'updating':False}, str(exc)+' Showing previously loaded games; see their timestamp.', no_update
+                retained={**previous,'updating':False} if previous.get('updating') else no_update
+                return retained, str(exc)+' Showing previously loaded games. Check their timestamp.', no_update
             return dict(sport=sport, games=[]), str(exc), []
 
     @callback(Output(f'{prefix}-context', 'data'), Output(f'{prefix}-game-header', 'children'),
@@ -248,7 +249,8 @@ def register(app, service, *, view=None, provider='Kalshi',pages=None):
                   *([State('kalshi-models','data'),State('kalshi-applied-criteria','data'),
                      Input('kalshi-game-method','value'),Input('kalshi-player-method','value')]
                     if provider=='Kalshi' else [Input('polymarket-models','data'),
-                        Input('polymarket-game-method','value'),Input('polymarket-player-method','value')]))
+                        Input('polymarket-game-method','value'),Input('polymarket-player-method','value'),
+                        Input('polymarket-chart-criteria','data')]))
     def kalshi_table(snapshot, game, category, table_open=False, rules_open=False, previous_signature=None,
                      page=None,location_hash=None,selected='live',*model_options):
         if page is not None and page!=prefix:raise PreventUpdate
@@ -264,8 +266,8 @@ def register(app, service, *, view=None, provider='Kalshi',pages=None):
             scope=[selected,method,player_method]
         else:
             if not view.matches_snapshot(snapshot,game,category,selected):raise PreventUpdate
-            models,method,player_method=model_options or (None,'PPP','WHP')
-            snapshot=view.decorate(snapshot,game,selected,method,player_method,models)
+            models,method,player_method,*applied=model_options or (None,'PPP','WHP')
+            snapshot=view.decorate(snapshot,game,selected,method,player_method,models,*applied)
             scope=[selected]
         snapshot={**snapshot,'game':game,'view_scope':scope}
         return render(snapshot,previous_signature,table_open=table_open,rules_open=rules_open,provider=provider)

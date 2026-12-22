@@ -7,8 +7,10 @@ from dash import dcc,html
 from sports_analytics.display_time import format_eastern
 from app.sections.markets.market_view import logo_badge,market_provider_heading,probability_text
 from app.shell.loading import market_loading
-from app.sections.markets.mispricing import quick_defaults,quick_start_progress,quick_threshold_text
-from app.sections.markets import quick_methods, quick_visibility
+from app.sections.markets.mispricing import (chart_criteria_controls,ranking_table,ranking_sections,nba_context,
+                                            prompt_panel,quick_defaults,
+                                            quick_start_progress,quick_threshold_text)
+from app.sections.markets import prop_probability, quick_methods, quick_visibility
 from app.sections.markets.quick_methods import GAME_METHODS,PLAYER_METHODS
 from app.sections.market_structure.market_structure_link import line_actions
 from sports_analytics.market_summary import PROVIDERS, providers_for
@@ -19,6 +21,7 @@ from sports_analytics import nba_quick_probability
 from sports_analytics.nfl_markets import DEDICATED_SPORTSBOOKS, NFL_MARKETS, SPORTSBOOKS, sportsbook_markets
 from sports_analytics.ncaaf_markets import NCAAF_MARKETS
 from app.components.static_markup import markup
+from app.sections.information.availability_view import injury_cards
 from app.sections.market_summary.arbitrage_view import layout as arbitrage_layout
 
 SUMMARY_BATCH = 6
@@ -41,22 +44,10 @@ def quick_controls():
         html.H3(QUICK),html.P('Each quote must pass both thresholds under every assigned method. '
             'Qualifying game lines also appear in the probability charts.',className='ppp-comparison-note'),
         quick_methods.market_panel('summary'),
+        prompt_panel('summary'),
         quick_defaults('summary','summary-quick-run','Run Quick Filtering'),
         quick_visibility.feedback('summary','summary-quick-results',starting=quick_start_progress('summary')),
     ],id='summary-quick-panel',className='quick-filter-section')
-
-
-def chart_criteria_controls():
-    return html.Section([
-        dcc.Store(id='summary-chart-criteria'),
-        html.H3('Apply Criteria'),
-        html.Div([
-            field('Calculated probability above (%)',dcc.Input(id='summary-chart-probability',type='number',value=75,min=0,max=100,step='any')),
-            field('Edge above (percentage points)',dcc.Input(id='summary-chart-edge',type='number',value=5,min=-100,max=100,step='any')),
-            html.Button('Apply Criteria',id='summary-chart-apply',n_clicks=0,className='apply-criteria-button'),
-        ],className='criteria-controls'),
-        html.Div(id='summary-chart-criteria-status',role='status',className='criteria-status'),
-    ],className='market-criteria summary-chart-criteria')
 
 
 def pull_estimate(sport,provider):
@@ -145,12 +136,12 @@ def layout():
                 for value in ['Game Lines','Player Props',QUICK,'Other Markets']],className='market-category-tabs'),
             quick_controls(),
             html.Div([
+                chart_criteria_controls('summary'),
                 market_loading('Loading the selected markets…', id='summary-sections-transition'),
                 dcc.Loading(html.Div(id='summary-market-sections'), color='#57dbc4'),
             ],id='summary-quote-content'),
             html.Section([
                 html.H2('Game outcome distributions'),
-                chart_criteria_controls(),
                 dcc.Loading(html.Div(id='summary-game-probability-charts',**{'data-scope':None}),
                             color='#57dbc4'),
             ],id='summary-game-probabilities',style={'display':'none'},
@@ -193,7 +184,7 @@ def model_values(row):
 def metric_values(row,metric,*,show_provider=True):
     value,title=model_value(row,metric)
     if metric=='edge':
-        return html.Span([html.Span(value,className='summary-edge '+('positive' if row['edge'] is not None and row['edge']>0 else
+        return html.Span([html.Span(value,className='summary-edge '+('summary-criteria-match ' if row.get('qualifies') else '')+('positive' if row['edge'] is not None and row['edge']>0 else
                                                         'negative' if row['edge'] is not None and row['edge']<0 else '')),
                           html.Small(row['edge_provider']) if show_provider and row.get('edge_provider') else None],
                          title='Calculated probability minus this provider’s implied probability, before fees.')
@@ -293,15 +284,15 @@ def native_table(bundle, category, title, content, anchors):
         className='summary-native-table')
 
 
-def draftkings_table(bundle,items,title,snapshot,count):
+def sportsbook_table(bundle,items,title,snapshot,count,provider):
     anchors=[];rows=[]
     for item in visible_comparisons(items,count):
-        quote=item['quotes']['DraftKings']
+        quote=item['quotes'][provider]
         outcome=item['outcome']
-        anchor=['DraftKings',quote['index'],quote['side'] or '']
+        anchor=[provider,quote['index'],quote['side'] or '']
         anchors.append(anchor)
         selection,action=row_action(quote['selection'],player_line(outcome),'summary',bundle=bundle['id'])
-        tools=line_actions(snapshot,snapshot['rows'][quote['index']],'DraftKings',
+        tools=line_actions(snapshot,snapshot['rows'][quote['index']],provider,
                            quote['side'] or 'yes',surface='summary',grouped=True)
         rows.append(html.Tr([
             html.Th([selection,html.Small(outcome['note']) if outcome['note'] else None,*tools],
@@ -315,18 +306,19 @@ def draftkings_table(bundle,items,title,snapshot,count):
             **{'data-summary-row':json.dumps(anchor,separators=(',',':')),**action}))
     headings=['Selection','Market odds','Market implied','Calculated probability','Model fair odds','Edge']
     content=html.Div(html.Table([
-        html.Caption(title+' — DraftKings',className='summary-table-caption'),
+        html.Caption(title+' — '+provider,className='summary-table-caption'),
         html.Thead(html.Tr([html.Th(label,scope='col',role='columnheader') for label in headings],
                            role='row',className='market-comparison-heading market-line-comparison'),role='rowgroup'),
         html.Tbody(rows,role='rowgroup'),
-    ],role='table',className='draftkings-market-table'),
-        className='summary-table-scroll',tabIndex=0,role='region',**{'aria-label':title+' DraftKings odds'})
+    ],role='table',className='single-book-table'),
+        className='summary-table-scroll',tabIndex=0,role='region',**{'aria-label':title+' '+provider+' odds'})
     return native_table(bundle,items[0]['outcome']['category'],title,content,anchors)
 
 
 def selection_table(bundle,items,title,snapshots,count):
-    if bundle.get('mode')=='draftkings':
-        return draftkings_table(bundle,items,title,snapshots['DraftKings'],count)
+    provider=DEDICATED_SPORTSBOOKS.get(bundle.get('mode'))
+    if provider:
+        return sportsbook_table(bundle,items,title,snapshots[provider],count,provider)
     content=[];anchors=[]
     providers = providers_for(bundle.get('mode'))
     for item in visible_comparisons(items,count):
@@ -360,7 +352,7 @@ def selection_table(bundle,items,title,snapshots,count):
                        enumerate(['Calculated probability','Calculated odds','Best edge (pp)'])]]),
         ]),
         html.Tbody(content),
-    ],className='summary-table'+(' summary-table--single-source' if len(providers)==1 else '')),
+    ],className='summary-table'),
         className='summary-table-scroll',tabIndex=0,role='region',**{'aria-label':title+' source comparison'}),
         html.P(f'Showing {min(count,len(items))} of {len(items)} selections'+
             (' · Includes prices from each available source. Show more to see additional lines.' if count<len(items) else ''),className='summary-row-count')]
@@ -374,7 +366,7 @@ def sections(bundle,rows,category):
     # native collapsed details still mount every child unless we defer them.
     lazy=sum(len(items) for items in groups.values())>EAGER_SELECTIONS
     scope=lazy_markets.view() if lazy else None
-    draftkings=bundle.get('mode')=='draftkings'
+    single_book=bundle.get('mode') in DEDICATED_SPORTSBOOKS
     for (group,title),items in groups.items():
         def render(count,items=items,title=title):
             return selection_table(bundle,items,title,snapshots,count)
@@ -383,12 +375,12 @@ def sections(bundle,rows,category):
               if lazy else render(len(items)))
         key=player_line(items[0]['outcome'])
         table=html.Details([
-            html.Summary([html.Strong(title),html.Span('⌄',className='market-chevron',**{'aria-hidden':'true'}) if draftkings
+            html.Summary([html.Strong(title),html.Span('⌄',className='market-chevron',**{'aria-hidden':'true'}) if single_book
                           else html.Span(f'{len(items)} selections',className='market-chevron')],
                          **block_action(key,'summary',bundle=bundle['id'])),
             body,
         ],open=index<2,key=group+'-'+title,
-           className='sportsbook-market '+('draftkings-market' if draftkings else 'summary-market'))
+           className='sportsbook-market '+('single-book-market' if single_book else 'summary-market'))
         categories.setdefault(group,[]).append(table);index+=1
     return [html.Section([html.H3(group,className='summary-category-heading'),*categories[group]],className='summary-category')
             for group in ('Game Lines','Player Props','Other Markets') if group in categories] or html.P(
@@ -396,37 +388,44 @@ def sections(bundle,rows,category):
                 'No quoted selections are available in this category.',className='saved-market-empty')
 
 
-def quick_results(bundle,ranked,criteria,job=None,*,charts=True):
-    adjusted = ranked.get('probability_policy') == nba_quick_probability.POLICY
+def quick_results(bundle,ranked,criteria,job=None,*,standalone=False):
+    filter_labels = ranked.get('probability_policy') == nba_quick_probability.FORECAST_POLICY
     snapshots={p:{**r['snapshot'],'game':r.get('game')} for p,r in bundle['providers'].items() if r.get('snapshot')}
+    chart_view, panel = 'summary', None
+    if standalone:
+        chart_view = None
+        if ranked.get('player_lines'):
+            chart_view, panel = prop_probability.mount(
+                lambda key, selection: quick_player_chart(ranked,key,selection.get('methods')))
+    def selection_cells(row):
+        snapshot=snapshots[row['provider']];original=snapshot['rows'][row['index']]
+        methods=[v['method'] for v in row['estimates']]
+        label,action=row_action(row['selection'],player_line(row.get('comparison')),chart_view,
+                                bundle=bundle['id'],job=job,methods=methods)
+        controls=line_actions(snapshot,original,row['provider'],row['side'] or 'yes',surface='summary',grouped=True)
+        return label,controls,action,provider_logo(row['provider']),odds_text(row['odds'],row['implied'])
+
     def table(items,start):
-        content=[]
-        for rank,row in enumerate(items,start):
-            snapshot=snapshots[row['provider']];original=snapshot['rows'][row['index']]
-            details='; '.join(f"{v['method']}: {probability_text(v['probability'])}, {v['edge']*100:+.2f} pp" for v in row['estimates'])
-            label,action=(row_action(row['selection'],player_line(row.get('comparison')),'summary',bundle=bundle['id'],job=job)
-                          if charts else (row['selection'],{}))
-            controls=line_actions(snapshot,original,row['provider'],row['side'] or 'yes',surface='summary',grouped=True)
-            content.append(html.Tr([html.Td(rank),html.Th([label,*controls],scope='row'),
-                html.Td(provider_logo(row['provider'])),html.Td(row['method'],title=details),
-                html.Td(odds_text(row['odds'],row['implied'])),html.Td(probability_text(row['implied'])),
-                html.Td(probability_text(row['probability'])),html.Td(metric_values(row,'odds')),html.Td(metric_values(row,'edge'))],**action))
-        table=html.Div(html.Table([html.Thead(html.Tr([html.Th(label,scope='col') for label in
-            ['Rank','Selection','Source','Methods','Market odds','Implied probability',
-             'Filter probability' if adjusted else 'Lowest calculated probability','Calculated odds',
-             'Edge (pp)' if adjusted else 'Lowest edge (pp)']])),
-            html.Tbody(content or html.Tr(html.Td('No qualifying markets.',colSpan=9)))],className='summary-quick-table'),
-            className='summary-table-scroll',tabIndex=0,role='region',**{'aria-label':'Quick Filtering rankings'})
-        return html.Div(className='summary-native-table',**{'data-markup':markup(table)})
+        table=ranking_table(items,start,selection_cells,column='Source',filter_labels=filter_labels,summary=True)
+        # Standalone exchange results live outside the summary table observer.
+        return table if standalone else html.Div(className='summary-native-table',**{'data-markup':markup(table)})
     matches=ranked['matches']
     return html.Div([
         html.P(f"{len(matches)} qualifying quotes · {ranked['evaluated']} evaluated · {ranked['unavailable']} unavailable. "
                f"{quick_threshold_text(criteria,ranked)}"+
                (f" {ranked['excluded']} quotes skipped by prompt selection." if ranked.get('excluded') else ''),
                className='criteria-evaluation',role='status'),
-        *[html.P(error,className='mispricing-error',role='status') for error in ranked['errors']],
-        html.P(nba_quick_probability.EXPLANATION,className='ppp-comparison-note') if adjusted else None,
-        html.H3('Top 3 by probability' if ranked.get('probability_first') else 'Top 3 by edge'),table(matches[:3],1),
-        html.H3('Remaining qualifying quotes'),lazy_markets.panel(lazy_markets.view(),0,
-            lambda count:table(matches[3:3+count],4),max(0,len(matches)-3),size=25,text_more=True),
+        *[html.P(error,className='ppp-comparison-note' if error.startswith('Game injuries:') else 'mispricing-error',
+                 role='status') for error in ranked['errors']],
+        injury_cards(ranked.get('injury_report'),matches=matches,sport=bundle.get('sport')),
+        nba_context(ranked) if bundle.get('sport')=='NBA' and matches else None,
+        html.P(nba_quick_probability.EXPLANATION,className='ppp-comparison-note') if filter_labels else None,
+        *ranking_sections(ranked,table,summary=True,text_more=True),
+        panel,
     ],className='summary-quick-ranking')
+
+
+def quick_player_chart(ranked,key,methods):
+    rows=(row for row in ranked['player_lines'] if not methods or row['method'] in methods)
+    fits={method:fit for method,fit in ranked.get('player_fits',{}).items() if not methods or method in methods}
+    return prop_probability.chart(key,rows,fits=fits)

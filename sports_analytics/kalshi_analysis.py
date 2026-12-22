@@ -12,6 +12,7 @@ from app.sections.markets.market_view import criteria_match
 from app.sections.markets.mispricing import ALL_PROBABILITIES, consensus_rankings, run_forecasts
 from .availability import revision as availability_revision
 from .availability_adjustment import note as availability_note
+from .injury_report import annotate, from_forecasts, latest
 from app.sections.markets import quick_methods
 from app.sections.markets.prop_probability import stored_fit
 
@@ -55,6 +56,12 @@ def model_matches(models, game, selected, method, player_method):
     expected=identity(game,selected,method,player_method,revision=[])
     return (isinstance(context,list) and len(context)==len(expected) and
             context[:7]+context[8:]==expected[:7]+expected[8:])
+
+
+def tradable(row):
+    """Keep stale prices visible but out of active scans on both exchanges."""
+    return (str(row.get('status','')).casefold() in {'open','active'} and
+            row.get('tradable') is not False and not row.get('quote_stale'))
 
 
 def implied(row, side):
@@ -203,7 +210,8 @@ def calculate(game, snapshot, selected, method, player_method, game_forecast, pl
         pf,error,record=player_forecast({**source,'rows':player_rows},player_method)
         if error:errors.append(f'{player_method}: {error}')
         history['player']=record.get('latest_date')
-    message=availability_note(gf,pf)
+    report=from_forecasts(gf,pf)
+    message=availability_note(gf,pf) if not report else None
     if message:errors.append(message)
     distributions=old.get('game_distributions',{});distribution_errors=old.get('distribution_errors',[])
     player_fits=dict(old.get('player_fits',{}))
@@ -244,7 +252,7 @@ def calculate(game, snapshot, selected, method, player_method, game_forecast, pl
         records[row['ticker']]=dict(definition=signature,probability=probability,method=model,detail=detail)
     return dict(context=context,predictions=records,errors=list(dict.fromkeys([*old.get('errors',[]),*errors])),
                 history=history,cutoff=source['pulled_at'],game_distributions=distributions,distribution_errors=distribution_errors,
-                player_fits=player_fits)
+                player_fits=player_fits,injury_report=report)
 
 
 def decorate(snapshot, game, selected, method, player_method, models=None, criteria=None, *, context=None,contracts=None):
@@ -261,7 +269,7 @@ def decorate(snapshot, game, selected, method, player_method, models=None, crite
                               ('no',1-probability if probability is not None else None,no_implied)):
             edge=p-market if p is not None and market is not None else None
             row.update({side+'_implied':market,side+'_probability':p,side+'_edge':edge,
-                        side+'_match':row.get('status') in {'open','active'} and criteria_match(p,edge,criteria)})
+                        side+'_match':tradable(row) and criteria_match(p,edge,criteria)})
         rows.append(row)
     return {**snapshot,'rows':rows}
 
@@ -275,7 +283,7 @@ def rank(snapshot, criteria):
             if key in seen:continue
             seen.add(key)
             p,market,edge=(row.get(side+'_'+field) for field in ('probability','implied','edge'))
-            if p is None or market is None or row.get('status') not in {'active','open'}:
+            if p is None or market is None or not tradable(row):
                 unavailable+=1;continue
             evaluated+=1
             if criteria_match(p,edge,criteria):matches.append(dict(row=row,side=side,probability=p,implied=market,edge=edge,method=row['model_method']))
@@ -316,7 +324,9 @@ def quick_calculate(game, snapshot, selected, methods, player_methods, criteria,
         models=calculate(game,subset,selected,game_method,player_method,game_forecast,player_forecast,
                          context=context,prepared=prepared,contracts=contracts,include_presentation=False)
         displayed=decorate(subset,game,selected,game_method,player_method,models,context=context,contracts=contracts)
-        return (rank(displayed,ALL_PROBABILITIES),models.get('errors',[]),displayed['rows'] if player else [],
+        ranking=rank(displayed,ALL_PROBABILITIES)
+        ranking['injury_report']=models.get('injury_report')
+        return (ranking,models.get('errors',[]),displayed['rows'] if player else [],
                 models.get('player_fits',{}).get(subset.get('category','')) if player else None)
 
     def evaluate(method,player):
@@ -331,6 +341,13 @@ def quick_calculate(game, snapshot, selected, methods, player_methods, criteria,
     ranked=quick_methods.consensus({method:record[0] for method,record in forecasts.items()},assignments,
         snapshot['rows'],criteria,lambda item:(item['row']['ticker'],item['side']),consensus_rankings,
         prompt=lambda row:prompts[row['ticker']],sides=2,prompt_criteria=prompt_criteria)
+    ranked['injury_report']=latest(*(record[0].get('injury_report') for record in forecasts.values()))
+    for item in ranked['matches']:
+        item['target'],item['invert']=mapped[item['row']['ticker']]
+    annotate(ranked)
+    if game['sport']=='NBA':
+        from app.sections.markets.mispricing import prioritize_probability
+        prioritize_probability(ranked,criteria)
     ranked['player_lines']=[row for _,_,rows,_ in forecasts.values() for row in rows]
     ranked['player_fits']={method:record[3] for method,record in forecasts.items() if record[3]}
     errors=list(dict.fromkeys(error for _,messages,_,_ in forecasts.values() for error in messages))

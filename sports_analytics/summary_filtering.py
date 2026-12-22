@@ -4,9 +4,12 @@ from threading import Lock
 
 from models.Game_Outcome.PPP.PPP import fair_american_odds
 from .filter_jobs import forecast_progress
+from .kalshi_labels import selection as kalshi_selection
+from .polymarket_labels import selection as polymarket_selection
 from .history_freshness import current_analysis_snapshot
 from .market_summary import calculate,prepare_forecast
 from . import nba_quick_probability
+from .injury_report import annotate, latest
 from app.sections.markets import quick_methods
 from app.sections.markets.market_view import criteria_match
 from app.sections.markets.mispricing import prioritize_probability, run_forecasts
@@ -59,10 +62,11 @@ def calculate_filter(bundle,methods,player_methods,criteria,game_forecast,player
     # One pool level. Within each family, preserve the selected method order.
     results=run_forecasts({'game':lambda:evaluate('game',games),'player':lambda:evaluate('player',players)},
                           bundle['sport'],use_saved_history=True)
-    player_fits={}
+    player_fits={};reports=[]
     for kind,ranked in results.items():
         for method,result in ranked:
             errors.extend(result['errors'])
+            reports.append(result.get('injury_report'))
             values[kind,method]={selection_key(row):row for row in result['rows']}
             if result.get('player_fit'):player_fits[method]=result['player_fit']
     if report:report(85,'Applying thresholds and ranking selections')
@@ -71,6 +75,8 @@ def calculate_filter(bundle,methods,player_methods,criteria,game_forecast,player
     for row in rows:
         target=row['target']
         if target is None:
+            unavailable+=1;continue
+        if not row.get('tradable',True):
             unavailable+=1;continue
         prompt=quick_methods.prompt_key(target)
         selected=assignments[prompt]
@@ -87,10 +93,12 @@ def calculate_filter(bundle,methods,player_methods,criteria,game_forecast,player
         if not all(criteria_match(value['probability'],value['edge'],applied) for value in estimates):continue
         probability=min(value['probability'] for value in estimates)
         item = {**row, 'probability':probability, 'edge':min(value['edge'] for value in estimates)}
-        if bundle['sport']=='NBA' and row['provider']=='FanDuel':
-            nba_quick_probability.adjust(item, target)
-            if not criteria_match(item['probability'],item['edge'],applied):
-                continue
+        if row.get('side'):
+            source_record=bundle['providers'][row['provider']]
+            snapshot=source_record['snapshot']
+            original=snapshot['rows'][row['index']]
+            label=kalshi_selection if row['provider']=='Kalshi' else polymarket_selection
+            item['selection']=label(original,row['side'],{**snapshot,'game':source_record.get('game')})[0]
         item['model_odds'] = fair_american_odds(item['probability'])
         item['method'] = ' / '.join(selected)
         item['estimates'] = [dict(method=method,probability=value['probability'],model_odds=value['model_odds'],edge=value['edge'])
@@ -100,9 +108,11 @@ def calculate_filter(bundle,methods,player_methods,criteria,game_forecast,player
     player_lines=[row for (kind,_),indexed in values.items() if kind=='player' for row in indexed.values()
                   if row['category']=='Player Props' and row.get('comparison')]
     ranked = dict(matches=matches,evaluated=evaluated,unavailable=unavailable,excluded=excluded,custom_criteria=custom_criteria,
-                errors=list(dict.fromkeys(errors)),
+                errors=list(dict.fromkeys(errors)),injury_report=latest(*reports),
                 player_lines=player_lines,player_fits=player_fits)
-    if bundle['sport']=='NBA' and any(row['provider']=='FanDuel' for row in rows):
-        ranked['probability_policy'] = nba_quick_probability.POLICY
+    if bundle['sport']=='NBA':
+        if any(row['provider']=='FanDuel' for row in rows):
+            ranked['probability_policy'] = nba_quick_probability.FORECAST_POLICY
         prioritize_probability(ranked, criteria)
+    annotate(ranked)
     return ranked

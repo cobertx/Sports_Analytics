@@ -1,4 +1,4 @@
-"""Read-only calibration checks for archived NBA FanDuel selections."""
+"""Read-only calibration checks for archived NBA selections, isolated by source."""
 from collections import Counter, defaultdict
 from contextlib import closing
 from functools import lru_cache
@@ -10,6 +10,7 @@ import sqlite3
 import pandas as pd
 
 from models.Player_Stats.Weighted_Historical_Performance.historical_data import identity_name
+from models.Player_Stats.Weighted_Historical_Performance.markets import stat_spec
 from models.season_weights import POLICY_VERSION
 from sports_analytics.data import Query
 from sports_analytics.service import DataService
@@ -20,8 +21,90 @@ STATS = {'Points': 'pts', 'Rebounds': 'reb', 'Assists': 'ast', 'Threes': 'fg3m',
          'Steals': 'stl', 'Blocks': 'blk', 'Turnovers': 'tov'}
 
 
+def market_group(target):
+    key = target.get('market_key', '')
+    if key.startswith('player_'):
+        return 'Player props'
+    return {'alternate_totals':'Totals', 'alternate_spreads':'Spreads', 'team_totals':'Team totals'}.get(key)
+
+
+def team_name(name):
+    from app.sections.exchanges.kalshi_view import team_identity
+    return team_identity(name,'NBA')['name']
+
+
+def settle_target(target, teams, players):
+    """Settle the same normalized full-game event used by the pricing adapter."""
+    key, line, subject = (target.get(field) for field in ('market_key','line','subject'))
+    if not isinstance(line,(int,float)) or not math.isfinite(line) or not subject:
+        return None
+    direction = target.get('selection')
+    if key == 'alternate_totals':
+        observed = sum(teams.values())
+    elif key in {'alternate_spreads','team_totals'}:
+        name = team_name(subject)
+        if name not in teams:
+            return None
+        observed = teams[name]
+        if key == 'alternate_spreads':
+            observed = 2 * observed - sum(teams.values())
+            line, direction = -line, 'Over'
+    elif key and key.startswith('player_'):
+        rows = players.get(identity_name(subject), [])
+        spec = stat_spec('NBA', key)
+        if not spec or len(rows) != 1:
+            return None
+        minutes = rows[0].get('min')
+        values = [rows[0].get(field) for field in spec.fields]
+        if (pd.isna(minutes) or not math.isfinite(minutes) or minutes <= 0 or
+                not all(pd.notna(x) and math.isfinite(x) for x in values)):
+            return None
+        observed = sum(values)
+    else:
+        return None
+    # Binary thresholds have already been converted to half steps by the adapter.
+    # Leave sportsbook pushes and any unresolved equality out of the denominator.
+    if direction not in {'Over','Under'} or observed == line:
+        return None
+    won = observed > line if direction == 'Over' else observed < line
+    return bool(won) != bool(target.get('opposite'))
+
+
+def archived_kalshi_target(match, teams):
+    """Older scans saved full contract titles and explicit Yes/No sides, but no normalized event."""
+    side=match.get('direction')
+    if side not in {'Yes','No'}:
+        return None
+    text,separator,subtitle=match['selection'].partition(' — ')
+    market=match['market'].rsplit(': ',1)[-1]
+    def target(key,subject,line):
+        return dict(market_key=key,subject=subject,line=line,selection='Over',opposite=side=='No')
+    if match['category']=='Player Props' and market in STATS:
+        parsed=re.fullmatch(r'([^:]+): ([1-9]\d*)\+ '+re.escape(market.lower()),text)
+        if parsed and (not separator or subtitle==f'{parsed[1]}: {parsed[2]}+'):
+            return target('player_'+market.lower(),parsed[1],int(parsed[2])-.5)
+    if match['category']!='Game Lines':
+        return None
+    if market=='Total Points':
+        parsed=re.fullmatch(r'Full Game: Over (\d+\.5) points scored',text)
+        if parsed and (not separator or subtitle==f'Over {parsed[1]} points'):
+            return target('alternate_totals','Over',float(parsed[1]))
+    if market in {'Spread','Team Total'}:
+        spread=market=='Spread'
+        parsed=re.fullmatch(r'(.+) wins by over (\d+\.5) points' if spread else
+                            r'(.+) over (\d+\.5) points scored',text)
+        if parsed and (not separator or subtitle==text):
+            names=[name for name in teams if name==parsed[1] or name.startswith(parsed[1]+' ')]
+            if len(names)==1:
+                return target('alternate_spreads' if spread else 'team_totals',names[0],
+                              float(parsed[2])*(-1 if spread else 1))
+    return None
+
+
 def settle(match, teams, players):
-    """Only score unambiguous half-point game lines and N+ player milestones."""
+    """Support older reports with unambiguous FanDuel labels as well."""
+    if match.get('target'):
+        return settle_target(match['target'], teams, players)
     text = match['selection']
     if match['market'] == 'Alternate points total':
         parsed = re.fullmatch(r'(Under|Over) (\d+\.5) Points', text)
@@ -62,15 +145,31 @@ def grade(runs, teams, players):
     counts = Counter()
     games = {}
     records = []
+    by_matchup = None
     for run in runs:
         game = run['game_id']
-        if run.get('weighting_policy') != POLICY_VERSION or game not in teams:
+        if run.get('weighting_policy') != POLICY_VERSION:
+            continue
+        names = frozenset(team_name(name) for name in run['matchup'].split(' at '))
+        if run.get('provider') in {'Kalshi','Polymarket'}:
+            # Native exchange IDs are unrelated to the ESPN box-score ID.
+            if by_matchup is None:
+                by_matchup = defaultdict(list)
+                for key, box in teams.items():
+                    if len(box)==2 and box.entity_name.notna().all():
+                        by_matchup[frozenset(team_name(name) for name in box.entity_name)].append((key,box.event_date.min()))
+            candidates = [key for key,tip in by_matchup[names] if
+                          abs(pd.Timestamp(run['start'])-tip) <= pd.Timedelta(minutes=90)]
+            if len(candidates) != 1:
+                continue
+            game = candidates[0]
+        if game not in teams:
             continue
         if game not in games:
             frame = teams[game]
             if len(frame) != 2 or frame.pts.isna().any() or frame.event_date.isna().any():
                 continue
-            scores = dict(zip(frame.entity_name, frame.pts))
+            scores = {team_name(name):points for name,points in zip(frame.entity_name, frame.pts)}
             if len(scores) != 2 or len(set(scores.values())) != 2:
                 continue
             roster = defaultdict(list)
@@ -81,28 +180,44 @@ def grade(runs, teams, players):
             games[game] = frame.event_date.min(), scores, roster, published
         tip, scores, roster, published = games[game]
         start = min(pd.Timestamp(run['start']), tip)
-        if not pd.Timestamp(run.get('quote_time')) <= pd.Timestamp(run['saved_at']) < start:
+        if not pd.Timestamp(run['saved_at']) < start:
             continue
-        if set(run['matchup'].split(' at ')) != set(scores):
+        if names != set(scores):
+            continue
+        matches = [m for m in run['matches'] if
+                   pd.Timestamp(m.get('quote_time') or run.get('quote_time')) <= pd.Timestamp(run['saved_at'])]
+        if not matches and run['matches']:
             continue
         counts['eligible_runs'] += 1
-        for match in run['matches']:
-            won = settle(match, scores, roster)
+        for match in matches:
+            target = match.get('target') or {}
+            if not target and match.get('provider',run.get('provider'))=='Kalshi':
+                target = archived_kalshi_target(match, scores) or {}
+                won = settle_target(target, scores, roster) if target else None
+                if target:
+                    # Repeated subtitles are display metadata, not a second contract.
+                    match = dict(match, selection=match['selection'].partition(' — ')[0])
+            else:
+                won = settle(match, scores, roster)
             probability = match['probability']
             estimates = match.get('estimates', [])
             values = [item['probability'] for item in estimates]
             gap = max(values) - min(values) if len(values) > 1 else None
             implied = match.get('implied')
             available = published
-            if match['category'] == 'Player Props':
-                name = identity_name(re.split(r' \d+\+ ', match['selection'])[0])
+            if match['category'] == 'Player Props' or market_group(target)=='Player props':
+                name = identity_name(target.get('subject') or re.split(r' \d+\+ ', match['selection'])[0])
                 player = roster.get(name, [])
                 observed = player[0].get('available_at') if len(player) == 1 else None
                 available = max(published, observed) if pd.notna(published) and pd.notna(observed) else pd.NaT
             records.append(dict(game=game, start=start, available=available, matchup=run['matchup'],
+                                family=market_group(target), side=match.get('direction',''),
+                                adjustable=match.get('provider',run.get('provider','FanDuel'))=='FanDuel' and
+                                    (not target or nba_quick_probability.supported(target)),
                                 category=match['category'], market=match['market'], selection=match['selection'],
                                 methods=', '.join(sorted(item.get('method', '') for item in estimates)),
                                 probability=probability, implied=implied, edge=match.get('edge'), gap=gap,
+                                raw_probability=match.get('raw_probability', min(values, default=None)),
                                 policy=match.get('probability_policy', 'original'),
                                 won=int(won) if won is not None else None))
     return pd.DataFrame(records), counts
@@ -126,6 +241,8 @@ def select(graded, counts, *, probability=None, edge=None, before=None, day=None
             values = pd.to_numeric(rows[key], errors='coerce')
             rows = rows[values.gt(threshold) & values.sub(threshold).gt(1e-12)]
     identity = ['game', 'market', 'selection']
+    if 'side' in rows:
+        identity.append('side')
     if separate_methods:
         identity.append('methods')
     unique = rows.drop_duplicates(identity)
@@ -148,15 +265,35 @@ def read_only(path):
     return closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True, timeout=1))
 
 
-def load(reports, history, season, last_row=None):
+def load(reports, history, season, last_row=None, *, provider='FanDuel'):
     with read_only(reports) as db:
         runs = [json.loads(row[0]) for row in db.execute("""
             SELECT payload FROM quick_runs
-            WHERE provider='FanDuel' AND sport='NBA' AND completed<starts
+            WHERE provider IN (?, 'Market Summary') AND sport='NBA' AND completed<starts
               AND (? IS NULL OR rowid<=?)
-            ORDER BY completed, rowid""", (last_row, last_row))]
+            ORDER BY completed, rowid""", (provider, last_row, last_row))]
+    for run in runs:
+        if run['provider']=='Market Summary':
+            run['matches']=[m for m in run['matches'] if m.get('provider')==provider]
     with read_only(history) as db:
         return grade(runs, boxes(db, season, 'team'), boxes(db, season, 'player'))
+
+
+def replay_forecasts(graded):
+    """Restore saved method minima for historical comparison without editing the archive."""
+    if graded.empty:
+        return graded
+    rows = graded.copy()
+    legacy = rows.policy.eq(nba_quick_probability.POLICY)
+    raw = pd.to_numeric(rows.raw_probability, errors='coerce')
+    implied = pd.to_numeric(rows.implied, errors='coerce')
+    # A missing forecast cannot be reliably reconstructed from the price.
+    valid = raw.between(0, 1) & implied.between(0, 1)
+    restore = legacy & valid
+    rows.loc[restore, 'probability'] = raw[restore]
+    rows.loc[restore, 'edge'] = raw[restore] - implied[restore]
+    rows.loc[restore, 'policy'] = 'original'
+    return rows.loc[~legacy | valid]
 
 
 def replay_adjustment(graded):
@@ -166,6 +303,8 @@ def replay_adjustment(graded):
     rows = graded.copy()
     implied = pd.to_numeric(rows.implied, errors='coerce')
     eligible = rows.policy.eq('original') & rows.won.notna() & implied.between(0, 1)
+    if 'adjustable' in rows:
+        eligible &= rows.adjustable
     positive = eligible & rows.probability.gt(implied)
     rows.loc[positive, 'probability'] = (rows.loc[positive, 'probability'] + implied[positive])/2
     rows.loc[eligible, 'edge'] = rows.loc[eligible, 'probability'] - implied[eligible]
@@ -173,15 +312,17 @@ def replay_adjustment(graded):
     return rows
 
 
-@lru_cache(maxsize=3)
-def _cached(reports, history, season, last_row, revision, policy):
+@lru_cache(maxsize=8)
+def _cached(reports, history, season, last_row, revision, policy, provider):
     # Reports are append-only. A new upcoming scan cannot change past outcomes.
-    graded, counts = load(reports, history, season, last_row)
+    graded, counts = load(reports, history, season, last_row, provider=provider)
     if not graded.empty:
-        if policy == nba_quick_probability.POLICY:
+        if provider=='FanDuel' and policy == nba_quick_probability.POLICY:
             graded = replay_adjustment(graded)
+        elif provider=='FanDuel':
+            graded = replay_forecasts(graded)
         groups = graded.market.replace({'Alternate spreads':'Spreads', 'Alternate points total':'Totals'})
-        graded['group'] = groups.mask(graded.category.eq('Player Props'), 'Player props')
+        graded['group'] = graded.family.fillna(groups.mask(graded.category.eq('Player Props'), 'Player props'))
     return graded, counts
 
 
@@ -194,9 +335,7 @@ def comparable_band(item, history):
     """Use only the line's own methods, market family and probability range."""
     if not history or not item.get('estimates'):
         return None
-    key = item['row']['market_key']
-    group = 'Player props' if key.startswith('player_') else {
-        'alternate_totals':'Totals', 'alternate_spreads':'Spreads'}.get(key)
+    group = market_group(item.get('target') or item.get('row') or {})
     methods = ', '.join(sorted(e['method'] for e in item['estimates']))
     lower = probability_band(item['probability'])
     for entry in history:
@@ -216,19 +355,20 @@ def _bands(part):
             for lower, games in buckets.items()}
 
 
-def prior_results(reports, history, cutoff, criteria, methods, *, policy=None):
+def prior_results(reports, history, cutoff, criteria, methods, *, policy=None, provider='FanDuel'):
     """Previous estimates for the same method set and market family, known at cutoff."""
     if not reports.is_file() or not history.is_file():
         return []
     before = pd.Timestamp(cutoff)
     with read_only(reports) as db:
         last = db.execute("""SELECT max(rowid) FROM quick_runs WHERE sport='NBA'
-            AND provider='FanDuel' AND completed<starts AND starts<?""", (before.timestamp(),)).fetchone()[0]
+            AND provider IN (?, 'Market Summary') AND completed<starts AND starts<?""",
+            (provider,before.timestamp())).fetchone()[0]
     if last is None:
         return []
     season = before.year - int(before.month < 10)
     revision = DataService(history).cache_revision()
-    graded, counts = _cached(reports, history, season, last, revision, policy)
+    graded, counts = _cached(reports, history, season, last, revision, policy, provider)
     if graded.empty:
         return []
     # Match a method set only within its own market family. Apply the cutoff,

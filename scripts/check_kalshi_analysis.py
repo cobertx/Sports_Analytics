@@ -279,6 +279,13 @@ class KalshiFilterCallbacks(TestCase):
         bodies=[c for c in components(output) if c.__class__.__name__=='Tbody']
         self.assertEqual([len(b.children) for b in bodies],[3,13])
         self.assertIn('Top 3 by edge',str(output));self.assertIn('Remaining qualifying markets',str(output))
+        report=dict(sport='NFL',teams=['PIT','NO'],season=2026,cutoff='2026-10-01T00:00:00Z',
+                    players=[dict(team='PIT',player='Absent Receiver',status='Out')],
+                    effects={'EPA':[dict(team='PIT',own=-3,opponent=1,absences=['Absent Receiver'])]})
+        injured=self.cb['kalshi_filter_results'](scan,criteria,self.game,'EPA','WHP','live',FILTER,'kalshi',
+                                                dict(models,injury_report=report))
+        self.assertIn('recorded projection change',str(injured))
+        self.assertIn('injury-line',str(injured))
         self.assertIs(self.cb['kalshi_models'](None,scan,self.game,'EPA','WHP','live','kalshi',FILTER,models),no_update)
         self.engines['EPA'].forecast.assert_called_once()
         changed=self.cb['kalshi_models'](None,scan,self.game,'ELO','WHP','live','kalshi',FILTER,models)

@@ -298,7 +298,8 @@ class MispricingChecks(TestCase):
             if sport == 'NBA':
                 self.assertIn('Filter probability',str(rendered))
                 self.assertIn('Edge (pp)',str(rendered))
-                self.assertIn('midpoint',str(rendered))
+                self.assertNotIn('midpoint',str(rendered).lower())
+                self.assertIn('lowest forecast',str(rendered))
             else:
                 self.assertIn('Lowest probability',str(rendered));self.assertIn('Lowest edge (pp)',str(rendered))
             self.assertIn('PGE: 90.00% / +40.00 pp',str(rendered))
@@ -327,32 +328,28 @@ class MispricingChecks(TestCase):
         self.assertIn('1 qualifying selections',str(run(26)))
         self.assertIn('0 qualifying selections',str(run(29)))
 
-    def test_nba_price_adjustment_applies_strict_thresholds_to_new_probability_and_edge(self):
+    def test_nba_filters_use_minimum_forecast_and_full_edge_with_strict_thresholds(self):
         from app.sections.markets.mispricing import consensus_rankings, prioritize_probability
-        from sports_analytics.nba_quick_probability import adjust
-        rows = [dict(self.saved['rows'][-1], line=200.5+i) for i in range(4)]
+        rows = [dict(self.saved['rows'][-1], line=200.5+i) for i in range(5)]
         def ranking(extra):
             # Exact 80%, exact 1 pp, large edge, and highest probability.
-            quotes = [(.85,.75),(.83,.81),(.91,.71),(.92,.86)]
-            return dict(evaluated=4, unavailable=0, matches=[
+            quotes = [(.80,.75),(.82,.81),(.91,.71),(.92,.86),(.84,.76)]
+            return dict(evaluated=5, unavailable=0, matches=[
                 dict(index=i,row=rows[i],implied=price,probability=p+extra,edge=p+extra-price)
                 for i,(p,price) in enumerate(quotes)])
         group = [[('PPP',ranking(.02)), ('ELO',ranking(0))]]
         criteria = criteria_values(80,1)
-        def run(nba):
-            return consensus_rankings(group,criteria,lambda item:item['index'],nba_fanduel=nba)
-        ranked = run(True)
-        self.assertEqual(ranked['evaluated'],4)
-        self.assertEqual([m['index'] for m in ranked['matches']],[2,3])
+        ranked = consensus_rankings(group,criteria,lambda item:item['index'])
+        self.assertEqual(ranked['evaluated'],5)
+        self.assertEqual([m['index'] for m in ranked['matches']],[2,4,3])
         prioritize_probability(ranked,criteria)
-        self.assertEqual([m['index'] for m in ranked['matches']],[3,2])
+        self.assertEqual([m['index'] for m in ranked['matches']],[3,2,4])
         best = ranked['matches'][0]
-        self.assertAlmostEqual(best['probability'], .89)
-        self.assertAlmostEqual(best['edge'], .03)
+        self.assertAlmostEqual(best['probability'], .92)
+        self.assertAlmostEqual(best['edge'], .06)
         self.assertAlmostEqual(best['estimates'][1]['probability'], .92)
-        adjust(best,best['row'])
-        self.assertAlmostEqual(best['probability'], .89)
-        self.assertEqual(len(run(False)['matches']),4)
+        self.assertAlmostEqual(ranked['matches'][-1]['probability'],.84)
+        self.assertAlmostEqual(ranked['matches'][-1]['edge'],.08)
         self.assertEqual(group[0][1][1]['matches'][3]['probability'], .92)
 
     def test_nba_adjustment_never_promotes_and_preserves_unsupported_lines(self):
@@ -395,8 +392,7 @@ class MispricingChecks(TestCase):
             request=filter_context(location,selection,['PPP'],['WHP'],criteria)
             rendered,_=self.cb['quick_filter_markets'](request,FILTER_CATEGORY,location,selection,
                                                      ['PPP'],['WHP'],75,5,None)
-            # NBA midpoint scores are 70% and 65% for these even-money game quotes.
-            self.assertIn(f"{3 if sport=='NBA' else 5} qualifying selections",str(rendered))
+            self.assertIn("5 qualifying selections",str(rendered))
 
 
 if __name__=='__main__':main()

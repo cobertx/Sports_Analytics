@@ -74,6 +74,23 @@ class GameInformationChecks(TestCase):
         callbacks=callback_functions(app)
         return app,callbacks,market
 
+    def test_nba_injury_cards_load_with_news_without_needing_a_forecast(self):
+        self.g=game('NBA')
+        self.service.data=Mock()
+        self.service.data.cached.return_value=None
+        self.service.availability=Mock()
+        stamp=self.clock.isoformat()
+        packet=dict(fetched_at=stamp,reports=[dict(team_code='BOS',player='Test Player',
+                    status='Questionable',reported_at=stamp)])
+        self.service.availability.load.return_value=(packet,None)
+        result=self.loaded()
+        rendered=str(contents(result,self.g,self.clock))
+        self.assertIn('Test Player',rendered)
+        self.assertIn('Questionable',rendered)
+        self.assertIn('Injury News',rendered)
+        self.service.availability.load.assert_called_once()
+        self.assertNotIn('Test Player',str(contents(result,game('NBA','321'),self.clock)))
+
     def test_both_team_feeds_and_league_feed_are_deduplicated_and_game_scoped(self):
         packet=self.loaded()
         self.assertFalse(packet['pending']);self.assertEqual(len(packet['items']),2)

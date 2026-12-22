@@ -76,6 +76,158 @@ class AvailabilityChecks(TestCase):
         self.network = patch('requests.sessions.Session.request',side_effect=AssertionError('No live network in tests'))
         self.network.start();self.addCleanup(self.network.stop)
 
+    def role_feeds(self, *, starter=False, listed=True):
+        def fetch(url):
+            if url.endswith('/injuries'):
+                return {'injuries': []}
+            team = url.split('/')[-2].upper()
+            data = dict(team=dict(abbreviation=team),status='success',timestamp=self.clock.isoformat())
+            names=['Wing One', 'Player Beta' if listed else 'New Signing']+[f'Reserve {i}' for i in range(11)]
+            players=[dict(id=str(i),displayName=name,status=dict(name='Active')) for i,name in enumerate(names)]
+            if url.endswith('/roster'):
+                return dict(data,athletes=players)
+            if starter:
+                players[:2]=players[1::-1]
+            return dict(data,depthchart=[dict(positions={p:dict(athletes=players) for p in ['pg','sg','sf','pf','c']})])
+        self.fetch.side_effect=fetch
+
+    def minutes(self, values):
+        for i,value in enumerate(values,40-len(values)):
+            game=self.players.game_id.eq(str(i))
+            player=game & self.players.entity_id.eq('B')
+            bench=game & self.players.entity_id.eq('BOS0')
+            self.players.loc[bench,'min']+=self.players.loc[player,'min'].item()-value
+            self.players.loc[player,'min']=value
+            if not value:
+                self.players.loc[bench,'pts']+=self.players.loc[player,'pts'].item()
+                self.players.drop(index=self.players.index[player],inplace=True)
+
+    def test_reserve_minutes_drop_reaches_every_method_and_quick_filter(self):
+        from app.sections.markets.mispricing import rank_markets, ALL_PROBABILITIES
+        from sports_analytics.filtered_results import completed_scan
+        from sports_analytics.injury_report import with_report, from_forecasts
+        from app.sections.information.availability_view import injury_cards
+        self.role_feeds()
+        self.minutes([24,25,30,25,16])
+        key=('Player Beta','player_points')
+        game=dict(snapshot(),rows=[dict(subject=key[0],market_key='player_points_alternate',
+                                        line=2.5,selection=side,odds=-290) for side in ('Over','Under')])
+        base=PlayerMarketForecast({key:WHPForecast(9,16,'normal',True,[],[],{})})
+        self.assertEqual(rank_markets(game,None,base,ALL_PROBABILITIES)['evaluated'],2)
+        forecasts=[]
+        for method in ('WHP','UO','OAM','PGE','PTR','ILA'):
+            result=self.engine.apply(game,base,method)
+            self.assertIn('median of 25',result.errors[key])
+            self.assertEqual(rank_markets(game,None,result,ALL_PROBABILITIES)['matches'],[])
+            self.assertIn(key,base.forecasts)
+            forecasts.append(with_report(Mock(),game,(result,None),method=method)[0])
+        report=from_forecasts(*forecasts)
+        self.assertTrue(completed_scan(dict(evaluated=0,unavailable=2,injury_report=report)))
+        self.assertFalse(completed_scan(dict(evaluated=0,unavailable=2)))
+        cards=str(injury_cards(report,matches=[]))
+        self.assertIn('Player Beta',cards)
+        self.assertIn('Props withheld for 1 player',cards)
+        self.assertEqual(self.fetch.call_count,5)
+        self.clock+=timedelta(minutes=6)
+        self.role_feeds(starter=True)
+        self.assertIn(key,self.engine.apply(game,base,'WHP').forecasts)
+
+    def test_recurring_nonparticipation_with_injury_feed_down_and_return(self):
+        self.fetch.side_effect=DataSourceError('Unavailable')
+        self.minutes([22,18,19,0,0])
+        key=('Player Beta','player_points')
+        base=PlayerMarketForecast({key:WHPForecast(12,16,'normal',True,[],[],{})})
+        result=self.engine.apply(snapshot(),base,'WHP')
+        self.assertIn('No minutes',result.errors[key])
+        self.assertIn('injury report',result.role_check['missing'])
+        self.clock+=timedelta(minutes=6)
+        # Remove a teammate to invalidate one box. It cannot count as a missed game.
+        self.players.drop(index=self.players.index[self.players.game_id.eq('39') &
+                                                  self.players.entity_id.eq('BOS1')],inplace=True)
+        self.assertIn(key,self.engine.apply(snapshot(),base,'WHP').forecasts)
+
+    def test_stable_reserve_recent_return_and_roster_removal(self):
+        self.minutes([0,0,0,0,23])
+        self.role_feeds()
+        key=('Player Beta','player_points')
+        base=PlayerMarketForecast({key:WHPForecast(12,16,'normal',True,[],[],{})})
+        self.assertEqual(self.engine.apply(snapshot(),base,'WHP').forecasts,base.forecasts)
+        self.clock+=timedelta(minutes=6)
+        self.role_feeds(listed=False)
+        self.assertIn('roster',self.engine.apply(snapshot(),base,'WHP').errors[key])
+        self.clock+=timedelta(days=1)
+        self.fetch.reset_mock()
+        self.assertIs(self.engine.apply(snapshot(),base,'WHP'),base)
+        self.fetch.assert_not_called()
+
+    def test_rotation_uses_current_exclusion_without_double_adjusting(self):
+        alpha=('Player Alpha','player_points')
+        beta=('Player Beta','player_points')
+        base=PlayerMarketForecast({key:WHPForecast(12,16,'normal',True,[],[],{}) for key in (alpha,beta)})
+        for method in ('PTR','ILA'):
+            result=self.engine.apply(snapshot(),base,method)
+            self.assertNotIn(alpha,result.forecasts)
+            self.assertEqual(result.forecasts[beta],base.forecasts[beta])
+            self.assertIn(alpha,base.forecasts)
+        base.forecasts[beta].diagnostics['play_probability']=.25
+        self.assertIn('25%',self.engine.apply(snapshot(),base,'ILA').errors[beta])
+
+    def test_last_starter_with_returning_first_choice_and_doubtful_status(self):
+        self.role_feeds()
+        self.minutes([25]*5)
+        key=('Player Beta','player_points')
+        base=PlayerMarketForecast({key:WHPForecast(12,16,'normal',True,[],[],{})})
+        game=snapshot()
+        with patch.object(self.engine.rosters,'load',return_value={
+            'BOS':dict(roster={'player beta':'active','wing one':'active'},depth=[['wing one','player beta']],
+                       starters={'player beta'},fetched_at=NOW.isoformat())}):
+            self.assertIn('Started the last game',self.engine.apply(game,base,'PTR').errors[key])
+            self.clock+=timedelta(minutes=6)
+            self.fetch.side_effect=None
+            self.fetch.return_value=payload('Out')
+            self.fetch.return_value['injuries'][0]['injuries'][0]['athlete']['displayName']='Wing One'
+            self.assertIn(key,self.engine.apply(game,base,'PTR').forecasts)
+            self.clock+=timedelta(minutes=6)
+            self.fetch.return_value=payload('Doubtful')
+            self.fetch.return_value['injuries'][0]['injuries'][0]['athlete']['displayName']='Player Beta'
+            self.assertIn('doubtful',self.engine.apply(game,base,'PTR').errors[key])
+
+    def test_injury_display_matches_actual_adjusted_projections(self):
+        from sports_analytics.injury_report import annotate, with_report, from_forecasts
+        from app.sections.information.availability_view import injury_cards, line_impact
+        data=Mock()
+        data.cached.return_value=None
+        base=PPPForecast('BOS','NYK',110,100,12,15,{})
+        prop=('Player Beta','player_points')
+        player=PlayerMarketForecast({prop:WHPForecast(15,16,'normal',True,[],[],{})})
+        def display(forecast,method):
+            adjusted=self.engine.apply(snapshot(),forecast,method)
+            return with_report(data,snapshot(),(adjusted,None),method=method)[0]
+        game,props=display(base,'PPP'),display(player,'WHP')
+        report=from_forecasts(game,props)
+        total=dict(row=dict(market_key='alternate_totals'),estimates=[dict(method='PPP')])
+        points=dict(target=dict(subject=prop[0],market_key='player_points_alternate'),method='WHP')
+        other=dict(points,method='UO')
+        matched=[total,points,other]
+        annotate(dict(injury_report=report,matches=matched))
+        self.assertNotIn('injury_impact',other)
+        shift,=total['injury_impact']['changes']
+        self.assertAlmostEqual(shift['delta'],game.home_mean+game.away_mean-210)
+        self.assertEqual(shift['absences'],['Player Alpha'])
+        shift,=points['injury_impact']['changes']
+        self.assertEqual(shift['before'],15.)
+        self.assertAlmostEqual(shift['after'],props.forecasts[prop].mean)
+        self.assertIn('Projected points',str(line_impact(points)))
+        self.assertIn('15.00',str(line_impact(points)))
+        cards=str(injury_cards(report,matches=matched))
+        self.assertIn('Team scoring with and without this player',cards)
+        self.assertIn('2 qualifying lines with a recorded projection change',cards)
+        self.assertIn('Teammate projections',cards)
+        self.assertIn('minutes',cards)
+        self.assertNotIn('Teammate projections',str(injury_cards(report,matches=[total,other])))
+        duplicates=str(injury_cards(report,matches=[points,dict(points)]))
+        self.assertEqual(duplicates.count('injury-teammate'),1)
+
     def test_structured_status_and_concurrent_single_fetch(self):
         def delayed_clock(_):
             self.clock += timedelta(seconds=1)
@@ -271,6 +423,7 @@ class AvailabilityChecks(TestCase):
         result = self.engine.apply(snapshot(),base,'WHP')
         self.assertNotIn(key,result.forecasts)
         self.assertIn('void',result.errors[key])
+        self.assertIn('Player Alpha',result.role_check['withheld'])
 
     def test_questionable_is_not_assigned_arbitrary_probability(self):
         self.fetch.return_value = payload('Questionable')

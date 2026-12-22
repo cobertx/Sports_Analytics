@@ -183,8 +183,8 @@ class ProbabilityPolicyChecks(TestCase):
         self.assertFalse(current_models(old,bundle,'EPA','OAM'))
         identity=dict(type='summary-model-table',bundle=bundle['id'],category='Game Lines',group='Game Total')
         visible=[json.dumps([['FanDuel',0,'']])]
-        current=fixture.cb['summary_model_cells'](models,'EPA','OAM',visible,'market-summary','NFL',bundle,'123',[identity])
-        values=fixture.cb['summary_model_cells'](old,'EPA','OAM',visible,'market-summary','NFL',bundle,'123',[identity])
+        current=fixture.cb['summary_model_cells'](models,'EPA','OAM',visible,'market-summary','NFL',None,bundle,'123',[identity])
+        values=fixture.cb['summary_model_cells'](old,'EPA','OAM',visible,'market-summary','NFL',None,bundle,'123',[identity])
         from check_market_summary import NativeParser
         def displayed(value):
             fields=json.loads(value[0])[json.dumps(['FanDuel',0,''],separators=(',',':'))]
@@ -197,7 +197,7 @@ class ProbabilityPolicyChecks(TestCase):
         self.assertEqual(displayed(values),[('—',''),'—','—'])
         expired={**models,'availability_revision':['outdated']}
         self.assertEqual(displayed(fixture.cb['summary_model_cells'](
-            expired,'EPA','OAM',visible,'market-summary','NFL',bundle,'123',[identity])),[('—',''),'—','—'])
+            expired,'EPA','OAM',visible,'market-summary','NFL',None,bundle,'123',[identity])),[('—',''),'—','—'])
         fixture.engines['EPA'].forecast.reset_mock()
         with patch('app.sections.market_summary.market_summary_callbacks.ctx',SimpleNamespace(triggered_id='workspace-page')):
             fresh,_=fixture.cb['summary_models'](bundle,'EPA','OAM',0,'market-summary','NFL','123',old)

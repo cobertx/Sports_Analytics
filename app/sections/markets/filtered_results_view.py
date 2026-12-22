@@ -8,15 +8,18 @@ from dash.exceptions import PreventUpdate
 
 from sports_analytics.display_time import format_eastern
 from sports_analytics.filtered_results import SPORTS
+from sports_analytics import nba_quick_probability
 from app.sections.markets.market_view import criteria_match
 from app.sections.markets.mispricing import prior_band_text
+from app.sections.information.availability_view import effect_details, impact_text
 
 
 def layout():
     columns = [('open','Game markets'),('matchup','Game'),('selection','Selection'),
-        ('probability','Calculated probability'),('edge','Edge (pp)'),('history','Prior hit rate'),('criteria','Saved scan defaults'),
-        ('provider','Source'),('odds','Market odds'),('implied','Market implied'),('start','Scheduled start'),
-        ('category','Category'),('market','Market'),('method','Methods'),('weighting','Weighting'),
+        ('minimum','Lowest forecast'),('implied','Market implied'),('probability','Filter probability'),('edge','Filter edge (pp)'),
+        ('method','Methods'),('provider','Source'),('impact','Injury impact at scan'),('odds','Market odds'),
+        ('history','Prior hit rate'),('criteria','Saved scan defaults'),
+        ('start','Scheduled start'),('category','Category'),('market','Market'),('weighting','Weighting'),
         ('quote_time','Quote snapshot'),('saved_at','Filtered at')]
     return html.Section([
         html.Div(
@@ -24,7 +27,7 @@ def layout():
                 html.Div('MARKET DATA',className='eyebrow accent'),
                 html.H2('Filtered Results',id='filtered-results-title'),
                 html.P('Qualifying selections saved by Quick Filtering across upcoming games. '
-                       'Sorted by calculated probability, then edge, highest first.'),
+                       'Sorted by filter probability, then filter edge, highest first.'),
             ]),
             className='panel market-heading',
         ),
@@ -36,27 +39,30 @@ def layout():
                 html.Button('Refresh saved results',id='filtered-results-refresh',n_clicks=0,className='export-button'),
                 dcc.Checklist(id='filtered-results-strict', options=[
                     dict(label=' Only show probability > 80% and edge > 1 pp', value='strict'),
+                    dict(label=' Only injury-related lines at scan time', value='injuries'),
                     dict(label=' Highest probability per game and source', value='one')],
-                    value=[], labelStyle={'display':'block'}, persistence=True, persistence_type='session'),
+                    value=[], labelStyle={'display':'block','color':'var(--text)'}, persistence=True, persistence_type='session'),
             ],className='market-controls'),
             html.P(id='filtered-results-status',className='load-status',role='status'),
-            html.P('Results retain the quotes, criteria and methods used when filtering. '
-                   'The latest-run view shows current-season weighting only. Earlier estimates remain labeled in All saved runs; rerun Quick Filtering to update them. '
-                   'NBA FanDuel rows marked Adjusted use a price-adjusted estimate. Hover over Methods for raw values. '
-                   'NBA FanDuel prior hit rates use earlier games in the same probability range. Hover for details. '
-                   'Games disappear from this view at their scheduled start. Opening this page reads local results only.',className='ppp-comparison-note'),
+            html.P('New scans use the lowest selected forecast as the filter probability. Older runs marked “Midpoint” retain their original blend with the FanDuel price. '
+                   'Filter edge equals filter probability minus market implied. Hover over Lowest forecast for each method’s estimate.',className='ppp-comparison-note'),
             html.Div(
                 dash_table.DataTable(id='filtered-results-table',data=[],columns=[dict(id=key,name=label,
                     **({'presentation':'markdown'} if key=='open' else {'type':'numeric','format':{'specifier':'.2%'}}
-                       if key in {'probability','implied'} else {'type':'numeric','format':{'specifier':'+.2f'}}
+                       if key in {'minimum','probability','implied'} else {'type':'numeric','format':{'specifier':'+.2f'}}
                        if key=='edge' else {'type':'numeric','format':{'specifier':'+.0f'}} if key=='odds' else {})) for key,label in columns],
                     markdown_options={'link_target':'_self'},cell_selectable=False,page_size=25,filter_action='native',
                     sort_action='native',sort_mode='multi',sort_by=[dict(column_id='probability',direction='desc'),dict(column_id='edge',direction='desc')],
-                    tooltip_duration=None,
+                    tooltip_duration=None,style_data_conditional=[
+                        {'if':{'column_id':'probability','filter_query':'{probability} < {minimum}'},
+                         'color':'var(--warning)','fontWeight':600}],
                     style_cell=table_cell(minWidth='110px', maxWidth='290px', whiteSpace='normal', height='auto'),style_header=table_header()),
                 className='filtered-results-table-region',role='region',tabIndex=0,
                 **{'aria-label':'Filtered results table'},
             ),
+            html.P('Latest runs use current-season weighting. All saved runs includes earlier weighting. '
+                   'NBA hit rates use earlier lines from the same source, method set and probability range. Injury notes reflect the saved scan. '
+                   'This page reads local results only and hides games at their scheduled start.',className='ppp-comparison-note'),
         ],className='panel filtered-results-body'),
         dcc.Interval(id='filtered-results-clock',interval=30000,disabled=True),
     ],id='filtered-results-page',className='filtered-results',style={'display':'none'},
@@ -74,7 +80,7 @@ def selection_label(row):
         return f'{direction or "Side unavailable"} · {selection}'
     if row['provider'] == 'Polymarket' and direction:
         return f'{direction} · {selection}'
-    if row['provider'] in {'FanDuel','DraftKings'} and direction in {'Yes','No'} and not selection.endswith(f' · {direction}'):
+    if row['provider'] in {'FanDuel','DraftKings','BetMGM'} and direction in {'Yes','No'} and not selection.endswith(f' · {direction}'):
         return f'{direction} · {selection}'
     return selection
 
@@ -84,7 +90,11 @@ def rows(records):
     for row in records:
         criteria=row['criteria']
         band = row.get('prior_band')
+        minimum=row.get('raw_probability',min((v['probability'] for v in row['estimates']),default=row['probability']))
+        adjusted=minimum!=row['probability'] and bool(row.get('probability_policy'))
         data.append({**{key:row[key] for key in ('id','matchup','provider','category','market','method','probability','implied','odds')},
+            'provider':row['provider']+(' · Summary' if row.get('channel')=='Market Summary' else ''),
+            'minimum':minimum,'impact':impact_text(row.get('injury_impact')) or '—',
             'selection':selection_label(row),'open':f'[Open game]({row["href"]})','edge':100*row['edge'],
             'history':(f"{band['per_game']:.1%} · {band['games']} game{'s' if band['games'] != 1 else ''}"
                        if band else '—'),
@@ -94,14 +104,19 @@ def rows(records):
             'criteria':f"Probability > {100*criteria['probability']:g}%; edge > {100*criteria['edge']:g} pp"})
         tooltips.append({'method':dict(type='text',value='\n'.join(
             f"{value['method']}: {100*value['probability']:.2f}% / {100*value['edge']:+.2f} pp" for value in row['estimates']))})
+        if row.get('injury_impact'):
+            context=row['injury_impact']
+            tooltips[-1]['impact']=dict(type='text',value='\n'.join([impact_text(context),*effect_details(context)]))
         if band:
             tooltips[-1]['history'] = dict(type='text', value=prior_band_text(band))
-        if row['sport'] == 'NBA' and row['provider'] == 'FanDuel':
-            adjusted = row.get('probability_policy')
-            data[-1]['method'] = ('Adjusted · ' if adjusted else 'Original · ') + row['method']
-            if adjusted:
-                tooltips[-1]['method']['value'] += (
-                    f"\nModel minimum {row['raw_probability']:.2%} · filter {row['probability']:.2%}")
+        if adjusted:
+            data[-1]['method'] = 'Midpoint · ' + row['method']
+            explanation=f"Midpoint of model minimum {minimum:.2%} and market implied {row['implied']:.2%} → {row['probability']:.2%}"
+            tooltips[-1]['method']['value'] += '\n'+explanation
+            tooltips[-1]['probability']=dict(type='text',value=explanation)
+        else:
+            tooltips[-1]['probability']=dict(type='text',value='Lowest forecast used directly.')
+        tooltips[-1]['minimum']=tooltips[-1]['method']
     return data,tooltips
 
 
@@ -122,6 +137,8 @@ def register(app,service):
             if 'strict' in (strict or []):
                 thresholds = dict(probability=.8, edge=.01)
                 records = [row for row in records if criteria_match(row['probability'],row['edge'],thresholds)]
+            if 'injuries' in (strict or []):
+                records = [row for row in records if row.get('injury_impact')]
             qualifying_count = len(records)
             if 'one' in (strict or []):
                 # upcoming() returns probability first, with edge breaking ties.
@@ -134,14 +151,16 @@ def register(app,service):
             return no_update,no_update,'Saved results could not be read. Refresh to retry.'
         status=(f'{len(data):,} qualifying selections from upcoming {sport} games.' if data else
                 f'No saved qualifying selections for upcoming {sport} games. Run Quick Filtering in a game’s Mispricing Filter to add results.')
-        if saved_count and 'strict' in (strict or []):
+        if saved_count and 'injuries' in (strict or []):
+            status = f'{qualifying_count:,} of {saved_count:,} saved selections have injury context'
+            status += ' and exceed 80% probability and 1 pp edge.' if 'strict' in strict else '.'
+        elif saved_count and 'strict' in (strict or []):
             status = f'{qualifying_count:,} of {saved_count:,} saved selections exceed 80% probability and 1 pp edge.'
         elif len(defaults) > 1:
             levels = ', '.join(f'{value*100:g}%' for value in sorted(defaults))
             status += f' These scans used different probability thresholds ({levels}).'
         if 'one' in (strict or []) and saved_count:
             status += f' Showing {len(data):,} of {qualifying_count:,} lines, one per game and source.'
-        if sport == 'NBA' and any(row['provider']=='FanDuel' and not row.get('probability_policy')
-                                  for row in records):
-            status += ' Original FanDuel estimates are included. Rerun Quick Filtering for the current adjustment.'
+        if sport == 'NBA' and any(row.get('probability_policy') == nba_quick_probability.POLICY for row in records):
+            status += ' Earlier midpoint results are included. Rerun Quick Filtering to use forecast probabilities.'
         return data,tooltips,status

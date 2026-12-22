@@ -6,6 +6,7 @@ from dash import Input,Output,State,ctx,dcc,html,no_update
 from dash.exceptions import PreventUpdate
 from sports_analytics.game_information import ADDITIONAL_INFORMATION,scope,roof,kickoff_weather
 from sports_analytics.information import official_sources,time_text
+from .availability_view import injury_cards
 
 
 def active(game,page,location):
@@ -69,6 +70,13 @@ def contents(packet,game,now):
     children=[html.Div(sources,className='game-information-sources')]
     if not packet or packet.get('scope')!=scope(game):
         return [*children,html.P('Loading reports for this matchup…',role='status')]
+    injuries=packet.get('injuries')
+    if injuries:
+        if injuries.get('stale'):
+            children.append(html.P('Updating injury report…' if injuries.get('pending') else
+                                   'Injury report unavailable.',role='status'))
+        else:
+            children.append(injury_cards(injuries['cached']['data']))
     packets=packet.get('news',[])
     if not packets:
         return [*children,html.P('Loading reports for this matchup…',role='status')]

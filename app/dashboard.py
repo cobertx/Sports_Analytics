@@ -102,7 +102,8 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
         service.path.with_name('filtered_results.sqlite3'), history_path=service.path)
     information_service=information_service or InformationService()
     availability_service=availability_service or AvailabilityAdjuster(data=service)
-    game_information_service=game_information_service or GameInformationService(information_service)
+    game_information_service=game_information_service or GameInformationService(
+        information_service, data=service, availability=getattr(availability_service,'store',None))
     ledger=ledger or Ledger()
     kalshi_pnl_sync = KalshiPnlSync(ledger)
     in_game_service = in_game_service or InGameService(data=service)
@@ -187,7 +188,9 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
         dcc.Interval(id='history-update-poll',interval=60_000,n_intervals=0),
         html.Div(id='history-update-status',role='status',className='forecast-history'),
         dcc.Store(id="dataset"), dcc.Download(id="download"),
-        dcc.Store(id='historical-cache-pending',data=False),dcc.Interval(id='historical-cache-poll',interval=500,disabled=True),
+        dcc.Store(id='historical-cache-pending',data=False),
+        dcc.Store(id='historical-cache-poll'),dcc.Store(id='historical-cache-check'),
+        dcc.Store(id='historical-cache-ready'),
         dcc.Store(id='historical-render-scope'),dcc.Store(id='career-job'),
         dcc.Interval(id='career-poll',interval=500,n_intervals=0,disabled=True),
         dcc.Store(id='historical-all-job'),
@@ -319,7 +322,7 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
                        "PTR": playing_time_rotation_service, "ILA": injury_lineup_service}
     forecast_game_markets, forecast_player_markets, exchange_source_revision, method_revision = register_markets(
         app, market_services, game_services, player_services, draftkings_services=draftkings_services, ncaaf_model_data=ncaaf_model_data,
-        availability_service=availability_service, market_page_tasks=market_page_tasks,
+        availability_service=availability_service, market_page_tasks=market_page_tasks, data=service,
         filter_jobs=filter_jobs, filtered_results_service=filtered_results_service,
     )
 
@@ -345,13 +348,13 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
                             jobs=filter_jobs,tasks=market_page_tasks,source_revision=exchange_source_revision,
                             method_revision=method_revision)
     register_kalshi_callbacks(app,polymarket_service,view=polymarket_view,provider='Polymarket',pages=exchange_pages.get('Polymarket'))
-    polymarket_view.register_distributions(app,forecast_game_markets,forecast_player_markets,market_page_tasks)
+    polymarket_view.register_distributions(app,market_page_tasks)
     polymarket_analysis.register(app,polymarket_service,forecast_game_markets,forecast_player_markets,market_page_tasks,
                                  filter_jobs.tasks,filtered_results_service,exchange_source_revision,method_revision)
     register_market_summary(app,schedule_service,market_services,kalshi_service,polymarket_service,forecast_game_markets,forecast_player_markets,
                             pages=exchange_pages,tasks=market_page_tasks,source_revision=exchange_source_revision,
                             draftkings=draftkings_services,betmgm=betmgm_services,
-                            quick_jobs=filter_jobs.tasks,method_revision=method_revision)
+                            quick_jobs=filter_jobs.tasks,method_revision=method_revision,filtered_results=filtered_results_service)
     register_filtered_results(app,filtered_results_service)
     app._history_updates=history_updater
     app._kalshi_pnl_sync=kalshi_pnl_sync

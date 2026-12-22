@@ -12,11 +12,19 @@ from models.season_weights import POLICY_VERSION
 
 from .data import DataSourceError
 from .kalshi import parse_time
+from .nfl_markets import SPORTSBOOKS, DEDICATED_SPORTSBOOKS
 from app.sections.markets.market_view import MARKET_NAMES, selection_text
 
 SPORTS = {'NBA', 'NFL', 'NCAAF'}
-SAVED_SPORTSBOOKS = {'FanDuel', 'DraftKings'}
+SAVED_SPORTSBOOKS = set(SPORTSBOOKS)
 PROVIDERS = SAVED_SPORTSBOOKS | {'Kalshi', 'Polymarket'}
+
+
+def completed_scan(ranked):
+    """A roster exclusion can clear a prior pick even on a player-only scan."""
+    checks = (ranked.get('injury_report') or {}).get('role_checks', {})
+    return bool(ranked['evaluated'] or not ranked['unavailable'] or
+                any(check['withheld'] for check in checks.values()))
 
 
 def route(value):
@@ -30,16 +38,14 @@ class FilteredResults:
         self.history_path = Path(history_path) if history_path else self.path.with_name('sports.sqlite3')
         self.now = now or (lambda:datetime.now(timezone.utc))
 
-    def nba_history(self, snapshot, ranked, criteria):
+    def nba_history(self, snapshot, ranked, criteria, *, provider='FanDuel'):
         """Optional read-only context. Missing local results must never block a scan."""
-        from .nba_quick_audit import prior_results
+        from .nba_quick_audit import market_group, prior_results
         if snapshot.get('sport') != 'NBA' or ranked.get('custom_criteria'):
             return []
         methods = {}
         for item in ranked['matches']:
-            key = item['row']['market_key']
-            group = 'Player props' if key.startswith('player_') else {
-                'alternate_totals':'Totals', 'alternate_spreads':'Spreads'}.get(key)
+            group = market_group(item.get('target') or item.get('row') or {})
             if group and item.get('estimates'):
                 method_set = ', '.join(sorted(e['method'] for e in item['estimates']))
                 methods.setdefault(group, set()).add(method_set)
@@ -48,9 +54,24 @@ class FilteredResults:
         try:
             cutoff = min(parse_time(snapshot['pulled_at']), parse_time(snapshot['commence_time']))
             return prior_results(self.path, self.history_path, cutoff, criteria, methods,
-                                 policy=ranked.get('probability_policy'))
+                                 policy=ranked.get('probability_policy'), provider=provider)
         except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, zlib.error):
             return []
+
+    def attach_history(self, snapshot, ranked, criteria, provider, *, start=None):
+        """Attach observed rates only to quotes from this source, before saving the scan."""
+        if snapshot.get('sport')!='NBA' or not ranked['matches']:
+            return
+        from .nba_quick_audit import comparable_band
+        items=[item for item in ranked['matches'] if item.get('provider',provider)==provider]
+        source=dict(snapshot,pulled_at=snapshot.get('pulled_at') or snapshot.get('fetched_at'),
+                    commence_time=start or snapshot.get('commence_time'))
+        history=self.nba_history(source,dict(ranked,matches=items),criteria,provider=provider)
+        ranked.setdefault('prior_results',[]).extend(dict(entry,provider=provider) for entry in history)
+        for item in items:
+            band=comparable_band(item,history)
+            if band:
+                item['prior_band']=band
 
     @contextmanager
     def connect(self):
@@ -79,14 +100,53 @@ class FilteredResults:
             matchup = snapshot['away_team']+' at '+snapshot['home_team']
             prefix = '-draftkings' if provider == 'DraftKings' else ''
             href = f'#{sport.lower()}{prefix}-game-{game_id}'
+            if provider=='BetMGM':
+                href=f'#{sport.lower()}-betmgm-market?game={game_id}'
         else:
             from app.sections.exchanges.kalshi_view import matchup as teams
             resolved = teams(game)
             matchup = ' at '.join(team['name'] for team in resolved[0]) if resolved else game.get('title',game_id)
             href = f'#{sport.lower()}-{provider.lower()}-game-{game_id}'
+        return self._write(dict(sport=sport,provider=provider,game_id=game_id,matchup=matchup,start=start.isoformat(),
+            href=href,quote_time=snapshot.get('pulled_at') or snapshot.get('fetched_at'),criteria=criteria,
+            request=request,matches=self._matches(sport,provider,ranked['matches']),weighting_policy=POLICY_VERSION))
+
+    def save_summary(self,bundle,ranked,criteria,request=None):
+        """Keep combined scans separate from each source's most recent standalone run."""
+        game=bundle['game']
+        sport=bundle['sport']
+        for name,record in bundle['providers'].items():
+            if record.get('snapshot'):
+                self.attach_history(record['snapshot'],ranked,criteria,name,start=game['start'])
+        provider=DEDICATED_SPORTSBOOKS.get(bundle.get('mode'))
+        if provider:
+            snapshot=bundle['providers'][provider]['snapshot']
+            items=[{**item,'row':snapshot['rows'][item['index']]} for item in ranked['matches']]
+            return self.save(snapshot,{'matches':items},criteria,provider=provider,request=request)
+        game_id=str(game['id'])
+        start=parse_time(game['start'])
+        if sport not in SPORTS or not game_id.isdigit() or not start:
+            raise ValueError('The filtered game needs a supported sport, game identifier and start time.')
+        matches=[]
+        for name,source in bundle['providers'].items():
+            snapshot=source.get('snapshot')
+            if not snapshot:
+                continue
+            items=[{**item,'row':snapshot['rows'][item['index']]}
+                   for item in ranked['matches'] if item['provider']==name]
+            stamp=snapshot.get('pulled_at') or snapshot.get('fetched_at')
+            matches.extend(dict(item,provider=name,channel='Market Summary',quote_time=stamp)
+                           for item in self._matches(sport,name,items))
+        return self._write(dict(sport=sport,provider='Market Summary',game_id=game_id,
+            matchup=game['away']['name']+' at '+game['home']['name'],start=start.isoformat(),
+            href=f'#{sport.lower()}-market-summary?game={game_id}',quote_time=None,criteria=criteria,
+            request=request,matches=matches,weighting_policy=POLICY_VERSION))
+
+    @staticmethod
+    def _matches(sport,provider,items):
         matches = []
         seen = set()
-        for item in ranked['matches']:
+        for item in items:
             row = item['row']
             probability, implied, edge = (item[key] for key in ('probability','implied','edge'))
             if (not all(isinstance(value,(int,float)) and math.isfinite(value) for value in (probability,implied,edge))
@@ -117,14 +177,23 @@ class FilteredResults:
             seen.add(key)
             matches.append(dict(selection=selection,direction=direction,market=market,category=category,probability=probability,
                 implied=implied,edge=edge,odds=odds,method=item['method'],estimates=item.get('estimates',[])))
-            if provider == 'FanDuel' and sport == 'NBA' and item.get('prior_band'):
+            if sport == 'NBA':
+                target=item.get('target') or (row if provider in SAVED_SPORTSBOOKS else None)
+                if target:
+                    matches[-1]['target']={k:target.get(k) for k in ('market_key','subject','selection','line')}
+                    matches[-1]['target']['opposite']=bool(item.get('invert')) != (item.get('side')=='no')
+            if item.get('injury_impact'):
+                matches[-1]['injury_impact']=item['injury_impact']
+            if sport == 'NBA' and item.get('prior_band'):
                 matches[-1]['prior_band'] = item['prior_band']
             if provider == 'FanDuel' and sport == 'NBA' and item.get('probability_policy'):
                 matches[-1].update(probability_policy=item['probability_policy'],
                                    raw_probability=item['raw_probability'])
-        report = dict(sport=sport,provider=provider,game_id=game_id,matchup=matchup,start=start.isoformat(),
-            href=href,quote_time=snapshot.get('pulled_at') or snapshot.get('fetched_at'),criteria=criteria,
-            request=request,matches=matches,weighting_policy=POLICY_VERSION)
+        return matches
+
+    def _write(self,report):
+        sport,provider,game_id=(report[key] for key in ('sport','provider','game_id'))
+        start=parse_time(report['start'])
         # Re-rendering the same completed scan must not duplicate its report.
         run_id = sha256(json.dumps(report,sort_keys=True,allow_nan=False).encode()).hexdigest()
         report.update(run_id=run_id,saved_at=self.now().isoformat())

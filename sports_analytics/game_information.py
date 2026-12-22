@@ -75,8 +75,10 @@ def kickoff_weather(packet,game):
 
 
 class GameInformationService:
-    def __init__(self,information):
+    def __init__(self,information,*,data=None,availability=None):
         self.information=information
+        self.data=data
+        self.availability=availability
 
     def event(self,game,refresh=False):
         sport=game['sport'];game_id=str(game['id'])
@@ -126,8 +128,14 @@ class GameInformationService:
         point=weather_point(venue) if game['sport']=='NFL' else None
         weather=(self.information.load('weather',sport='NFL',latitude=point['latitude'],longitude=point['longitude'],refresh=refresh)
                  if point else None)
-        all_packets=[metadata,*packets,*([weather] if weather else [])]
+        injuries=None
+        if news and game['sport'] in {'NBA','NFL'} and self.availability is not None and timestamp(game.get('start')):
+            from .injury_report import for_game
+            injuries=self.information.request(dict(kind='injuries',sport=game['sport'],game=scope(game)),
+                lambda:for_game(self.data,self.availability,game,self.information.now()),300,refresh)
+        all_packets=[metadata,*packets,*([weather] if weather else []),*([injuries] if injuries else [])]
         return dict(scope=scope(game),venue=venue,metadata=metadata,weather=weather,point=point,
+                    injuries=injuries,
                     news=packets,items=relevant_news(packets,resolved),
                     pending=any(p['pending'] for p in all_packets),
                     errors=list(dict.fromkeys(p['error'] for p in all_packets if p.get('error'))))

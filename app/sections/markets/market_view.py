@@ -150,7 +150,7 @@ def selection_text(row):
         return selection+' moneyline'
     if key in MARKET_NAMES:
         unit = MARKET_NAMES[key][1]
-        if line is not None and selection == "Over" and line >= 0:
+        if line is not None and selection == "Over" and line >= 0 and line % 1 == .5:
             return f"{subject} {math.floor(line) + 1}+ {unit}"
         if line is not None:
             return f"{subject} {selection} {line:g} {unit}"
@@ -159,6 +159,8 @@ def selection_text(row):
         return f"{subject} {line:+g}" if line is not None else subject
     if key == "alternate_totals":
         return f"{selection} {line:g} Points" if line is not None else selection
+    if key == "team_totals":
+        return f"{subject} {selection} {line:g} Points" if line is not None else f"{subject} {selection}"
     suffix = {"player_anytime_td": "Anytime TD", "player_1st_td": "First TD", "player_last_td": "Last TD"}.get(key, "")
     return f"{subject} · {suffix}" + (" · No" if selection == "No" else "")
 

@@ -49,7 +49,7 @@ def contents(jobs):
         percent = job['percent']
         label = {'waiting':'Queued', 'running':f'{percent}%', 'complete':'Complete', 'failed':'Failed'}[job['status']]
         matchup = job['matchup']
-        if job['provider'] in {'FanDuel','DraftKings','Kalshi','Polymarket'}:
+        if job['provider'] in {'FanDuel','DraftKings','BetMGM','Market Summary','Kalshi','Polymarket'}:
             matchup = html.A(matchup, href=job['href'])
         identity = progress_key(job['id'], job['run'])
         cards.append(html.Li([

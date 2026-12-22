@@ -43,6 +43,16 @@ def scan_inputs():
     return _scan_inputs.get()
 
 
+@contextmanager
+def shared_scan_inputs(inputs):
+    """Share derived display data within one scan without changing refresh policy."""
+    token = _scan_inputs.set(inputs)
+    try:
+        yield
+    finally:
+        _scan_inputs.reset(token)
+
+
 def using_saved_nba_history():
     return _saved_nba_history.get()
 

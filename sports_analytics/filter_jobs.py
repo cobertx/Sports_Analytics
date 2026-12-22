@@ -97,7 +97,8 @@ class QuickScanTasks(PageTasks):
                     completed.append([key, status, run])
                 message=progress['message'] if status!='complete' or progress['percent']==100 else 'Filtering complete'
                 cards.append(dict(id=key, run=run, provider=record['provider'], sport=record['sport'], matchup=record['matchup'],
-                    href=record['scope'][1], status=status, criteria=request['criteria'], methods=list(record['methods']),
+                    href=record['scope'][1]+('?game='+str(record['scope'][2]) if record['scope'][0]=='summary' else ''),
+                    status=status, criteria=request['criteria'], methods=list(record['methods']),
                     percent=100 if status=='complete' else progress['percent'],
                     message=state['error'] or message))
         active = [card for card in cards if card['status'] in {'waiting','running'}]

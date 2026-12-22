@@ -1,6 +1,5 @@
 """Forecast only changed contract definitions; scan all categories on explicit clicks."""
 from app.shell.navigation import scoped_callback
-from app.components.presentation import signed_state
 from copy import deepcopy
 from time import monotonic
 
@@ -10,12 +9,14 @@ from dash.exceptions import PreventUpdate
 from sports_analytics.data import DataSourceError
 from sports_analytics.display_time import format_eastern
 from sports_analytics.kalshi import CATEGORIES
+from sports_analytics.injury_report import annotate
+from sports_analytics.filtered_results import completed_scan
 from sports_analytics.kalshi_analysis import FILTER,identity,quick_scope,model_matches,definition,calculate,decorate,rank,quick_calculate,prompt_targets
 from sports_analytics import market_summary as summary_analysis
 from app.sections.market_summary import summary_probability
+from app.sections.information.availability_view import injury_cards
 from app.sections.markets import quick_methods
-from app.sections.markets.market_view import probability_text
-from app.sections.markets.mispricing import criteria_values, selected_methods, method_details, quick_progress, quick_threshold_text
+from app.sections.markets.mispricing import criteria_values, selected_methods, ranking_table, ranking_sections, nba_context, quick_progress, quick_threshold_text
 from app.sections.exchanges.kalshi_view import href,route,odds_text,comparison_rows,prop_lines,prop_outcome,table as quote_table
 from sports_analytics.kalshi_labels import selection,selection_rows
 from app.sections.market_structure.market_structure_link import line_actions
@@ -39,29 +40,19 @@ def results(snapshot, ranked, criteria, models):
                 fits={method:fit for method,fit in ranked.get('player_fits',{}).items() if method in selection['methods']})
         view,panel=prop_probability.mount(render)
 
-    def table_row(item,rank):
+    def selection_cells(item):
         row,side=item['row'],item['side']
         label=selection(row,side,snapshot)[0]
         key=prop_probability.player_line(prop_outcome(row,snapshot['sport'],side)) if view else None
         methods=[value['method'] for value in item['estimates']] if 'estimates' in item else [item['method']]
         label,action=prop_probability.row_action(label,key,view,methods=methods)
-        return html.Tr([
-            html.Td(rank),html.Td([label,*line_actions(snapshot,row,'Kalshi',side,
-                surface='quick-filter' if consensus else 'apply-criteria',
-                grouped=consensus or row.get('category')=='Game Lines')]),
-            html.Td(row['category']),html.Td(method_details(item)),html.Td(odds_text(item['implied'])),
-            html.Td(probability_text(item['implied'])),html.Td(probability_text(item['probability'])),
-            html.Td(f"{100*item['edge']:+.2f}",className='mispricing-edge',**{'data-sign':signed_state(item['edge'])}),
-        ],**action)
+        controls=line_actions(snapshot,row,'Kalshi',side,surface='quick-filter' if consensus else 'apply-criteria',
+                              grouped=consensus or row.get('category')=='Game Lines')
+        return label,controls,action,row['category'],odds_text(item['implied'])
 
     def table(items,start):
-        return html.Div(html.Table([
-            html.Thead(html.Tr([html.Th(label,scope='col') for label in
-                ['Rank','Selection','Category','Method (probability / edge)' if consensus else 'Method','Market odds','Market implied',
-                 'Lowest probability' if consensus else 'Calculated probability','Lowest edge (pp)' if consensus else 'Edge (pp)']])),
-            html.Tbody([table_row(item,i) for i,item in enumerate(items,start)] or [html.Tr(html.Td('No qualifying markets.',colSpan=8))]),
-        ],className='mispricing-table'),className='mispricing-table-scroll',tabIndex=0,role='region',
-            **{'aria-label':f'Filtered selections starting at rank {start}'})
+        return ranking_table(items,start,selection_cells,column='Category',consensus=consensus)
+
     return html.Div([
         html.Div(f"{len(matches)} qualifying selections. {quick_threshold_text(criteria,ranked)} {ranked['evaluated']} evaluated; "
                  f"{ranked['unavailable']} unavailable or inactive selections excluded."
@@ -69,10 +60,9 @@ def results(snapshot, ranked, criteria, models):
         html.P('Quote snapshot fetched '+(format_eastern(snapshot['fetched_at']) if snapshot.get('fetched_at') else 'timestamp unavailable')+
                '. Click '+('Quick Filtering' if consensus else 'Apply Criteria')+' to update these results.',className='forecast-history'),
         *[html.P(message,className='ppp-comparison-note' if message.startswith('Game injuries:') else 'mispricing-error',role='status') for message in [*snapshot.get('notices',[]),*models.get('errors',[])]],
-        html.Section([html.H3('Top 3 by edge'),table(matches[:3],1)],className='mispricing-top'),
-        html.Section([html.H3('Remaining qualifying markets'),
-            lazy_markets.panel(lazy_markets.view(),0,lambda count:table(matches[3:3+count],4),
-                               max(0,len(matches)-3),size=50,text_more=True)],className='mispricing-remaining'),
+        injury_cards(ranked.get('injury_report') or models.get('injury_report'),matches=matches,sport=snapshot.get('sport')),
+        nba_context(ranked) if consensus and snapshot.get('sport')=='NBA' and matches else None,
+        *ranking_sections(ranked,table,text_more=True),
         html.P('Edge uses each side’s ask / payout, before trading fees. Calculated probability retains binary settlement equality outcomes. '
                'Unsupported rules, missing history and unavailable prices are excluded.',className='ppp-comparison-note') if not consensus else None,
         panel,
@@ -186,7 +176,8 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
         status=(f'Calculated probabilities ready · {priced}/{total} contracts' if priced else
                 'Calculated probabilities unavailable.')
         errors=models.get('errors',[])
-        return html.Span(status,title='\n'.join(errors)) if errors else status
+        label=html.Span(status,title='\n'.join(errors)) if errors else status
+        return [label,injury_cards(models['injury_report'],expanded=False)] if models.get('injury_report') else label
 
     rows=dict(type='kalshi-comparison-row',sport=ALL,game=ALL,ticker=ALL,side=ALL)
     @app.callback(Output('kalshi-game-distributions','children'),
@@ -312,7 +303,17 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
         if not models or models.get('pending') or not model_matches(models,game,selected,method,player_method):
             return in_scope(html.P('Calculating the selected forecast methods…',className='saved-market-empty'))
         displayed={**decorate(snapshot,game,selected,method,player_method,models,criteria),'game':game}
-        return in_scope(results(displayed,rank(displayed,criteria),criteria,models))
+        ranked=rank(displayed,criteria)
+        if models.get('injury_report') and ranked['matches']:
+            ranked['injury_report']=models['injury_report']
+            try:
+                targets=prompt_targets(game,snapshot)
+            except DataSourceError:
+                targets={}
+            for item in ranked['matches']:
+                item['target']=targets.get(item['row']['ticker'])
+            annotate(ranked)
+        return in_scope(results(displayed,ranked,criteria,models))
 
     app.clientside_callback("""function(clicks,category,selected){
         const hash=window.location.hash,route=window.dash_clientside.market_transition.route(hash);
@@ -389,9 +390,11 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
                     return jobs.tasks.evaluate_method(method_key,price,reusable)
                 ranked,errors=quick_calculate(game,snapshot,selected,methods,player_methods,criteria,game_forecast,player_forecast,
                     overrides,report,evaluate_method=evaluate if method_revision else None,prompt_criteria=settings.get('prompt_criteria'))
-                if filtered_results is not None:
+                if filtered_results is not None and completed_scan(ranked):
                     report(95,'Saving filtered selections')
                     try:
+                        if hasattr(filtered_results,'attach_history'):
+                            filtered_results.attach_history(snapshot,ranked,criteria,'Kalshi',start=game['start'])
                         filtered_results.save(snapshot,ranked,criteria,provider='Kalshi',game=game,
                             request=dict(selection=selected,methods=methods,player_methods=player_methods,sequence=clicks,**settings))
                     except (DataSourceError,OSError,ValueError) as exc:

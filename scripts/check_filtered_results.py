@@ -90,6 +90,23 @@ class SavedFilteringChecks(TestCase):
         self.store.now=lambda:NOW+timedelta(hours=24)
         self.assertFalse(self.store.upcoming('NBA','all'))
 
+    def test_betmgm_summary_and_standalone_results_do_not_replace_one_another(self):
+        snapshot={**source(),'bookmaker':'betmgm','rows':[ranking()['matches'][0]['row']]}
+        bundle=dict(game=dict(id='123',start=snapshot['commence_time'],home={'name':snapshot['home_team']},
+                              away={'name':snapshot['away_team']}),sport='NBA',providers={'BetMGM':dict(snapshot=snapshot)})
+        item=dict(ranking()['matches'][0],provider='BetMGM',index=0,side=None,target=snapshot['rows'][0])
+        ranked=dict(matches=[item])
+        self.store.save_summary(dict(bundle,mode='betmgm'),ranked,CRITERIA)
+        self.store.save_summary(bundle,ranked,CRITERIA)
+        saved=self.store.upcoming('NBA')
+        self.assertEqual({r['href'] for r in saved},{'#nba-market-summary?game=123','#nba-betmgm-market?game=123'})
+        self.assertEqual({r['provider'] for r in saved},{'BetMGM'})
+        self.assertTrue(all(r['quote_time']==snapshot['pulled_at'] for r in saved))
+        self.assertTrue(all(r['target']['subject']=='Player 0' for r in saved))
+        self.assertEqual(sum('Summary' in r['provider'] for r in rows(saved)[0]),1)
+        self.store.save_summary(bundle,dict(matches=[]),CRITERIA)
+        self.assertEqual([r['href'] for r in self.store.upcoming('NBA')],['#nba-betmgm-market?game=123'])
+
     def test_exchange_sides_remain_distinct_when_the_labels_match(self):
         game=dict(sport='NBA',id='KXNBAGAME-TEST',title='Indiana Pacers at Brooklyn Nets',start=source()['commence_time'])
         snapshot=dict(sport='NBA',game_id=game['id'],fetched_at=NOW.isoformat())
@@ -155,12 +172,50 @@ class SavedFilteringChecks(TestCase):
         self.assertIn('87.5% average estimate', view)
         self.assertEqual(self.store.nba_history(later, dict(ranked,custom_criteria=True), CRITERIA), [])
         self.assertEqual(self.store.nba_history(later, ranked, dict(probability=.90,edge=.01)), [])
+        for provider in ('DraftKings','BetMGM','Polymarket','Kalshi'):
+            with self.subTest(provider=provider):
+                self.assertEqual(self.store.nba_history(later,ranked,CRITERIA,provider=provider),[])
+                first=deepcopy(ranked['matches'][0])
+                if provider in ('DraftKings','BetMGM'):
+                    self.store.save(source(),dict(matches=[first]),CRITERIA,provider=provider)
+                else:
+                    first.update(target=first['row'],side='no',invert=False,row=dict(ticker='O19',
+                        title='Player 0 20+ points',category='Player Props',yes_label='Over',no_label='Under'))
+                    game=dict(sport='NBA',id='555',title='Indiana Pacers at Brooklyn Nets',start=tip.isoformat())
+                    self.store.save(dict(sport='NBA',game_id='555',fetched_at=NOW.isoformat()),dict(matches=[first]),
+                                    CRITERIA,provider=provider,game=game)
+                scan=deepcopy(ranked)
+                self.store.attach_history(later,scan,CRITERIA,provider)
+                summary,=scan['prior_results']
+                self.assertEqual(summary['lines'],1)
+                self.assertEqual(summary['provider'],provider)
+                self.assertEqual(summary['hits'],int(provider in ('DraftKings','BetMGM')))
+                self.assertEqual(scan['matches'][0]['prior_band']['per_game'],summary['hits'])
+        self.assertEqual(self.store.nba_history(later, ranked, CRITERIA),result)
 
     def test_updated_start_time_cannot_resurrect_an_older_upcoming_report(self):
         self.store.save(source(),ranking(),CRITERIA)
         self.store.save(source(hours=-1),ranking(),CRITERIA)
         self.assertFalse(self.store.upcoming('NBA'))
         self.assertFalse(self.store.upcoming('NBA','all'))
+
+    def test_injury_filter_uses_scan_time_evidence_before_one_per_game(self):
+        ranked=ranking((.96,.91,.8),(.03,.05,.04))
+        ranked['matches'][1]['injury_impact']=dict(label='Projected points',
+            changes=[dict(method='WHP',delta=1.25,before=14.,after=15.25,absences=['Absent Player'])])
+        ranked['matches'][2]['injury_impact']=dict(team='IND',status='Questionable',share='15.0% of IND points')
+        self.store.save(source(),ranked,CRITERIA)
+        cb=callback_functions(create_app(filtered_results_service=self.store))['show_filtered_results']
+        args=('filtered-results','NBA','latest',0,0)
+        data,tips,status=cb(*args,['injuries','one'])
+        self.assertEqual([row['probability'] for row in data],[.91])
+        self.assertIn('2 of 3',status)
+        self.assertIn('+1.25',data[0]['impact'])
+        self.assertIn('Absent Player',tips[0]['impact']['value'])
+        self.assertIn('15.25',tips[0]['impact']['value'])
+        self.assertIn('Questionable',cb(*args,['injuries'])[0][1]['impact'])
+        self.assertEqual(len(cb(*args,['injuries','strict'])[0]),1)
+        self.assertEqual(len(cb(*args)[0]),3)
 
     def test_strict_view_rechecks_each_line_across_mixed_saved_defaults(self):
         self.store.save(source(),ranking((.7914,.81),(.13,.02)),CRITERIA)
@@ -190,6 +245,23 @@ class SavedFilteringChecks(TestCase):
         self.assertIn('92.00%',tips[0]['method']['value'])
         self.assertIn('2 of 3',status)
         self.assertEqual(len(self.store.upcoming('NBA')),4)
+
+    def test_midpoint_appears_beside_lowest_method_without_changing_filter_edge(self):
+        from sports_analytics.nba_quick_probability import adjust
+        from app.sections.markets.mispricing import filter_probability
+        ranked=ranking((.92,.86),(.06,.03))
+        item=ranked['matches'][0]
+        adjust(item,item['row'])
+        self.store.save(source(),ranked,CRITERIA)
+        data,tips=rows(self.store.upcoming('NBA'))
+        self.assertAlmostEqual(data[0]['minimum'],.92)
+        self.assertAlmostEqual(data[0]['probability'],.89)
+        self.assertAlmostEqual(data[0]['edge'],3)
+        self.assertIn('86.00%',tips[0]['probability']['value'])
+        self.assertIn('UO: 92.00%',tips[0]['minimum']['value'])
+        self.assertIn('lowest forecast 92.00%',str(filter_probability(item)))
+        self.assertEqual(data[1]['minimum'],data[1]['probability'])
+        self.assertEqual(filter_probability(ranked['matches'][1]),'86.00%')
 
     def test_page_routes_table_order_empty_state_and_off_page_guard(self):
         self.store.save(source(),ranking(),CRITERIA)

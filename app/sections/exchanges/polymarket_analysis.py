@@ -6,6 +6,7 @@ from dash.exceptions import PreventUpdate
 
 from app.sections.exchanges import polymarket_view as view
 from app.sections.market_summary.market_summary_view import quick_results
+from app.sections.information.availability_view import injury_cards
 from app.sections.markets import quick_filter_monitor, quick_methods, quick_visibility
 from app.sections.markets.mispricing import criteria_values, quick_progress, selected_methods
 from sports_analytics import market_summary as analysis
@@ -14,6 +15,7 @@ from sports_analytics.data import DataSourceError
 from sports_analytics.display_time import format_eastern
 from sports_analytics.filter_jobs import request_key
 from sports_analytics.summary_filtering import calculate_filter
+from sports_analytics.filtered_results import completed_scan
 
 
 def active(page, game, location):
@@ -23,6 +25,19 @@ def active(page, game, location):
 def register(app,service,game_forecast,player_forecast,tasks,jobs,filtered_results,source_revision,method_revision):
     quick_methods.register_controls(app,'polymarket',single='polymarket-game-method',player_single='polymarket-player-method')
     prompt_fields,threshold_fields=quick_methods.pattern_fields('polymarket')
+
+    @app.callback(Output('polymarket-chart-criteria','data'),Output('polymarket-chart-criteria-status','children'),
+        Input('polymarket-chart-apply','n_clicks'),State('polymarket-chart-probability','value'),
+        State('polymarket-chart-edge','value'),State('polymarket-context','data'),State('workspace-page','value'),
+        State('market-url','hash'),prevent_initial_call=True)
+    def polymarket_chart_criteria(clicks,probability,edge,game,page,location):
+        if not clicks or not active(page,game,location):
+            raise PreventUpdate
+        try:
+            criteria=criteria_values(probability,edge)
+        except ValueError as exc:
+            return no_update,str(exc)
+        return dict(criteria=criteria,game_id=game['id'],sport=game['sport']),''
 
     @app.callback(Output('polymarket-models','data'),Output('polymarket-model-status','children'),
         Input('polymarket-quotes','data'),Input('polymarket-model-poll','n_intervals'),
@@ -56,14 +71,16 @@ def register(app,service,game_forecast,player_forecast,tasks,jobs,filtered_resul
         record=dict(context=context,identity=identity,cutoff=source['pulled_at'],job=key)
 
         def calculate():
-            result=analysis.calculate(bundle,method,player_method,game_forecast,player_forecast,prepared=(rows,source))
+            result=analysis.calculate(bundle,method,player_method,game_forecast,player_forecast,prepared=(rows,source),
+                                      include_distributions=True)
             predictions={}
             for row in result['rows']:
                 i=row['index']
                 estimate=predictions.setdefault(snapshot['rows'][i]['ticker'],dict(signature=signatures[i],
                     detail=row['detail'],method=row.get('method')))
                 estimate[row['side']]=row['probability']
-            return predictions,result['errors']
+            return dict(predictions=predictions,errors=result['errors'],injury_report=result.get('injury_report'),
+                        player_fit=result.get('player_fit'),game_distributions=result.get('game_distributions'))
 
         result,pending,error=tasks.read(key,calculate)
         record['pending']=pending
@@ -72,9 +89,11 @@ def register(app,service,game_forecast,player_forecast,tasks,jobs,filtered_resul
             return record,'Calculating probabilities…'
         if result is None:
             return record,error or 'Calculated probabilities unavailable.'
-        record['predictions'],errors=result
+        record.update(predictions=result['predictions'],player_fit=result['player_fit'])
+        errors,report=result['errors'],result['injury_report']
         status=f'{method} game / {player_method} player estimates · History through {format_eastern(record["cutoff"])}.'
-        return record,[html.Span(status),*[html.P(message,className='chart-note') for message in errors]]
+        return record,[html.Span(status),*[html.P(message,className='chart-note') for message in errors],
+                       injury_cards(report,expanded=False)]
 
     def scan_snapshot(game,selected,category,snapshot):
         if selected=='live':
@@ -137,8 +156,10 @@ def register(app,service,game_forecast,player_forecast,tasks,jobs,filtered_resul
                 if before==revision():break
             else:raise ValueError('Historical inputs changed during the scan. Run Quick Filtering again.')
             ranked['errors'].extend(quotes.get('notices') or [])
-            if filtered_results is not None:
+            if filtered_results is not None and completed_scan(ranked):
                 report(95,'Saving filtered selections')
+                if hasattr(filtered_results,'attach_history'):
+                    filtered_results.attach_history(quotes,ranked,criteria,'Polymarket',start=game['start'])
                 matches=[{**row,'row':quotes['rows'][row['index']]} for row in ranked['matches']]
                 try:
                     filtered_results.save(quotes,{**ranked,'matches':matches},criteria,provider='Polymarket',game=game,
@@ -188,4 +209,4 @@ def register(app,service,game_forecast,player_forecast,tasks,jobs,filtered_resul
         quotes=bundle['providers']['Polymarket']['snapshot']
         stamp=quotes.get('fetched_at') or quotes.get('pulled_at')
         caption=f"{len(ranked['matches'])} qualifying quotes" + (f' · Quotes from {format_eastern(stamp)}' if stamp else '')
-        return quick_visibility.scoped(quick_results(bundle,ranked,request['criteria'],charts=False),location,selected,sequence),status(caption),key
+        return quick_visibility.scoped(quick_results(bundle,ranked,request['criteria'],standalone=True),location,selected,sequence),status(caption),key

@@ -18,9 +18,11 @@ from models.Player_Stats.Weighted_Historical_Performance.markets import stat_spe
 from .availability import AvailabilityStore, OUT, nba_reports, nba_still_out, nba_team_code
 from .data import DataSourceError
 from .nfl_markets import NFL_TEAM_CODES
+from . import nba_roles
+from .information import timestamp
 from .page_cache import forecast_revision
 
-OVERLAY_VERSION = 3
+OVERLAY_VERSION = 4
 
 
 def club(value, sport):
@@ -192,6 +194,7 @@ class AvailabilityAdjuster:
     def __init__(self, repository=None, store=None, data=None, nfl_directory=None):
         self.repository = repository or UsageHistoryRepository(data=data)
         self.store = store or AvailabilityStore()
+        self.rosters = nba_roles.RosterStore(self.store)
         self.nfl_directory = Path(nfl_directory or Path(__file__).resolve().parents[1]/'data/modeling/nfl/raw')
         self.lock = RLock(); self.cache = OrderedDict(); self.input_cache = OrderedDict()
         self._pending_inputs = {}
@@ -244,7 +247,40 @@ class AvailabilityAdjuster:
 
     def apply(self, snapshot, forecast, method):
         if forecast is None or snapshot.get('sport') not in {'NBA','NFL'}:return forecast
+        rotation = method in {'PTR', 'ILA'}
+        start = timestamp(snapshot.get('commence_time'))
+        live = (snapshot['sport'] == 'NBA' and hasattr(forecast, 'forecasts') and start
+                and timestamp(snapshot.get('pulled_at')) and
+                0 < (start-self.store.now()).total_seconds() <= 48*3600)
+        if rotation and not live:
+            return forecast
         packet, error = self.store.load(snapshot)
+        # PTR and ILA already redistribute minutes. Screen their conditional
+        # props against current news without applying the teammate shift twice.
+        result = deepcopy(forecast) if rotation else self._adjust(snapshot, forecast, method, packet, error)
+        if live and result.forecasts:
+            cutoff = min(pd.Timestamp(snapshot['pulled_at']), pd.Timestamp(start))
+            try:
+                history = self._inputs(snapshot, cutoff)
+            except (DataSourceError, OSError, ValueError, KeyError):
+                history = None
+            teams = {nba_team_code(snapshot[key]) for key in ('home_team','away_team')}
+            feeds = self.rosters.load(teams, history)
+            if self.store.now() < start:
+                result.role_check = nba_roles.screen(snapshot, result, packet, feeds, history)
+        if live:
+            # A confirmed absence can empty a player-only board before the
+            # roster check runs. Record that decision for saved rescans too.
+            blocked = {subject: reason for (subject, _), reason in result.errors.items()
+                       if reason.startswith('Reported unavailable')}
+            if blocked:
+                check = getattr(result, 'role_check', None)
+                if check is None:
+                    check = result.role_check = dict(withheld={}, missing=[], fetched_at=None)
+                check['withheld'].update(blocked)
+        return result
+
+    def _adjust(self, snapshot, forecast, method, packet, error):
         if packet is None and error and error.startswith('No fresh pregame availability archive'):
             return forecast
         info = dict(version=VERSION, applied=[], skipped=[], reason=error or 'No reported confirmed absences for this matchup.')
@@ -258,7 +294,8 @@ class AvailabilityAdjuster:
         sport = snapshot['sport']; teams = {club(snapshot[k],sport) for k in ('home_team','away_team')}
         reports = (nba_reports(packet, teams) if sport == 'NBA' else
                    [r for r in packet['reports'] if club(r.get('team_code') or r['team'],sport) in teams])
-        info['injuries'] = [dict(team=club(r.get('team_code') or r['team'],sport),player=r['player'],status=r['status'])
+        info['injuries'] = [dict(team=club(r.get('team_code') or r['team'],sport),player=r['player'],status=r['status'],
+                                **({'return_date':r['return_date']} if r.get('return_date') else {}))
                             for r in reports if r['status'].casefold() not in {'active','healthy'}]
         uncertain = [r['player']+' ('+r['status']+')' for r in reports if r['status'].casefold() not in OUT|{'active','healthy'}]
         info['uncertain'] = uncertain

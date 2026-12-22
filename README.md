@@ -95,6 +95,25 @@ to arbitrary participation probabilities. Status snapshots are cached locally
 and archived before future historical use. See [availability adjustments](docs/AVAILABILITY_ADJUSTMENTS.md).
 Existing research/backtest accuracy describes the original baselines, not this overlay.
 
+NBA and NFL markets, Quick Filtering and **Additional Information** show
+**Injury impact** when an eligible ESPN report is available. The first cards
+feature one player per team when possible. Qualifying player props and
+supported with/without comparisons take priority, then rotation exclusions and players with
+at least three appearances. Expand **More players** to see everyone listed.
+NBA cards show points, rebounds and assists. NFL cards show position-specific
+production such as carries, targets or passing yards. Averages and team shares
+use the same saved regular-season games for that club before the stats cutoff.
+A dash denotes incomplete data or a zero denominator. NCAAF lacks this feed.
+
+In Quick Filtering, **Show only injury-related lines** narrows the completed
+ranking to props for listed players and lines with a recorded projection change.
+If all lines qualify, the view says so. Open **Projected score changes by method**
+or **Teammate projections** for the recorded changes in points, minutes, yards
+or other stat units. A questionable tag alone produces no numeric adjustment.
+The player cards and this view do not change the model, request quotes or
+rerun a scan. See [the offline forecast audit](docs/MARKET_FORECAST_AUDIT.md)
+for the method comparisons and the limits of the pregame injury sample.
+
 Each NBA/NFL **FanDuel game → Additional Information** also shows injury and roster
 headlines matched to the two teams, merged from both team feeds and the league feed,
 with duplicate links removed. The tab works without a paid odds pull. Official injury
@@ -141,18 +160,19 @@ probability > 80% and edge > 1 pp** to recheck the saved estimates across games.
 This view does not fetch new odds, change the scans or restore lines excluded
 by a stricter original scan.
 
-**NBA FanDuel Quick Filtering** applies a price adjustment by default to half-point
-spreads, totals and player Overs. A positive gap between the lowest selected model
-estimate and the saved implied probability is halved. For example, 84% at 76%
-implied becomes 80% and falls short of a strict >80% filter. Nonpositive gaps
-stay unchanged. Each method still shows its own estimate. This also applies to
-FanDuel quotes in Market Summary. No new prices or extra forecasts are requested.
+**NBA FanDuel Quick Filtering** uses the selected forecast directly. When several
+methods are selected, every method must clear both thresholds. The lowest
+forecast sets the filter probability and fair odds. An 84% forecast at 76%
+implied has an 8 percentage point edge and clears a strict >80% probability
+filter. Market Summary uses the same rule for FanDuel quotes. The market price
+still determines the implied probability and the edge.
 
 The filter shows related lines and, when available, earlier
 regular-season results from the same season for the selected methods and
 thresholds. Each qualifying line counts once. The game-weighted hit rate gives
 each game equal weight so a long alternate-line list has less influence.
-The historical comparison applies the adjustment once to earlier saved estimates.
+The historical comparison uses the saved model minimum on earlier midpoint
+lines. It cannot recover selections omitted by an earlier filter.
 Each line with comparable observations shows its five-point probability range and
 the game-weighted hit rate for the same method set and market family.
 These are observed results for saved selections. They do not estimate the
@@ -163,19 +183,28 @@ the bookmaker's margin. Methods can share input data and errors.
 To review saved pregame selections on a specific Eastern game date, run
 `python scripts/audit_quick_filter.py --season 2026 --date 2026-12-18 --probability 80 --edge 1`.
 Omit the date for a season review or add `--csv settled.csv` for the scored lines.
-Use `--adjust` to replay the current adjustment on old reports without rewriting them.
-The audit reads local boxes and saved FanDuel reports. It excludes unplayed
+Use `--forecast` to apply the current forecast rule to old reports. Use
+`--adjust` to replay the earlier midpoint rule. Neither option rewrites reports.
+The audit defaults to FanDuel. Use `--provider` with DraftKings, BetMGM, Kalshi or
+Polymarket to audit a different source, including its Market Summary selections.
+Only FanDuel supports `--adjust`. The audit reads local boxes and excludes unplayed
 props, pushes, ambiguous matches and unsupported lines. A lower Brier score
 means a smaller average squared probability error.
 
 **Filtered Results** (`#nba-filtered-results`, `#nfl-filtered-results`, `#ncaaf-filtered-results`)
-collects every qualifying selection from completed FanDuel, DraftKings, Kalshi and Polymarket Quick Filtering
-runs, including the top three and remaining matches. Reports persist in
+collects qualifying selections from FanDuel, DraftKings, BetMGM, Kalshi, Polymarket
+and Market Summary runs, including the top three and remaining matches. Combined
+scans keep each quote's source and are saved separately from standalone runs. Reports persist in
 `data/cache/filtered_results.sqlite3`. The page reads local data only and sorts by
-calculated probability descending, then edge descending. Optional controls recheck
-the 80% and 1 pp cutoffs and show only the highest probability per game and source.
-The Methods column distinguishes original and adjusted NBA FanDuel results. Its
-tooltip shows each raw estimate. Source, game, quote timestamp, criteria and filter
+filter probability descending, then filter edge descending. Optional controls recheck
+the 80% and 1 pp cutoffs, restrict results to injury-related lines at scan time,
+and show only the highest probability per game and source. Older scans may lack
+injury details. Hover over **Injury impact at scan** for recorded method changes.
+**Lowest forecast** shows the smallest method estimate. Hover for individual estimates.
+**Filter probability** shows the value used to qualify and rank the selection.
+**Midpoint** in Methods marks older NBA FanDuel results that averaged the
+forecast with a lower market implied probability. Rescan to use current rules.
+Filter edge equals filter probability minus market implied. Source, game, quote timestamp, criteria and filter
 time remain visible, and each selection links back to its game markets.
 The default shows the latest completed run for each game/source; **All saved runs**
 retains prior reports. A new run with no matches replaces the prior run in the
@@ -257,14 +286,14 @@ quotes during a combined pull.
 **Recalculate estimates** reruns the selected methods without
 pulling odds. Each method runs once for the combined game rather than once per provider.
 The parallel **Quick Filtering** tab accepts separate methods, probability and edge
-thresholds for each market type, with shared defaults at the bottom. Choose **Use defaults
+thresholds for each market type or individual prompt, with shared defaults at the bottom. Choose **Use defaults
 for every prompt** to apply those settings across the whole scan. Only **Run Quick Filtering**
 starts a scan; editing controls retains the last applied result. Every assigned method
 for a quote's market type must strictly exceed both thresholds. Missing estimates from
-any selected method exclude the quote. Results show the top three edges and all remaining
-matches, loaded in bounded batches. Ranking uses the lowest edge across methods; displayed
-calculated odds use the lowest calculated probability, and individual method values are
-available on hover over Methods. Changed quotes or historical inputs require a new run.
+any selected method exclude the quote. Results show the top three matches and all remaining
+matches, loaded in bounded batches. Calculated odds and edge use the filter probability,
+including the NBA FanDuel adjustment where applicable. Individual method values are
+shown inline in Methods. Changed quotes or historical inputs require a new run.
 Scanning uses the current snapshots without a paid market pull and runs outside the web callback.
 Providers are matched by both teams and scheduled start; ambiguous matches stay unavailable.
 Models share the earliest quote timestamp, capped at game start, so older saved prices do not

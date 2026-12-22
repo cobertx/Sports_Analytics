@@ -6,16 +6,18 @@ from models.Game_Outcome.PPP.PPP import fair_american_odds,implied_probability
 from models.season_weights import POLICY_VERSION
 from .kalshi import parse_time
 from app.sections.exchanges.kalshi_view import matchup,team_identity
-from .kalshi_analysis import adapter as kalshi_target,implied as exchange_implied
+from .kalshi_analysis import adapter as kalshi_target,implied as exchange_implied,tradable
 from app.sections.markets.market_view import MARKET_NAMES,_market_probability,selection_text
 from app.sections.markets.mispricing import run_forecasts
 from app.sections.markets.prompt_history import exchange_target
 from .availability import revision as availability_revision
 from .availability_adjustment import note as availability_note
+from .injury_report import from_forecasts
 from .nfl_markets import DEDICATED_SPORTSBOOKS, SPORTSBOOKS
 
 PROVIDERS = ('FanDuel', 'Kalshi', 'Polymarket', *DEDICATED_SPORTSBOOKS.values())
-MARKET_ROUTE = re.compile(r'#(nba|nfl|ncaaf)-(market-summary|arbitrage-opportunities|(?:draftkings|betmgm)-market)')
+MARKET_ROUTE = re.compile(r'#(nba|nfl|ncaaf)-((?:market-summary|betmgm-market)(?:\?game=\d+)?|'
+                          r'arbitrage-opportunities|draftkings-market)')
 
 
 def route(value):
@@ -27,7 +29,8 @@ def route_mode(value):
     match = MARKET_ROUTE.fullmatch(value or '')
     if match and match[2] == 'arbitrage-opportunities':
         return 'arbitrage'
-    return match[2].removesuffix('-market') if match and match[2] != 'market-summary' else 'summary'
+    mode = match[2].partition('?')[0] if match else 'market-summary'
+    return mode.removesuffix('-market') if mode != 'market-summary' else 'summary'
 
 
 def providers_for(mode):
@@ -63,18 +66,18 @@ def polymarket_target(snapshot,row):
     rules=' '.join(str(row.get(key) or '') for key in ('title','rules_primary','rules_secondary'))
     # Only full-game binary outcomes with unambiguous settlement boundaries.
     if (re.search(r'\b(protected|refund|regulation.only|first half|second half|quarter)\b|50\s*(?:cents|/\s*50)|\$0\.50',rules,re.I)
-            or kind in {'team_totals','first_td','last_td'}):return None
+            or kind in {'first_td','last_td'}):return None
     target=exchange_target(snapshot,row,'Polymarket','yes')
     if not target or target.get('note'):return None
     line=target.get('line')
     if not isinstance(line,(int,float)) or not math.isfinite(line):return None
     if kind!='moneyline' and (line*2%2!=1):return None
-    if target['market']=='team_total':return None
+    team_total=target['market']=='team_total'
     spread=target['market']=='alternate_spreads'
     player=target['kind']=='player'
-    key=target['market']+('_alternate' if player else '')
+    key='team_totals' if team_total else target['market']+('_alternate' if player else '')
     side='Over' if target['compare'] in {'gt','ge'} else 'Under'
-    return dict(market_key=key,subject=target['name'] if player or spread else side,
+    return dict(market_key=key,subject=target['name'] if player or spread or team_total else side,
                 selection=target['name'] if spread else side,line=-line if spread else line,
                 group='Game' if not player else row['category'],market=row['title'],odds=None),False
 
@@ -124,7 +127,7 @@ def entries(bundle):
         for index,row in enumerate(snapshot['rows']):
             if provider in SPORTSBOOKS:
                 target=dict(row);invert=False;sides=[None]
-                if target['market_key'] not in {'alternate_spreads','alternate_totals'} and not target['market_key'].startswith('player_'):target=None
+                if target['market_key'] not in {'alternate_spreads','alternate_totals','team_totals'} and not target['market_key'].startswith('player_'):target=None
             else:
                 adapted=(kalshi_target(row,sport,teams) if provider=='Kalshi' else polymarket_target(context,row))
                 target,invert=adapted if adapted else (None,False);sides=['yes','no']
@@ -145,9 +148,10 @@ def entries(bundle):
                                     exchange_implied(row,side) if side else None)
                 except (TypeError,ValueError,OverflowError):market_implied=None
                 result.append(dict(provider=provider,index=index,side=side,target=target,invert=invert,
+                    tradable=provider in SPORTSBOOKS or tradable(row),
                     comparison=comparison(target,invert,side,provider,sport,teams),
-                    category=category,group=group,line=target.get('line') if target else row.get('line'),selection=selection_text(row) if side is None else
-                    row['title']+' - '+row[side+'_label'],implied=market_implied,
+                    category=category,group=group,line=target.get('line') if target else row.get('line'),
+                    selection=selection_text(row) if side is None else row['title']+' - '+row[side+'_label'],implied=market_implied,
                     odds=(row.get('odds') if side is None else fair_american_odds(market_implied)) if market_implied is not None else None,
                     ask=row.get(side+'_ask') if side else None,status=row.get('status','Saved quote'),
                     probability=None,model_odds=None,edge=None,method=None,
@@ -212,11 +216,14 @@ def calculate(bundle,method,player_method,game_forecast,player_forecast,*,kinds=
             # An alternate quote or its opposite exchange side can share pricing.
             key=target_key(target)
             if key is None or key not in estimates:
-                if forecast and target['market_key']=='alternate_spreads':
+                if forecast and target['market_key'] in {'alternate_spreads','team_totals'}:
                     team=forecast.diagnostics.get('team_aliases',{}).get(target['subject']) or (
                         forecast.home_team if target['subject']==source['home_team'] else
                         forecast.away_team if target['subject']==source['away_team'] else None)
-                    estimate=forecast.spread(team,target['line']) if team else None
+                    estimate=None
+                    if team:
+                        estimate=(forecast.team_total(team,target['line'],target['selection'])
+                                  if target['market_key']=='team_totals' else forecast.spread(team,target['line']))
                 else:estimate=_market_probability(target,forecast)
                 if key is not None:estimates[key]=estimate
             else:estimate=estimates[key]
@@ -228,9 +235,11 @@ def calculate(bundle,method,player_method,game_forecast,player_forecast,*,kinds=
         row.update(probability=probability,model_odds=fair_american_odds(probability),
                    edge=probability-row['implied'] if probability is not None and row['implied'] is not None else None,
                    detail='Forecast as of '+cutoff if probability is not None else 'History or this forecast target is unavailable.')
-    injuries=availability_note(*(record[0] for record in forecasts.values()))
+    sources=[record[0] for record in forecasts.values()]
+    report=from_forecasts(*sources)
+    injuries=availability_note(*sources) if not report else None
     result=dict(bundle_id=bundle['id'],method=method,player_method=player_method,rows=clean(rows),cutoff=cutoff,weighting_policy=POLICY_VERSION,
-                availability_revision=availability_revision(sport),
+                availability_revision=availability_revision(sport),injury_report=report,
                 errors=[f'{method if kind=="game" else player_method}: {record[1]}' for kind,record in forecasts.items() if record[1]]+
                        ([injuries] if injuries else []))
     if include_distributions:

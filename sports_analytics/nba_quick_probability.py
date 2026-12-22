@@ -1,14 +1,15 @@
-"""NBA FanDuel Quick Filtering only. No fitting, I/O or changes to base forecasts."""
+"""NBA FanDuel Quick Filtering labels and legacy midpoint replay helpers."""
 import math
 
 from .nba_markets import NBA_MARKETS
 
 
+FORECAST_POLICY = 'nba-forecast-v2'
+EXPLANATION = ('Filter probability uses the selected forecast, or the lowest forecast when several methods '
+               'are selected. Edge is the difference from market implied probability in percentage points.')
+
+# Older saved results and the optional audit replay use this tag.
 POLICY = 'nba-fanduel-midpoint-v1'
-EXPLANATION = ('NBA FanDuel half-point spreads, totals and player Overs use the midpoint between '
-               'the lowest model estimate and the quoted implied probability when the model is higher. '
-               'The price includes bookmaker margin. Both thresholds use the resulting probability and edge. '
-               'Individual method estimates are unchanged.')
 
 
 def supported(row):

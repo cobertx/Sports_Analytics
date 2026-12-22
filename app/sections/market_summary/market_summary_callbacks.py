@@ -12,7 +12,7 @@ from flask import has_request_context
 
 from sports_analytics.data import DataSourceError,SOURCES
 from sports_analytics.display_time import format_eastern
-from app.sections.markets.market_view import game_header
+from app.sections.markets.market_view import game_header, criteria_match
 from sports_analytics.nfl_markets import DEDICATED_SPORTSBOOKS
 from app.sections.markets.mispricing import criteria_values
 from app.sections.markets.quick_methods import game_methods,player_methods,register_controls
@@ -22,6 +22,7 @@ from sports_analytics.summary_quote_jobs import SummaryQuoteJobs
 from sports_analytics import market_summary as analysis
 from app.sections.market_summary import market_summary_view as view
 from app.sections.market_summary import summary_probability
+from app.sections.information.availability_view import injury_cards
 from app.sections.market_summary import arbitrage_view
 from app.sections.markets import prop_probability, quick_visibility
 
@@ -40,14 +41,14 @@ def quote_version(sport,game,providers):
 
 
 def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecast,pages=None,tasks=None,source_revision=None,*,
-             draftkings=None,betmgm=None,quick_jobs=None,method_revision=None):
+             draftkings=None,betmgm=None,quick_jobs=None,method_revision=None,filtered_results=None):
     register_controls(app,'summary',single='summary-game-method',player_single='summary-player-method')
     quote_jobs=SummaryQuoteJobs()
     arbitrage_view.register(app, quote_jobs)
     books={'FanDuel':markets,'DraftKings':draftkings or {},'BetMGM':betmgm or {}}
     from app.sections.market_summary.summary_filter_callbacks import register as register_quick
     quick_chart_result=register_quick(app,quote_jobs,game_forecast,player_forecast,source_revision,quick_jobs,
-                                      method_revision=method_revision)
+                                      method_revision=method_revision,filtered_results=filtered_results)
     costs={provider:{sport:view.pull_estimate(sport,provider) for sport in SOURCES} for provider in books}
     app.clientside_callback("""function(sport,saved){
         return window.dash_clientside.market_navigation.href(saved,sport,'draftkings');
@@ -177,7 +178,16 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
         const identities=new Set((catalog?.games||[]).map(game=>String(game.id)));
         const clicked=window.dash_clientside.callback_context.triggered_id;
         const mode=window.dash_clientside.market_transition.summary_mode(hash);
+        const game=window.dash_clientside.market_transition.route(hash);
         if(clicked==='market-url'&&mode!==(catalog?.mode||'summary'))return null;
+        if(game?.game&&['summary','betmgm'].includes(game.provider)){
+            if(clicked==='summary-back'){
+                window.location.hash=hash.split('?')[0];
+                return null;
+            }
+            if((clicked==='market-url'||previous==null)&&game.sport===catalog?.sport&&
+               mode===(catalog.mode||'summary')&&identities.has(game.game))return game.game;
+        }
         if(clicked?.type==='summary-game-choice'&&(clicks||[]).some(Boolean)&&identities.has(clicked.game))return clicked.game;
         if(clicked==='summary-back'||previous!=null&&!identities.has(previous))return null;
         return window.dash_clientside.no_update;
@@ -404,8 +414,9 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
                 'All providers use the earliest quote timestamp, capped at game start, to avoid using later history for older saved prices.' if models['cutoff'] else '')
         # PageTasks already owns the full result. Send a scoped reference rather
         # than retransmitting thousands of model rows on each poll and cell POST.
-        wire={key:value for key,value in models.items() if key not in {'rows','game_distributions'}} if background else models
-        return wire,[html.Span(status),*[html.P(error,className='ppp-comparison-note' if error.startswith('Game injuries:') else 'mispricing-error') for error in models['errors']]]
+        wire={key:value for key,value in models.items() if key not in {'rows','game_distributions','injury_report'}} if background else models
+        return wire,[html.Span(status),*[html.P(error,className='ppp-comparison-note' if error.startswith('Game injuries:') else 'mispricing-error') for error in models['errors']],
+                     injury_cards(models.get('injury_report'),expanded=False)]
 
     @scoped_callback(app,'market-summary',Output('summary-market-sections','children'),Output('summary-rendered','data'),
                   Input('summary-quotes','data'),State('summary-models','data'),Input('summary-category','value'),
@@ -427,8 +438,9 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
         signature=[bundle['id'],method,player_method,category,analysis.POLICY_VERSION]
         if signature==previous:raise PreventUpdate
         rows=models['rows'] if ready else analysis.clean(analysis.entries(bundle))
-        note = ('Model estimates and edge use the selected DraftKings snapshot. A dash indicates an unavailable estimate.'
-                if bundle.get('mode')=='draftkings' else
+        provider=DEDICATED_SPORTSBOOKS.get(bundle.get('mode'))
+        note = (f'Model estimates and edge use the selected {provider} snapshot. A dash indicates an unavailable estimate.'
+                if provider else
                 'Sportsbook probabilities exclude pushes. Exchange probabilities keep each binary contract’s equality outcome. '
                        'Different settlement rules can produce different estimates for similar-looking lines. The right-hand estimates use the quote '
                        'with the highest calculated edge; its provider is named below the edge. Unsupported targets remain visible without estimates.')
@@ -448,15 +460,23 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
     @app.callback(Output('summary-chart-criteria','data'),Output('summary-chart-criteria-status','children'),
                   Input('summary-chart-apply','n_clicks'),State('summary-chart-probability','value'),
                   State('summary-chart-edge','value'),State('summary-game','value'),State('sport','value'),
-                  State('workspace-page','value'),State('summary-category','value'),prevent_initial_call=True)
-    def summary_chart_criteria(clicks,probability,edge,selected,sport,page,category):
-        if not clicks or not selected or page!='market-summary' or category!='Game Lines':
+                  State('workspace-page','value'),State('summary-category','value'),State('summary-quotes','data'),
+                  prevent_initial_call=True)
+    def summary_chart_criteria(clicks,probability,edge,selected,sport,page,category,reference=None):
+        if not clicks or not selected or page!='market-summary' or category not in {'Game Lines','Player Props','Other Markets'}:
             raise PreventUpdate
         try:
             criteria=criteria_values(probability,edge)
         except ValueError as exc:
             return no_update,str(exc)
-        return dict(criteria=criteria,game_id=selected,sport=sport,applied_at=time()),''
+        return dict(criteria=criteria,game_id=selected,sport=sport,applied_at=time(),
+                    location=quick_visibility.summary_location(reference,sport)),''
+
+    def active_criteria(applied,bundle,sport,selected):
+        location=quick_visibility.summary_location(bundle,sport)
+        if applied and (applied.get('sport'),applied.get('game_id'),applied.get('location',location))==(sport,selected,location):
+            return applied
+        return {}
 
     @app.callback(Output('summary-game-probability-charts','children'),Output('summary-game-probability-charts','data-scope'),
                   Input('summary-quotes','data'),Input('summary-models','data'),
@@ -479,13 +499,13 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
         ready=analysis.current_models(models,bundle,method,player_method)
         waiting=(not model_state or model_state.get('pending') or model_state.get('bundle_id')!=bundle['id']
                  or model_state.get('method')!=method or model_state.get('player_method')!=player_method)
-        if not applied or (applied.get('sport'),applied.get('game_id'))!=(sport,selected):
-            applied={}
+        applied=active_criteria(applied,bundle,sport,selected)
         criteria=applied.get('criteria')
         quick_rows=quick_status=None
         quick_custom_criteria=False
         highlight_scope=applied.get('applied_at')
         if (quick and quick.get('job') and (quick.get('sport'),quick.get('game_id'))==(sport,selected)
+                and quick.get('location',quick_visibility.summary_location(bundle,sport))==quick_visibility.summary_location(bundle,sport)
                 and quick.get('applied_at',0)>=(highlight_scope or 0)):
             criteria=quick['criteria']
             quick_rows=[]
@@ -528,7 +548,7 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
             ranked=quick_chart_result(quick,completed,sport,('summary',location,selected),selection)
             if not ranked:
                 return show(prop_probability.message('This result is unavailable. Run Quick Filtering again.'))
-            return show(prop_probability.chart(selection['key'],ranked['player_lines'],fits=ranked.get('player_fits')))
+            return show(view.quick_player_chart(ranked,selection['key'],selection.get('methods')))
         if category!='Player Props' or selection.get('job') or selection['bundle']!=reference['id']:
             return None
         bundle=quote_jobs.resolve(reference)
@@ -545,10 +565,11 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
     cells=dict(type='summary-model-table',bundle=ALL,category=ALL,group=ALL)
     @scoped_callback(app,'market-summary',Output(cells,'data-models'),Input('summary-models','data'),
                   Input('summary-game-method','value'),Input('summary-player-method','value'),Input(cells,'data-rows'),
-                  Input('workspace-page','value'),Input('sport','value'),State('summary-quotes','data'),State('summary-game','value'),
+                  Input('workspace-page','value'),Input('sport','value'),Input('summary-chart-criteria','data'),
+                  State('summary-quotes','data'),State('summary-game','value'),
                   State(cells,'id'),
                   prevent_initial_call=False)
-    def summary_model_cells(models,method,player_method,visible,page,sport,bundle,selected,identities):
+    def summary_model_cells(models,method,player_method,visible,page,sport,applied,bundle,selected,identities):
         bundle=quote_jobs.resolve(bundle)
         # Forecast completion updates cells independently of the immediate quote view.
         if page!='market-summary' or not identities or not bundle or bundle.get('sport')!=sport or str(bundle['game']['id'])!=selected:
@@ -565,10 +586,13 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
         # redundant writes to every mounted number while the forecast runs.
         if not ready and not clear:raise PreventUpdate
         rows=models['rows'] if ready else analysis.clean(analysis.entries(bundle))
+        criteria=active_criteria(applied,bundle,sport,selected).get('criteria')
         lookup={}
         for items in view.comparison_rows(rows,'All Markets').values():
             for item in items:
                 shared=view.shared_estimate(item['quotes'])
+                if criteria and shared.get('tradable',True) and criteria_match(shared['probability'],shared['edge'],criteria):
+                    shared={**shared,'qualifies':True}
                 for row in item['quotes'].values():lookup[row['provider'],row['index'],row['side'] or '']=shared
         values=[]
         # One small update per native table. No per-cell Dash outputs/subscribers.
@@ -580,7 +604,7 @@ def register(app,schedule,markets,kalshi,polymarket,game_forecast,player_forecas
                 row=lookup.get((provider,source_index,side))
                 if row:
                     values_by_row[json.dumps([provider,source_index,side],separators=(',',':'))]=[
-                        view.markup(view.metric_values(row,metric,show_provider=bundle.get('mode')!='draftkings'))
+                        view.markup(view.metric_values(row,metric,show_provider=bundle.get('mode') not in DEDICATED_SPORTSBOOKS))
                         for metric in view.METRICS]
             values.append(json.dumps(values_by_row,separators=(',',':')))
         return values

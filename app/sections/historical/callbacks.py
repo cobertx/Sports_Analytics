@@ -4,6 +4,7 @@ from collections import OrderedDict
 import json
 from time import time
 from threading import Lock
+from uuid import uuid4
 import zlib
 from dash import Input, Output, State, ctx, dcc, html, no_update, set_props
 from dash.exceptions import PreventUpdate, MissingCallbackContextException
@@ -147,10 +148,12 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
 
     app.clientside_callback("function(page,job,sport){return page!=='historical'||!['NBA','NFL'].includes(sport)||!job?.pending;}",
         Output('career-poll','disabled'),Input('workspace-page','value'),Input('career-job','data'),Input('sport','value'))
-    app.clientside_callback("""function(page, sport, range, job) {
-        return page !== 'historical' || !['NBA', 'NFL'].includes(sport) || range !== 'all' || !job?.pending;
+    app.clientside_callback("""function(page, sport, range, job, hash) {
+        return page !== 'historical' || !['NBA', 'NFL'].includes(sport) || range !== 'all' ||
+            !job?.pending || job.route !== (hash || '') || job.sport !== sport;
     }""", Output('historical-all-poll','disabled'), Input('workspace-page','value'),
-        Input('sport','value'), Input('historical-range','value'), Input('historical-all-job','data'))
+        Input('sport','value'), Input('historical-range','value'), Input('historical-all-job','data'),
+        Input('market-url','hash'))
     app.clientside_callback("""function(figure) {
         const meta = figure?.layout?.meta, info = meta?.teammates;
         return [meta?.range_status || '', !info, info?.options || [], !info?.options?.length,
@@ -229,11 +232,35 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
         if 'matchup' not in frame:frame['matchup']=frame.team+' vs '+frame.opponent
         return frame.assign(sport='NCAAF',entity_type='player')
 
-    app.clientside_callback("function(page,pending){return page!=='historical'||!pending;}",
-        Output('historical-cache-poll','disabled'),Input('workspace-page','value'),Input('historical-cache-pending','data'))
+    # A repeating interval upstream of the chart can indefinitely postpone
+    # rendering when requests take longer than the interval. Schedule just one
+    # check at a time, and only wake the dataset loader on completion.
+    app.clientside_callback("""async function(page, route, pending, checked) {
+        const no = window.dash_clientside.no_update;
+        if (page !== 'historical' || !pending || pending.route !== (route || '')) return no;
+        const previous = checked?.id === pending.id ? checked.attempt : 0;
+        await new Promise(resolve => setTimeout(resolve, 500));
+        if (window.location.hash !== pending.route) return no;
+        return {id:pending.id, attempt:previous+1};
+    }""", Output('historical-cache-poll','data'),Input('workspace-page','value'),Input('market-url','hash'),
+        Input('historical-cache-pending','data'),Input('historical-cache-check','data'))
+
+    @app.callback(Input('historical-cache-poll','data'),State('historical-cache-pending','data'),
+                  State('workspace-page','value'),State('market-url','hash'),prevent_initial_call=True)
+    def check_history_refresh(tick, pending, page, route):
+        if (not tick or not pending or tick['id']!=pending['id'] or page!='historical'
+                or pending['route']!=(route or '')):
+            return
+        if isinstance(service,DataService) and all(service.refresh_pending(key) for key in pending['keys']):
+            set_props('historical-cache-check',{'data':tick})
+            return
+        # A finished download or failure needs one re-read. The loader derives
+        # its query from the current controls, never from an old poll response.
+        set_props('historical-cache-ready',{'data':tick})
+
     app.clientside_callback('''function(cachePending, job, page, hash, sport, kind, dataset){
         if (page !== 'historical') return 'hide';
-        if (dataset?.sport === sport && dataset.kind === kind) return 'auto';
+        if (dataset?.sport === sport && dataset.kind === kind) return 'hide';
         const scope = job?.scope;
         const careerPending = job?.pending && kind === 'player' && scope?.kind === kind &&
             scope.sport === sport && scope.route === (hash || '');
@@ -250,7 +277,7 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
                   Input("season", "value"), Input("entity-type", "value"), Input("season-type", "value"),
                   Input("college-team", "value"), Input("week", "value"), Input("workspace-page", "value"), State('dataset','data'),
                   Input('market-url','hash'),
-                  Input('historical-cache-poll','n_intervals'),
+                  Input('historical-cache-ready','data'),
                   Input('history-update-poll','n_intervals'),
                   running=[(Output("load", "disabled"), True, False), (Output("refresh", "disabled"), True, False)])
     def load_data(_load, _refresh, sport, season, kind, phase, team, week, page, previous=None,location_hash=None,_cache_tick=None,_history_tick=None):
@@ -283,9 +310,12 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
             result = service.load(query, refresh=ctx.triggered_id == "refresh",local_first=True)
         except (DataSourceError, ValueError, TypeError) as exc:
             return None, str(exc), "No dataset loaded", True,False
+        def waiting(keys):
+            return dict(id=uuid4().hex,route=location_hash or '',keys=keys) if keys else False
+
         if result.status=='loading cache':
             name=target['name'] if target else f'{sport} {kind} statistics'
-            return None,f'Loading historical data for {name}…','',True,True
+            return None,f'Loading historical data for {name}…','',True,waiting([result.key])
         summary = (f"{sport} · {season} · {phase} · {len(result.frame):,} appearances · "
                    f"{result.frame['entity_id'].nunique():,} {kind}s")
         message = f"{result.status.capitalize()} · Retrieved {format_eastern(result.fetched_at)}."
@@ -298,7 +328,7 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
         revision=getattr(result,'revision',None)
         if isinstance(revision,str) and revision:dataset['revision']=revision
         else:dataset['fetched_at']=result.fetched_at
-        pending = result.status == 'updating cache'
+        pending = [result.key] if result.status == 'updating cache' else []
         # CollegeFootballData returns one school's schedule per query. NBA and
         # NFL already include both clubs in the league dataset.
         if (sport == 'NCAAF' and matches_dataset(target, dataset) and target.get('opponent')
@@ -307,7 +337,8 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
             try:
                 other = service.load(Query(sport, query.season, kind, phase, target['opponent'], query.week),
                                      refresh=ctx.triggered_id == 'refresh', local_first=True)
-                pending |= other.status in {'loading cache', 'updating cache'}
+                if other.status in {'loading cache', 'updating cache'}:
+                    pending.append(other.key)
                 if other.status == 'loading cache':
                     message += f" Loading {target['opponent']}…"
                 else:
@@ -320,7 +351,7 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
         # Still check source freshness above, but do not rebuild every dependent
         # selector and chart just because an unchanged page was reopened.
         unchanged=previous==dataset and bool(dataset.get('revision'))
-        return no_update if unchanged else dataset, message, summary, False,pending
+        return no_update if unchanged else dataset, message, summary, False,waiting(pending)
 
     historical_frames=OrderedDict()
     historical_frames_lock=Lock()
@@ -650,7 +681,7 @@ def register(app, service, career_service, career_tasks, ncaaf_model_data, backt
                     # Start the archive alongside the first chart. PageTasks coalesces
                     # repeated requests and enforces backoff on failed reads.
                     revision,(complete,pending,error)=archive(dataset,frame,entity)
-                    job=dict(revision=revision,pending=pending)
+                    job=dict(revision=revision,pending=pending,route=location_hash or '',sport=dataset['sport'])
                     if previous_job!=job:set_props('historical-all-job',{'data':job})
                     if pending and trigger=='historical-all-poll':raise PreventUpdate
                     if complete is not None:

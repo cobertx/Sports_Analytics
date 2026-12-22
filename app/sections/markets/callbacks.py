@@ -2,7 +2,6 @@
 
 from copy import copy
 from datetime import date
-from functools import partial
 import hashlib
 import json
 from uuid import uuid4
@@ -18,7 +17,6 @@ from sports_analytics.player_history_refresh import refresh_live_history
 from sports_analytics.filter_jobs import request_key
 from sports_analytics.nba_markets import NBA_CATEGORIES
 from sports_analytics.nfl_markets import SPORTSBOOK_NAMES
-from sports_analytics.nba_quick_audit import comparable_band
 from sports_analytics import nba_quick_probability
 from sports_analytics.ncaaf_forecast_service import NCAAFMarketForecastService
 from models.season_weights import POLICY_VERSION
@@ -32,6 +30,8 @@ from app.sections.markets.mispricing import (
 from app.sections.markets import quick_filter_monitor, quick_methods, quick_visibility
 from sports_analytics.display_time import format_eastern
 from sports_analytics.availability_adjustment import note as availability_note
+from sports_analytics import injury_report
+from sports_analytics.filtered_results import completed_scan
 from sports_analytics.game_information import ADDITIONAL_INFORMATION
 from sports_analytics.ppp_service import PPPMarketService
 from sports_analytics.epa_service import EPAMarketService
@@ -46,7 +46,7 @@ from app.sections.parlay.callbacks import register as register_parlay
 
 
 def register(app, market_services, game_services, player_services, *, ncaaf_model_data,
-             availability_service, market_page_tasks, filter_jobs, filtered_results_service, draftkings_services=None):
+             availability_service, market_page_tasks, filter_jobs, filtered_results_service, data, draftkings_services=None):
     books = {'fanduel': market_services, 'draftkings': draftkings_services or {}}
     def book_service(location, sport):
         service = books[market_bookmaker(location)].get(sport)
@@ -412,10 +412,12 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
 
     def market_forecast(snapshot,method,category,calculate):
         key=forecast_identity(snapshot,method,category)
+        def display():
+            return injury_report.with_report(data,snapshot,calculate(),method=method)
         if snapshot['sport']=='NBA':
             with saved_nba_history():
-                return filter_jobs.forecast(key,calculate)
-        return filter_jobs.forecast(key,calculate)
+                return filter_jobs.forecast(key,display)
+        return filter_jobs.forecast(key,display if snapshot['sport']=='NFL' else calculate)
 
     def forecast_player_markets(snapshot,player_method,category=None):
         if player_method not in quick_methods.player_methods(snapshot['sport']):
@@ -440,8 +442,7 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
                 forecast=player_source.forecast(snapshot)
             else:
                 forecast=player_source.forecast({**snapshot,'rows':rows})
-            if player_method not in {'PTR','ILA'}:
-                forecast=availability_service.apply(snapshot,forecast,player_method)
+            forecast=availability_service.apply(snapshot,forecast,player_method)
         except (DataSourceError,OSError,ValueError) as exc:
             error=str(exc)
             if 'No saved player history.' in error:
@@ -518,9 +519,9 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
         forecasts={method:result[1] for method,result in evaluated.items()}
         ranked=quick_methods.consensus(rankings,assignments,snapshot['rows'],criteria,
             lambda item:(item['row']['market_key'],item['row']['subject'],item['row']['selection'],str(item['row']['line'])),
-            partial(consensus_rankings, nba_fanduel=nba_fanduel),prompt_criteria=request.get('prompt_criteria'))
+            consensus_rankings,prompt_criteria=request.get('prompt_criteria'))
         if nba_fanduel:
-            ranked['probability_policy'] = nba_quick_probability.POLICY
+            ranked['probability_policy'] = nba_quick_probability.FORECAST_POLICY
         if sport == 'NBA':
             prioritize_probability(ranked, criteria)
         context=[location_hash,selection]
@@ -537,15 +538,15 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
                            for notice in forecasts[method][0].diagnostics.get('source_notices',[]))
             if any('HTTP 429' in notice for notice in notices):
                 errors.append('CollegeFootballData returned HTTP 429. This scan used the saved history that was available.')
-        injuries=availability_note(*(record[0] for record in forecasts.values()))
-        if injuries:errors.append(injuries)
-        if nba_fanduel and ranked['matches'] and hasattr(filtered_results_service, 'nba_history'):
-            ranked['prior_results'] = filtered_results_service.nba_history(source, ranked, criteria)
-            for item in ranked['matches']:
-                band = comparable_band(item, ranked['prior_results'])
-                if band:
-                    item['prior_band'] = band
-        if ranked['evaluated'] or not ranked['unavailable']:
+        sources=[record[0] for record in forecasts.values()]
+        ranked['injury_report']=injury_report.from_forecasts(*sources)
+        injury_report.annotate(ranked)
+        if not ranked['injury_report']:
+            injuries=availability_note(*sources)
+            if injuries:errors.append(injuries)
+        if hasattr(filtered_results_service,'attach_history'):
+            filtered_results_service.attach_history(source,ranked,criteria,provider)
+        if completed_scan(ranked):
             if report:report(95,'Saving filtered selections')
             try:
                 filtered_results_service.save(snapshot,ranked,criteria,provider=provider,request=request)

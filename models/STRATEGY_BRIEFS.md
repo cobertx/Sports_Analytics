@@ -6,9 +6,13 @@ Each supported method and sport has a strategy brief and a sport-specific implem
 
 Use Weighted Historical Performance as a transparent benchmark for NBA player props. It estimates the player's recent level with recency and season weights, shrinks sparse estimates toward prior history, and turns forecast uncertainty into probabilities at a saved line. Assess calibration across markets and sample sizes on held-forward appearances, especially after a sustained role change.
 
+A high hit rate in prior appearances can outlast a starting role. Check the NBA roster panel before using a conditional estimate.
+
 ### Implementation
 
 Prepare NBA player-game box scores, supplement the bulk archive with reconciled recent ESPN finals, and resolve player and team identity before applying the saved quote cutoff. The shared WHP engine fits weighted production or workload estimates and uses earlier forecast errors for uncertainty. The prediction service records probabilities, fair odds, edge, inputs, and the saved snapshot identity. In backtests, each walk-forward estimate selects prior values and minutes by game time and result availability. Older appearances remain separate from the recent window. Saved NBA boards group the individual player fits into one file and keep a separate quote audit.
+
+The live NBA dashboard screens player eligibility before comparing prices. It preserves the distribution for eligible props and records the reason for withholding both sides of a line. See the shared roster rules below.
 
 ## WHP NFL
 
@@ -30,9 +34,13 @@ Prepare saved college boxes and relevant transfer data. The college adapter supp
 
 Usage & Opportunity separates team volume, player minutes and allocation, and conversion from opportunities to box-score production. Use it to diagnose whether a prop estimate changes because the expected role or conversion changes. Assess probability calibration and player workload accuracy across chronological NBA replays. Use the latest complete team totals when estimating opportunity shares. Check the last matched team game if the player has recently changed roles.
 
+A temporary increase in minutes can inflate projected shares after a starter returns. Check the NBA roster panel for withheld props.
+
 ### Implementation
 
 Build the NBA opportunity and efficiency inputs from saved team and player boxes. The model jointly samples team pools and player shares, allocates integer opportunities, and draws conversion and other rate uncertainty before settling simulated totals at the saved line. Shared scenarios preserve dependence across a player's component statistics. A replay prepares the season history once and checks availability and lookback at each tipoff. All scored players in a matchup share one joint simulation. A scan can reuse the unadjusted PGE baseline when the ordered inputs, seed and simulation settings match. Match current-season minutes to the same player and team appearances before sampling a role.
+
+The live NBA dashboard screens player eligibility before comparing prices. It preserves the distribution for eligible props and records the reason for withholding both sides of a line. See the shared roster rules below.
 
 ## UO NFL
 
@@ -54,9 +62,13 @@ The college adapter bootstraps saved team workloads and player role shares with 
 
 Opponent-Adjusted Matchup estimates changes in opportunities and efficiency after accounting for the defenses a team has previously faced. Use it to test whether an upcoming opponent moves the estimate away from a context-neutral baseline. Monitor the strength of the fitted matchup evidence and compare against WHP and UO in chronological replays. Check that recent player minutes and the opposing team’s eligible boxes cover the same part of the season.
 
+A favorable matchup does not establish playing time. Review the NBA roster check before interpreting adjusted opportunities.
+
 ### Implementation
 
 The NBA adapter supplies earlier team and player boxes to the schedule-adjusted defense and opportunity models. Actual-versus-expected component histories are constructed chronologically. Shrunk defensive effects adjust neutralized opportunities and conversion when generating simulated outcomes. The saved prediction service records the applied matchup information and final probabilities. Replays preserve the full matchup pool for the joint simulation. Repeated season weights use the ordered season years of each defense window. Each new result updates the league and offense windows in publication order. The scan can share eligible box scores with other player methods. Reconcile team minutes before selecting the role sample for the baseline and opponent adjustment.
+
+The live NBA dashboard screens player eligibility before comparing prices. It preserves the distribution for eligible props and records the reason for withholding both sides of a line. See the shared roster rules below.
 
 ## OAM NFL
 
@@ -78,9 +90,13 @@ The college path fits lagged actual-versus-expected defense components for pass 
 
 Pace & Game Environment estimates how expected possessions, game script and possible overtime alter NBA player opportunity. Use it for props sensitive to playing time and game volume. Check results against UO under the same quote cutoff and review calibration by projected pace and role. Verify that the team volume and minutes inputs include the latest eligible season before interpreting a pace change.
 
+Faster pace can raise player volume only while the player is on court. Review the NBA roster check for participation concerns.
+
 ### Implementation
 
 Fit regulation volume using lagged NBA team and opponent data, with historical duration and possession inputs. Sample paired volume and score-script scenarios, then condition player opportunity and conversion on each scenario. The saved service uses the simulated distribution to price the quote and records the settings and input fingerprint. Replay pairs team boxes once per game in each history and uses the later publication time. Prior date batches can be reused when their source rows and settings match. When the input histories and simulation settings agree, PGE can use the same baseline draws as UO. The pace scenarios still run separately. Reconcile NBA team minutes before drawing the shared usage baseline or adjusting for pace.
+
+The live NBA dashboard screens player eligibility before comparing prices. It preserves the distribution for eligible props and records the reason for withholding both sides of a line. See the shared roster rules below.
 
 ## PGE NFL
 
@@ -104,21 +120,29 @@ Check the retrieval time of the injury report. If a refresh crosses the forecast
 
 Playing-Time Rotation treats a player's minutes and chance to appear as distinct drivers of NBA prop uncertainty. Compare projected minutes and conditional prop probabilities against observed appearances. Use the model as a rotation-sensitive alternative when recent team boxes support stable estimates of role. Check the latest complete rotation date. An older rotation can overstate a current reserve’s minutes.
 
+The live dashboard withholds a prop when the player appears in fewer than half of rotation draws or the NBA roster check flags the role.
+
 ### Implementation
 
 Sample complete historical team rotations, normalize recorded overtime and reallocate the 240 regulation minutes under per-player caps. Scale each player's shares with sampled minutes and allocate integer team event pools. Report participation and conditional minutes separately from the prop's win, loss, and push probabilities. Backtests prepare the season history once, then resolve rosters at each tipoff and share the matchup simulation across scored appearances. A scan can reuse eligible NBA player and team boxes while fitting its own rotations at the snapshot cutoff. Use both teams’ published player totals to recover missing team minutes before selecting the rotation window. Resolve corrected reports by player and club, using the Eastern game date for expected returns.
+
+The live NBA dashboard screens player eligibility before comparing prices. It preserves the distribution for eligible props and records the reason for withholding both sides of a line. See the shared roster rules below.
 
 ## ILA NBA
 
 Injury & Lineup Adjustment evaluates NBA player-prop sensitivity to teammates being available, absent or limited. Use timestamped evidence and review the weight of matching role samples. Compare alternative documented scenarios and inspect participation separately from conditional prop probabilities. Check recent rotation coverage and the date of each absence before comparing lineup scenarios.
 
+Compare saved lineup scenarios with current roster evidence. The live dashboard withholds props for flagged roles and participation below half of simulated paths.
+
 ### Implementation
 
 Resolve the latest eligible timestamped injury packet and an optional saved lineup scenario at the quote cutoff. Build feasible 240-minute rotations, infer role and shooting changes from historical teammate-presence cohorts, and shrink sparse evidence toward pooled rates. Save source timestamps, matched role weight, participation and minutes estimates for replay. Replay can reuse the season box scores while selecting injury evidence and lineup scenarios separately for each matchup cutoff. During Quick Filtering, ILA can share eligible boxes with PTR while applying its own lineup evidence and role adjustments. Use reconciled NBA team minutes before sampling lineup rotations. Resolve ESPN club codes and the latest unambiguous status at retrieval, and compare return dates against the Eastern game date.
 
+The live NBA dashboard screens player eligibility before comparing prices. It preserves the distribution for eligible props and records the reason for withholding both sides of a line. See the shared roster rules below.
+
 ## PPP NBA
 
-NBA FanDuel Quick Filtering compares the lowest selected estimate with the saved price on half-point game lines and player Overs. A positive difference is halved before testing the probability and edge. Individual model outputs remain available. Assess calibration across games because many thresholds can depend on one score.
+NBA FanDuel Quick Filtering and Market Summary use the lowest selected forecast directly. Edge is the full difference between that forecast and the market implied probability. Each selected method must clear both thresholds. Assess calibration across games because many thresholds can depend on one score.
 
 Forecast NBA matchups by combining scoring efficiency per possession with a common possession forecast. Inspect whether a projected total reflects pace, efficiency, or both. Evaluate score, margin and total calibration on earlier-held-out NBA games, including integer spread and total pushes.
 

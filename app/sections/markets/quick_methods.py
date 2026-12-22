@@ -75,7 +75,7 @@ def register_controls(app, prefix, *, single=None, player_single=None):
         ('player',player_options,PLAYER_METHODS,player_single,'WHP'),
     ]:
         options_id=prefix+'-quick-'+kind+'-methods'
-        labels={'detailed':True} if kind=='player' and prefix!='summary' else {}
+        labels={'detailed':True} if kind=='player' else {}
         app.clientside_callback(start(options,**labels)+'''
             const common='''+json.dumps(common)+''';
             const all=!Array.isArray(previous)||common.every(method=>previous.includes(method));

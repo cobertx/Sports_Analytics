@@ -28,12 +28,14 @@ def finite(value):
 
 def fanduel_target(snapshot,row):
     key=row['market_key'];sport=snapshot.get('sport','NFL');player=key.startswith('player_')
-    name=row['subject'] if player or key in {'alternate_spreads','spreads','h2h','moneyline'} else snapshot.get('home_team')
+    name=row['subject'] if player or key in {'alternate_spreads','spreads','h2h','moneyline','team_totals'} else snapshot.get('home_team')
     if not name:return None
     target=dict(sport=sport,kind='player' if player else 'team',name=name,market=key)
     line=row.get('line');selection=row.get('selection')
     if key in {'alternate_spreads','spreads'} and finite(line):target.update(line=-line,compare='gt',push=True)
     elif key in {'h2h','moneyline'}:target.update(market='alternate_spreads',line=0,compare='gt',push=False)
+    elif key=='team_totals' and finite(line) and selection in {'Over','Under'}:
+        target.update(market='team_total',line=line,compare='gt' if selection=='Over' else 'lt',push=True)
     elif key=='player_anytime_td':target.update(line=1,compare='lt' if selection=='No' else 'ge',push=False)
     elif key in {'player_1st_td','player_last_td'}:
         target['note']='Scorer-order history is unavailable; touchdown counts are a reference only. No prompt hit rate is calculated.'
@@ -148,7 +150,9 @@ def button(snapshot,row,provider='FanDuel',side='yes'):
     if target and provider=='DraftKings' and str(snapshot.get('game_id','')).isdigit():
         target={**target,'origin':f"#{target['sport'].lower()}-draftkings-game-{snapshot['game_id']}"}
     elif target and provider in DEDICATED_SPORTSBOOKS.values():
-        target={**target,'origin':f"#{target['sport'].lower()}-{provider.lower()}-market"}
+        game_id=str(snapshot.get('game_id',''))
+        suffix=f'?game={game_id}' if game_id.isdigit() else ''
+        target={**target,'origin':f"#{target['sport'].lower()}-{provider.lower()}-market{suffix}"}
     if not target:
         return html.Button('Historical Data',className='market-history-button',disabled=True,
                            title='An exact historical statistic for this prompt is not connected.')

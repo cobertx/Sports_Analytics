@@ -11,6 +11,39 @@ from sports_analytics.nba_quick_audit import POLICY_VERSION, score, settle
 
 
 class AuditChecks(TestCase):
+    def test_forecast_replay_restores_full_edge_before_thresholds_without_rewriting(self):
+        from sports_analytics.nba_quick_probability import POLICY
+        from sports_analytics.nba_quick_audit import replay_forecasts, select
+        rows = pd.DataFrame(dict(game=['1','2','3'], market=['Points']*3, selection=['Player 3+']*3,
+                                 probability=[.80,.81,.80], implied=[.76]*3, edge=[.04,.05,.04],
+                                 raw_probability=[.84,None,None], policy=[POLICY,'original',POLICY], won=[1,0,1]))
+        restored = replay_forecasts(rows)
+        pd.testing.assert_frame_equal(restored,replay_forecasts(restored))
+        settled,_ = select(restored,{},probability=.80,edge=.05)
+        self.assertEqual(settled.game.tolist(),['1'])
+        self.assertAlmostEqual(settled.iloc[0].probability,.84)
+        self.assertAlmostEqual(settled.iloc[0].edge,.08)
+        self.assertEqual(rows.iloc[0].probability,.80)
+
+    def test_normalized_targets_preserve_team_side_and_player_stat_combinations(self):
+        from models.Player_Stats.Weighted_Historical_Performance.historical_data import identity_name
+        teams={'Boston Celtics':100,'Chicago Bulls':102}
+        players={identity_name('Test Player'):[dict(min=12,pts=20,ast=6,reb=2)]}
+        def result(market,subject,line,direction='Over',opposite=False):
+            target=dict(market_key=market,subject=subject,line=line,selection=direction,opposite=opposite)
+            return settle(dict(target=target),teams,players)
+        self.assertTrue(result('alternate_spreads','Boston Celtics',2.5))
+        self.assertIsNone(result('alternate_spreads','Boston Celtics',2))
+        self.assertFalse(result('team_totals','Chicago Bulls',101.5,'Under'))
+        self.assertTrue(result('team_totals','Chicago Bulls',101.5,'Under',True))
+        self.assertIsNone(result('team_totals','Unknown',50.5))
+        self.assertTrue(result('player_points_rebounds_assists_alternate','Test Player',27.5))
+        self.assertFalse(result('player_assists','Test Player',5.5,opposite=True))
+        self.assertIsNone(result('player_blocks','Test Player',1.5))
+        self.assertIsNone(result('player_points','Test Player',20))
+        players[identity_name('Test Player')][0]['min']=0
+        self.assertIsNone(result('player_points','Test Player',19.5))
+
     def test_price_replay_is_idempotent_and_bands_weight_each_game_once(self):
         from sports_analytics.nba_quick_probability import POLICY
         from sports_analytics.nba_quick_audit import replay_adjustment, _bands, probability_band
@@ -23,6 +56,28 @@ class AuditChecks(TestCase):
         self.assertAlmostEqual(repriced.probability.iloc[0],.82)
         self.assertEqual(_bands(repriced)[80],dict(lower=80,games=2,lines=4,per_game=.5))
         self.assertEqual([probability_band(p) for p in [.7999,.8,.85,1]],[75,80,85,95])
+
+    def test_legacy_kalshi_labels_require_exact_market_side_and_team(self):
+        from sports_analytics.nba_quick_audit import archived_kalshi_target, settle_target
+        teams={'Boston Celtics':100,'Chicago Bulls':102}
+        players={'test player':[dict(min=30,fg3m=2)]}
+        def grade(market,label,side='Yes',category='Game Lines',clubs=teams):
+            match=dict(market='Boston vs Chicago: '+market,selection=label,direction=side,category=category)
+            target=archived_kalshi_target(match,clubs)
+            return settle_target(target,clubs,players) if target else None
+        self.assertFalse(grade('Total Points','Full Game: Over 201.5 points scored','No'))
+        self.assertTrue(grade('Team Total','Chicago over 101.5 points scored'))
+        self.assertFalse(grade('Spread','Chicago wins by over 2.5 points'))
+        self.assertTrue(grade('Threes','Test Player: 2+ threes','Yes','Player Props'))
+        self.assertFalse(grade('Threes','Test Player: 2+ threes','No','Player Props'))
+        self.assertTrue(grade('Threes','Test Player: 2+ threes — Test Player: 2+','Yes','Player Props'))
+        self.assertIsNone(grade('Threes','Test Player: 2+ threes — Test Player: 3+','Yes','Player Props'))
+        self.assertTrue(grade('Total Points','Full Game: Over 201.5 points scored — Over 201.5 points'))
+        self.assertIsNone(grade('Threes','Test Player: 2+ threes',None,'Player Props'))
+        self.assertIsNone(grade('Assists','Test Player: 2+ threes','Yes','Player Props'))
+        self.assertIsNone(grade('Total Points','First Half: Over 99.5 points scored'))
+        self.assertIsNone(grade('Spread','Los Angeles wins by over 2.5 points',
+                                clubs={'Los Angeles Lakers':101,'Los Angeles Clippers':100}))
 
     def test_game_lines_and_pushes(self):
         teams = {'Boston Celtics': 100, 'Chicago Bulls': 102}

@@ -157,7 +157,11 @@ main { max-width: 1600px; margin: auto; padding: 34px 4% 20px; }
 .nba-prior-rates > div { display: grid; gap: 3px; border-left: 2px solid var(--accent); padding-left: 12px; font-variant-numeric: tabular-nums; }
 .nba-prior-rates span { font-size: 16px; font-weight: 600; }
 .nba-prior-rates small { color: var(--muted); font-size: 12px; }
-.mispricing-table .nba-band-rate { display: block; max-width: 22ch; margin-top: 4px; color: var(--muted); font-size: 12px; font-weight: 400; white-space: normal; line-height: 1.4; }
+.mispricing-table .filter-midpoint, .summary-quick-table .filter-midpoint {
+  display: block; margin-top: var(--space-1); max-width: 22ch; white-space: normal;
+  color: var(--warning); font-size: 12px; line-height: 1.4; font-weight: 500;
+}
+:is(.mispricing-table,.summary-quick-table) .nba-band-rate { display: block; max-width: 22ch; margin-top: 4px; color: var(--muted); font-size: 12px; font-weight: 400; white-space: normal; line-height: 1.4; }
 .mispricing-table-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; }
 .mispricing-top .mispricing-table-scroll { border-color: var(--accent); }
 .mispricing-table { border-collapse: collapse; width: 100%; min-width: 900px; font-size: 12px; }
@@ -280,3 +284,38 @@ footer { color: var(--muted); font-size: 10px; margin-top: 30px; border-top: 1px
 .quick-defaults h4 { margin-bottom: 12px; }
 .quick-default-actions { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; margin-top: 14px; }
 .quick-default-actions label { display: flex; align-items: center; gap: 7px; }
+.app-shell .quick-default-actions label { color: var(--text); cursor: pointer; }
+.quick-ranking .mispricing-edge { font-weight: 700; }
+.quick-ranking tbody th[scope="row"] { background: transparent; color: var(--text); font-weight: 500; }
+.quick-ranking th[scope="row"] { overflow-wrap: anywhere; }
+@media (max-width: 800px) {
+  .app-shell table.quick-ranking, .quick-ranking tbody { display: block; min-width: 0; width: 100%; }
+  .quick-ranking thead {
+    position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%);
+  }
+  .quick-ranking tbody tr {
+    display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); align-items: start;
+    gap: 12px; padding: 16px; background: var(--panel); border-bottom: 1px solid var(--line);
+  }
+  .app-shell .quick-ranking tbody tr > :is(th,td) {
+    display: block; min-width: 0; max-width: none; padding: 0; border: 0; grid-column: span 3;
+    text-align: left; font-size: 14px; overflow-wrap: anywhere;
+  }
+  .app-shell .quick-ranking tbody tr > td:first-child { grid-column: 1; color: var(--accent); font-weight: 700; }
+  .app-shell .quick-ranking tbody tr > td:first-child:not([colspan])::before { content: "#"; }
+  .app-shell .quick-ranking tbody tr > th { grid-column: 2/-1; font-weight: 600; }
+  .app-shell .quick-ranking tbody tr > td:nth-child(3) { grid-column: 1/-1; color: var(--muted); font-size: 12px; }
+  .app-shell .quick-ranking tbody tr > td.quick-method-values,
+  .app-shell .quick-ranking tbody tr > td[colspan] { grid-column: 1/-1; white-space: normal; }
+  .app-shell .quick-ranking tbody tr > td.quick-method-values { order: 2; }
+  .quick-ranking td[data-label]::before {
+    content: attr(data-label); display: block; color: var(--muted); font-weight: 500; margin-bottom: 3px; font-size: 12px;
+  }
+  .app-shell .quick-ranking tbody tr > td:nth-child(7) { grid-column: 1/-1; color: var(--accent); font-size: 18px; }
+  .quick-ranking .market-line-actions { flex-wrap: wrap; }
+  .quick-ranking .nba-band-rate { max-width: none; }
+}
+@media (max-width: 480px) {
+  .quick-default-actions .quick-filter-button { width: 100%; }
+  .quick-prompt-thresholds { grid-template-columns: minmax(0,1fr); }
+}
