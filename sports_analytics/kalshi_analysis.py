@@ -17,15 +17,16 @@ from app.sections.markets import quick_methods
 from app.sections.markets.prop_probability import stored_fit
 
 FILTER = 'Mispricing Filter'
-ADAPTER_VERSION = 4
+ADAPTER_VERSION = 5
 NBA_STATS = {'PTS':'points','REB':'rebounds','AST':'assists','3PT':'threes','STL':'steals',
              'BLK':'blocks','PRA':'points_rebounds_assists','PR':'points_rebounds',
-             'PA':'points_assists','RA':'rebounds_assists'}
+             'PA':'points_assists','RA':'rebounds_assists','TOV':'turnovers'}
 FOOTBALL_STATS = {'PASSYDS':'pass_yds','PASSATT':'pass_attempts','PASSCOMP':'pass_completions',
-                  'PASSTD':'pass_tds','PASSINT':'pass_interceptions','RUSHYDS':'rush_yds',
+                  'PASSTD':'pass_tds','PASSTDS':'pass_tds','PASSINT':'pass_interceptions','RUSHYDS':'rush_yds',
+                  'RSHTDS':'rush_tds','RSHTD':'rush_tds','RECTDS':'reception_tds','RECTD':'reception_tds',
                   'RSHYDS':'rush_yds','RSHATT':'rush_attempts','RUSHATT':'rush_attempts',
                   'RECYDS':'reception_yds','REC':'receptions','RECEPTIONS':'receptions',
-                  'RRYDS':'rush_yds','TD':'tds'}
+                  'TD':'tds'}
 
 
 def definition(row):
@@ -171,9 +172,15 @@ def adapter(row, sport, teams):
     # event title. Older snapshots used a player-specific event title.
     event=row.get('event_title','')
     subject=player_subject(row)
-    if not subject:return None
+    if not subject or re.search(r'\b(?:and|or|with)\b|[&+/]',subject,re.I):return None
     # Exclude conditional/period targets which the full-game player models do not cover.
-    if re.search(r'\b(first|last|quarter|half|combined|each|double.double|triple.double)\b',event+' '+title,re.I):return None
+    if re.search(r'\b(first|last|quarter|half|each|double.double|triple.double)\b',event+' '+title,re.I):return None
+    if re.search(r'\bcombined\b',event+' '+title,re.I):
+        # "Player: 15+ combined points, rebounds, and assists" is one PRA
+        # target. A shared total for several players is a different outcome.
+        if sport!='NBA' or family not in {'PRA','PR','PA','RA'}:return None
+        detail=re.fullmatch(re.escape(subject)+r':\s*\d+\+\s+combined\s+(.+)',title,re.I)
+        if not detail or re.findall(r'\b(?!and\b)[a-z]+\b',detail[1].lower())!=stat.split('_'):return None
     return dict(base,group=row['category'],market_key='player_'+stat+'_alternate',subject=subject,selection=side,line=line),False
 
 
@@ -210,7 +217,7 @@ def calculate(game, snapshot, selected, method, player_method, game_forecast, pl
         pf,error,record=player_forecast({**source,'rows':player_rows},player_method)
         if error:errors.append(f'{player_method}: {error}')
         history['player']=record.get('latest_date')
-    report=from_forecasts(gf,pf)
+    report=latest(old.get('injury_report'),from_forecasts(gf,pf))
     message=availability_note(gf,pf) if not report else None
     if message:errors.append(message)
     distributions=old.get('game_distributions',{});distribution_errors=old.get('distribution_errors',[])

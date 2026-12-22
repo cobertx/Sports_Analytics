@@ -103,12 +103,12 @@ class KalshiLadderChecks(TestCase):
         self.fixture.client.json.side_effect=None
         self.fixture.client.json.return_value=dict(events=[],cursor='')
         failed=self.fixture.service.quotes(self.game,refresh=True)
-        self.assertEqual(failed['rows'],original['rows'])
+        self.assertEqual(failed['rows'],[dict(row,quote_stale=True,quote_fetched_at=original['fetched_at']) for row in original['rows']])
         self.assertEqual(failed['fetched_at'],original['fetched_at'])
         self.assertIn('omitted',str(failed['notices']))
         self.fixture.client.json.return_value=dict(events=[dict(event_ticker=t,markets=[]) for t in (GAME,SPREAD)],cursor='')
         failed=self.fixture.service.quotes(self.game,refresh=True)
-        self.assertEqual(failed['rows'],original['rows'])
+        self.assertEqual(failed['rows'],[dict(row,quote_stale=True,quote_fetched_at=original['fetched_at']) for row in original['rows']])
         self.assertIn('empty contract list',str(failed['notices']))
 
     def test_stale_markers_patch_rows_and_exports_then_clear_on_recovery(self):

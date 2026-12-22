@@ -1,4 +1,17 @@
 .kalshi-page { gap: 22px; min-width: 0; }
+#kalshi-page { grid-template-columns: minmax(0,1fr); }
+#kalshi-page > *, #kalshi-detail .field { min-width: 0; }
+#kalshi-detail .market-category-tabs { max-width: 100%; }
+#kalshi-detail .detail-page-actions { flex-wrap: wrap; gap: 12px; }
+#kalshi-detail .kalshi-detail-controls { grid-template-columns: minmax(0,2fr) minmax(0,1fr); }
+@media (max-width: 700px) {
+  #kalshi-detail .kalshi-detail-controls { grid-template-columns: minmax(0,1fr); gap: 4px; }
+  #kalshi-detail .matchup-team, #kalshi-detail .matchup-start { min-width: 0; flex: 1 1 0; }
+  #kalshi-detail .matchup-start { flex-grow: 1.4; }
+  #kalshi-detail .matchup-start strong { white-space: normal; }
+  #kalshi-detail .kalshi-pull-actions { width: 100%; }
+  #kalshi-detail .kalshi-pull-actions button { flex: 1 1 122px; }
+}
 .exchange-update-status { position: relative; display: grid; gap: 4px; margin: 8px 0; }
 .exchange-update-status .exchange-update-line {
   block-size: 36px; line-height: 22px; margin: 0; padding: 6px 10px;
@@ -17,6 +30,20 @@
 .kalshi-game-card h3 { margin: 16px 0 10px; font-size: 20px; }
 .kalshi-game-card .game-card-footer { margin-top: 22px; }
 .kalshi-game-card .game-card-footer small { color: var(--muted); font-size: 11px; }
+.kalshi-game-card .kalshi-card-actions { margin-top: 12px; align-items: center; }
+.kalshi-card-actions small { flex: 1 1 120px; overflow-wrap: anywhere; }
+.kalshi-venue { display: block; margin-top: 12px; color: var(--muted); }
+.kalshi-pull-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+#kalshi-detail:has(.market-info-tab-selected,.market-filter-tab-selected) #kalshi-pull,
+#kalshi-game-pull-status:empty, #kalshi-game-conditions:empty { display: none; }
+#kalshi-game-pull-status { overflow-wrap: anywhere; }
+#kalshi-page:has(#kalshi-slip:not([hidden])) { padding-bottom: 66px; }
+#kalshi-slip[hidden] { display: none; }
+#kalshi-slip-heading { cursor: pointer; gap: 10px; padding: 0 16px; font-size: 14px; }
+#kalshi-slip[open] .parlay-chevron { transform: rotate(180deg); }
+#kalshi-slip-lines { padding: 0 16px; overflow-wrap: anywhere; }
+#kalshi-slip .parlay-footer { display: flex; gap: 12px; align-items: center; }
+#kalshi-slip .parlay-footer button { flex-shrink: 0; }
 .kalshi-matchup-header > .market-link { display: block; width: fit-content; margin: 0 auto 18px; }
 .kalshi-market-lines { overflow-x: auto; }
 .kalshi-market .kalshi-price { width: 82px; }

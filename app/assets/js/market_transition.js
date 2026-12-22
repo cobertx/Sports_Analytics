@@ -60,7 +60,7 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
       guards[provider+'Results']=[provider,hash,selection,category,view,quotes];
       const route=window.dash_clientside.market_transition.route(hash);
       const base='sportsbook-view kalshi-sportsbook';
-      if(!route||route.provider!==provider||!route.game||category==='Mispricing Filter')return base;
+      if(!route||route.provider!==provider||!route.game||['Mispricing Filter','Additional Information'].includes(category))return base;
       const matching=view?.context?.[0]===route.sport&&String(view?.context?.[1])===route.game&&view?.context?.[2]===category&&view?.view_scope?.[0]===selection;
       const q=quotes?.sport===route.sport&&String(quotes?.game_id)===route.game&&quotes?.category===category&&
         (quotes?.selection===undefined||quotes.selection===selection);
@@ -226,12 +226,13 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
       const exchangeView=route.provider==='kalshi'?kalshiView:polyView;
       const exchangeCategory=route.provider==='kalshi'?kalshiCategory:polyCategory;
       const q=status?.[route.provider],quoteMatches=q?.sport===sport&&String(q.id)===route.game&&q.category===exchangeCategory;
-      const exchangeStale=ready&&route.game&&['kalshi','polymarket'].includes(route.provider)&&exchangeCategory!=='Mispricing Filter'&&
+      const quoteTab=!['Mispricing Filter','Additional Information'].includes(exchangeCategory);
+      const exchangeStale=ready&&route.game&&['kalshi','polymarket'].includes(route.provider)&&quoteTab&&
         (exchangeView?.context?.[0]!==sport||String(exchangeView?.context?.[1])!==route.game||exchangeView?.context?.[2]!==exchangeCategory||
           route.provider==='kalshi'&&kalshiSnapshot!==undefined&&exchangeView?.view_scope?.[0]!==kalshiSnapshot||
           route.provider==='polymarket'&&polySnapshot!==undefined&&exchangeView?.view_scope?.[0]!==polySnapshot||quoteMatches&&q.updating&&!q.has_rows);
       const models=status?.models;
-      const exchangeModelStale=ready&&!exchangeStale&&route.provider==='kalshi'&&exchangeCategory!=='Mispricing Filter'&&
+      const exchangeModelStale=ready&&!exchangeStale&&route.provider==='kalshi'&&quoteTab&&
         (exchangeView?.view_scope?.[1]!==kalshiMethod||exchangeView?.view_scope?.[2]!==kalshiPlayerMethod||
          status!==undefined&&(!models||models[0]!==sport||String(models[1])!==route.game||models[8]!==kalshiSnapshot||models[9]!==kalshiMethod||models[10]!==kalshiPlayerMethod));
       const updating=ready&&!exchangeStale&&quoteMatches&&q.updating;
@@ -250,6 +251,18 @@ window.dash_clientside = Object.assign({},window.dash_clientside,{
 
 // A normal clientside callback can wait behind its data inputs. Handle the URL
 // immediately; the registered callback reconciles visibility as stores arrive.
+// A category click precedes the server callbacks that supply the next
+// signature. Hide the old ladder immediately until quote_guard reconciles it.
+if(typeof document!=='undefined')document.addEventListener?.('click',event=>{
+  const tab=event.target.closest?.('#kalshi-category-parent .market-category-tab');
+  if(!tab||tab.classList.contains('selected'))return;
+  const state=guards.kalshiResults?.slice();
+  if(!state||!window.dash_clientside?.set_props)return;
+  state[3]=tab.textContent.trim();
+  const className=window.dash_clientside.market_transition.quote_guard(...state);
+  if(typeof className==='string')window.dash_clientside.set_props('kalshi-detail',{className});
+},true);
+
 window.addEventListener('hashchange',()=>{
   const api=window.dash_clientside;
   if(!api?.set_props)return;

@@ -8,7 +8,7 @@ from dash.exceptions import PreventUpdate
 
 from sports_analytics.data import DataSourceError
 from sports_analytics.display_time import format_eastern
-from sports_analytics.kalshi import CATEGORIES
+from sports_analytics.kalshi import ALL_MARKETS, GAME_ARCHIVE, NBA_TABS, CATEGORIES
 from sports_analytics.injury_report import annotate
 from sports_analytics.filtered_results import completed_scan
 from sports_analytics.kalshi_analysis import FILTER,identity,quick_scope,model_matches,definition,calculate,decorate,rank,quick_calculate,prompt_targets
@@ -72,7 +72,11 @@ def results(snapshot, ranked, criteria, models):
 def filter_snapshot(service,game,selected,pull=False,*,current=False):
     if selected!='live':
         # Saved prices remain immutable; never mix them with live categories.
-        found=next((category for category in CATEGORIES if selected in service.history(game,category)),None)
+        if isinstance(selected,str) and selected.startswith(GAME_ARCHIVE):
+            snapshot=service.saved(game,ALL_MARKETS,selected.removeprefix(GAME_ARCHIVE))
+            return snapshot, f"Applied to {len(snapshot['rows'])} archived contracts across the saved game. No live quotes used."
+        groups=CATEGORIES+list(NBA_TABS) if game['sport']=='NBA' else CATEGORIES
+        found=next((category for category in groups if selected in service.history(game,category)),None)
         if not found:raise ValueError('The selected saved snapshot is unavailable.')
         return service.saved(game,found,selected),'Applied to the selected saved category only. Select Live quotes to scan all categories.'
     # An explicit scan runs in a worker. Resolve its quotes there, rather than
@@ -88,6 +92,19 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
              method_revision=None):
     jobs=jobs or FilterJobs()
     quick_methods.register_controls(app,'kalshi',single='kalshi-game-method',player_single='kalshi-player-method')
+    app.clientside_callback("""function(models,game,selected,method,player){
+        const c=models?.context;
+        const current=game && c && game.sport===c[0] && game.id===c[1] && game.start===c[2]
+            && selected===c[8] && method===c[9] && player===c[10];
+        const date=kind=>{
+            if(!current)return 'Not calculated yet';
+            return models.history?.[kind] || (models.pending ? 'Calculating…' : 'Unavailable for this selection');
+        };
+        return ['Latest historical game used · '+date('game'),
+                'Latest historical performance used · '+date('player')];
+    }""",Output('kalshi-game-forecast-history','children'),Output('kalshi-player-forecast-history','children'),
+        Input('kalshi-models','data'),Input('kalshi-context','data'),Input('kalshi-snapshot','value'),
+        Input('kalshi-game-method','value'),Input('kalshi-player-method','value'))
     prompt_fields,threshold_fields=quick_methods.pattern_fields('kalshi')
 
     @scoped_callback(app,'kalshi',Output('kalshi-quick-prompts','children'),Input('kalshi-quick-prompts-panel','open'),
@@ -115,7 +132,7 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
             snapshot=scan['snapshot']
         if not snapshot or (snapshot['sport'],snapshot['game_id'])!=(game['sport'],game['id']):raise PreventUpdate
         if not snapshot['rows'] and snapshot.get('updating'):raise PreventUpdate
-        if category!=FILTER and snapshot['category']!=category:raise PreventUpdate
+        if category!=FILTER and (snapshot['category']!=category or snapshot.get('selection',selected)!=selected):raise PreventUpdate
         if method not in quick_methods.game_methods(game['sport']) or player_method not in quick_methods.player_methods(game['sport']):raise PreventUpdate
         before=previous
         context=identity(game,selected,method,player_method)
@@ -226,11 +243,16 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
                 route(location)!=(game['sport'],game['id']) or selection.get('snapshot')!=selected):
             return None
         context=[game['sport'],game['id'],category]
-        if selection.get('context')!=context or [snapshot['sport'],snapshot['game_id'],snapshot['category']]!=context:
+        if (snapshot.get('selection',selected)!=selected or selection.get('context')!=context
+                or [snapshot['sport'],snapshot['game_id'],snapshot['category']]!=context):
             return None
         shown=decorate(snapshot,game,selected,method,player_method,models)
         waiting=not model_matches(models,game,selected,method,player_method) or models.get('pending')
-        fits={player_method:models.get('player_fits',{}).get(category)} if not waiting else None
+        fits=None
+        if not waiting:
+            saved=models.get('player_fits',{})
+            fits={player_method:saved.get(category) or (saved.get('Player Props') if category in NBA_TABS else None)
+                  or saved.get(ALL_MARKETS)}
         content=prop_probability.chart(selection['key'],prop_lines(shown['rows'],game['sport']),waiting=waiting,fits=fits)
         return prop_probability.clicked(content,selection)
 
@@ -243,6 +265,7 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
     def kalshi_model_rows(models,criteria,method,player_method,selected,identities,snapshot,game,category,page,location_hash,table_open,view_state=None):
         # Update only existing rows after forecasts finish, preserving accordions.
         if (page!='kalshi' or not game or not snapshot or category==FILTER or not identities
+                or snapshot.get('selection',selected)!=selected
                 or route(location_hash)!=(game['sport'],game['id'])
                 or (snapshot['sport'],snapshot['game_id'],snapshot['category'])!=(game['sport'],game['id'],category)):
             raise PreventUpdate
@@ -284,7 +307,7 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
             criteria=criteria_values(probability,edge)
             pull=ctx.triggered_id=='kalshi-pull'
             if pull:selected='live'
-            snapshot,status=filter_snapshot(service,game,selected,pull)
+            snapshot,status=filter_snapshot(service,game,selected,pull,current=True)
             return dict(snapshot=snapshot,selection=selected,sequence=[applies,pulls]),criteria,quick_visibility.status(status,location,selected)
         except (DataSourceError,OSError,ValueError,TypeError) as exc:
             return no_update,no_update,quick_visibility.status(str(exc)+' Previous criteria and results remain applied.',location,selected)
@@ -313,6 +336,8 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
             for item in ranked['matches']:
                 item['target']=targets.get(item['row']['ticker'])
             annotate(ranked)
+            if hasattr(filtered_results,'attach_history'):
+                filtered_results.attach_history(snapshot,ranked,criteria,'Kalshi',start=game.get('start'))
         return in_scope(results(displayed,ranked,criteria,models))
 
     app.clientside_callback("""function(clicks,category,selected){

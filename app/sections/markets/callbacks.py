@@ -71,14 +71,16 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
     }""", Output('market-bookmaker','data'), Input('market-url','hash'), State('market-bookmaker','data'))
 
     detail_labels = {f'#{market_prefix(sport, book)}-game-': (*sportsbook_labels(sport, book),
-                     "Get free lines" if book == "draftkings" else "Pull Live Markets", full_market_label(sport))
+                     "Get free lines" if book == "draftkings" else "Pull Live Markets", full_market_label(sport),
+                     (sport, book) != ("NBA", "fanduel"))
                      for sport in market_services for book in books}
     app.clientside_callback('''function(hash){
         const labels='''+json.dumps(detail_labels)+''';
         const prefix=(hash||'').replace(/[0-9]+$/, '');
         return labels[prefix]||labels['#nfl-game-'];
     }''',Output('market-back-link','href'),Output('market-detail-credit','children'),
-        Output('market-detail-pull','children'),Output('market-detail-full','children'),Input('market-url','hash'))
+        Output('market-detail-pull','children'),Output('market-detail-full','children'),
+        Output('market-detail-free','hidden'),Input('market-url','hash'))
 
     quick_methods.register_controls(app,'market')
     app.clientside_callback('''function(hash,previous,saved){const no=window.dash_clientside.no_update;
@@ -129,7 +131,7 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
         snapshots = service.snapshot_options(game_id) if hasattr(type(service), "snapshot_options") else service.history(game_id)
         def snapshot_label(item):
             stamp = format_eastern(item["pulled_at"])
-            if bookmaker != "draftkings":
+            if bookmaker != "draftkings" and item.get("source") != PUBLIC_SOURCE:
                 return stamp
             return stamp + (" · Free game lines" if item.get("source") == PUBLIC_SOURCE else " · Full markets")
 
@@ -165,16 +167,20 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
 
     @app.callback(Output("market-refresh-signal", "data"),
                   Input("market-detail-pull", "n_clicks"), Input("market-detail-full", "n_clicks"),
+                  Input("market-detail-free", "n_clicks"),
                   State("market-detail-context", "data"), State("market-url", "hash"),
                   State("sport", "value"), State("workspace-page", "value"), prevent_initial_call=True,
-                  running=[(Output(button, "disabled"), True, False) for button in ("market-detail-pull", "market-detail-full")])
-    def pull_game_detail(clicks, full_clicks, game, location_hash, sport, page):
+                  running=[(Output(button, "disabled"), True, False) for button in ("market-detail-pull", "market-detail-full", "market-detail-free")])
+    def pull_game_detail(clicks, full_clicks, free_clicks, game, location_hash, sport, page):
         game_id = market_game_id(location_hash)
         full = bool(full_clicks) and ctx.triggered_id == "market-detail-full"
-        if (not clicks and not full) or sport not in market_services or market_game_sport(location_hash) != sport or page != "market" or not game_id:
+        free = bool(free_clicks) and ctx.triggered_id == "market-detail-free"
+        if (not clicks and not full and not free) or sport not in market_services or market_game_sport(location_hash) != sport or page != "market" or not game_id:
             raise PreventUpdate
         bookmaker = market_bookmaker(location_hash)
         if full and bookmaker != "draftkings":
+            raise PreventUpdate
+        if free and (sport, bookmaker) != ("NBA", "fanduel"):
             raise PreventUpdate
         result = dict(sport=sport, game_id=game_id, bookmaker=bookmaker)
         if (not game or game.get("sport", "NFL") != sport or str(game.get("id")) != game_id
@@ -182,12 +188,14 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
             return {**result, "error": "Game information is not loaded yet. Refresh the upcoming schedule before pulling."}
         try:
             service = book_service(location_hash, sport)
-            if full:
+            if free:
+                snapshot = service.pull_public(game)
+            elif full:
                 snapshot = service.pull_paid(game, f"full:{game_id}:{game['token']}:{full_clicks}")
             else:
                 snapshot = service.pull(game, f"detail:{game_id}:{game['token']}:{clicks}")
         except DataSourceError as exc:
-            return {**result, "error": str(exc), "attempt": full_clicks if full else clicks}
+            return {**result, "error": str(exc), "attempt": free_clicks if free else full_clicks if full else clicks}
         return {**result, "snapshot": snapshot.get("csv_file", snapshot["pulled_at"]),
                 "pulled_at": snapshot["pulled_at"], "source": snapshot.get("source")}
 
@@ -251,6 +259,9 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
         cost = f"{snapshot['cost']} credits" if snapshot["cost"] is not None else "Cost not reported"
         details = [html.Span(latest_pull_text(snapshot) + f" · {cost}")]
         directory = "data/market_data"
+        if market_bookmaker(location_hash) == "fanduel" and snapshot.get("source") == PUBLIC_SOURCE:
+            details.append(html.Small("FanDuel game lines via odds-fetcher. Use Pull Live Markets for alternates and player props when posted."))
+            details.extend(html.Small(note) for note in snapshot.get("notices", [])[1:])
         if market_bookmaker(location_hash) == "draftkings":
             directory += "/draftkings"
             package = getattr(book_service(location_hash, sport), 'markets', {})
@@ -545,7 +556,7 @@ def register(app, market_services, game_services, player_services, *, ncaaf_mode
             injuries=availability_note(*sources)
             if injuries:errors.append(injuries)
         if hasattr(filtered_results_service,'attach_history'):
-            filtered_results_service.attach_history(source,ranked,criteria,provider)
+            filtered_results_service.attach_history(source,ranked,criteria,provider,quote_time=snapshot.get('pulled_at'))
         if completed_scan(ranked):
             if report:report(95,'Saving filtered selections')
             try:

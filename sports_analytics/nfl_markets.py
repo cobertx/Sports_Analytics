@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 from requests.structures import CaseInsensitiveDict
 
 from .data import DataSourceError
-from .draftkings_public import DraftKingsBoard, GAME_LINES, PUBLIC_ACCOUNT, PUBLIC_SOURCE
+from .draftkings_public import PublicBoard, PUBLIC_SOURCE
 from .odds_api import credit_headers
 from .usage_log import ApiUsageLog
 
@@ -82,6 +82,14 @@ def team_name(name):
     return aliases.get(name, name)
 
 
+class NoEvent(DataSourceError):
+    """A valid schedule entry has no corresponding odds event yet."""
+
+
+class NoMarkets(DataSourceError):
+    """A matched event returned no requested prices."""
+
+
 def match_event(events, game, sport_key="americanfootball_nfl"):
     try:
         teams = {team_name(game["away"]["name"]), team_name(game["home"]["name"])}
@@ -101,6 +109,8 @@ def match_event(events, game, sport_key="americanfootball_nfl"):
                 candidates.append(event)
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
+    if not candidates:
+        raise NoEvent("The Odds API has no matching event yet. No odds request was sent.")
     if len(candidates) != 1:
         raise DataSourceError("Could not uniquely match this game to The Odds API. No odds request was sent; refresh the schedule and try again.")
     return candidates[0]
@@ -193,8 +203,9 @@ class NflMarketService:
         self._history_cache = OrderedDict()
         self._history_lock = threading.Lock()
         self._lock = threading.Lock()
-        if bookmaker == "draftkings":
-            self.public_board = DraftKingsBoard(self.sport)
+        self.public_board = (PublicBoard(self.sport, bookmaker)
+                             if bookmaker == "draftkings" or (bookmaker == "fanduel" and self.sport == "NBA")
+                             else None)
 
     def _connect(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -424,13 +435,13 @@ class NflMarketService:
         return self._copy_snapshots(snapshots)
 
     def _accounts(self):
-        if self.bookmaker != "draftkings":
+        if self.public_board is None:
             return self._paid_accounts()
         try:
             paid = self._paid_accounts() if self.api is not None else []
         except DataSourceError:
             paid = []
-        return [PUBLIC_ACCOUNT, *paid]
+        return [self.public_board.account, *paid]
 
     def _paid_accounts(self):
         configured = getattr(self.api, 'account_ids', None)
@@ -500,7 +511,7 @@ class NflMarketService:
             except (OSError, ValueError, KeyError, StopIteration, TypeError, csv.Error):
                 continue
         snapshots = sorted(saved.values(), key=lambda item: item["pulled_at"], reverse=True)
-        if account == PUBLIC_ACCOUNT:
+        if self.public_board and account == self.public_board.account:
             return snapshots
         try:
             attempts = []
@@ -554,16 +565,31 @@ class NflMarketService:
         return len(self._saved(None))
 
     def pull(self, game, request_id):
-        if self.bookmaker != "draftkings":
+        if self.bookmaker == "draftkings":
+            return self.pull_public(game)
+        try:
             return self.pull_paid(game, request_id)
+        except (NoEvent, NoMarkets) as exc:
+            if not self.public_board:
+                raise
+            try:
+                return self.pull_public(game)
+            except DataSourceError as public_error:
+                raise DataSourceError(f"{exc} {public_error}") from None
+
+    def pull_public(self, game):
+        label = SPORTSBOOK_NAMES[self.bookmaker]
+        if not self.public_board:
+            raise DataSourceError(f"No public game lines configured for {label}.")
         try:
             events = self.public_board.events()
             try:
                 event = match_event(events, game, self.sport_key)
-            except DataSourceError:
-                raise DataSourceError("No unique match for this game in the public DraftKings file.") from None
+            except NoEvent:
+                raise DataSourceError(f"No public {label} lines for this matchup yet. Check again closer to game time.") from None
             payload = self.public_board.lines(event, game)
-            snapshot = snapshot_data(payload, event, game["id"], {}, {k: self.markets[k] for k in GAME_LINES},
+            package = sportsbook_markets({})
+            snapshot = snapshot_data(payload, event, game["id"], {}, package,
                                      self.sport, bookmaker_key=self.bookmaker)
             # The quote timestamp stays stable when another click sees the same file.
             updated = max(row["updated"] for row in snapshot["rows"])
@@ -572,14 +598,14 @@ class NflMarketService:
                             game={key: value for key, value in game.items() if key != "token"},
                             raw_response=payload, notices=["Public game lines only · odds-fetcher · 0 API credits"])
             if snapshot["missing"]:
-                names = ", ".join(self.markets[key][1] for key in snapshot["missing"])
+                names = ", ".join(package[key][1] for key in snapshot["missing"])
                 snapshot["notices"].append("Missing or stale game lines · " + names)
-            self._export_csv(snapshot, PUBLIC_ACCOUNT)
+            self._export_csv(snapshot, self.public_board.account)
             return snapshot
         except DataSourceError as exc:
-            raise DataSourceError(f"{exc} No DraftKings API credits used.") from None
+            raise DataSourceError(f"{exc} No {label} API credits used.") from None
         except OSError:
-            raise DataSourceError("Could not save the public game lines. Check folder access. No DraftKings API credits used.") from None
+            raise DataSourceError(f"Could not save the public game lines. Check folder access. No {label} API credits used.") from None
 
     def pull_paid(self, game, request_id):
         """Request the full package only after an explicit credit-bearing action."""
@@ -629,6 +655,11 @@ class NflMarketService:
                 except ValueError:
                     raise DataSourceError("The odds response was invalid. It was not retried; check account usage before pulling again.") from None
                 snapshot = snapshot_data(payload, event, game["id"], response.headers, self.markets, self.sport, bookmaker_key=self.bookmaker)
+                if self.bookmaker == "fanduel" and self.public_board and not any(row['odds'] is not None for row in snapshot["rows"]):
+                    # Audit the empty response without replacing the last usable snapshot.
+                    if snapshot["cost"] == 0:
+                        raise NoMarkets("No FanDuel alternates or props returned yet.")
+                    raise DataSourceError("No FanDuel prices returned. Check API usage before pulling again.")
                 snapshot["pulled_at"] = taken
                 snapshot["usage_log_id"] = request_key
                 snapshot['api_account_id'] = account

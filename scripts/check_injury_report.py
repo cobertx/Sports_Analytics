@@ -12,6 +12,8 @@ from app.sections.information.availability_view import injury_cards, panel
 from sports_analytics.history_freshness import saved_nba_history, ScanInputs
 from sports_analytics.injury_report import contributions, with_report, for_game, latest, annotate, build_report
 from sports_analytics.information import timestamp
+from sports_analytics.injury_history import comparisons
+from app.sections.information.availability_view import history_text
 
 
 NOW=timestamp('2026-12-20T15:00:00Z')
@@ -24,7 +26,63 @@ def box(game, team='BOS', **changes):
                    event_date=f'2026-12-{game:02d}T00:00:00Z',min=25,pts=20,reb=8,ast=4),**changes}
 
 
+class InjuryHistory(TestCase):
+    def setUp(self):
+        dates=pd.date_range('2026-12-01',periods=7,tz='UTC')
+        games=pd.DataFrame(dict(game_id=list('1234567'),team='BOS',event_date=dates,
+            ready=[*dates[:6],NOW],points=[180,100,102,110,120,130,180],points_allowed=105))
+        games['won']=games.points.gt(games.points_allowed).astype(float)
+        ledger=[]
+        for player,ids in [('ada','234'),('bea','235'),('cee','1234567')]:
+            for game in ids:
+                ledger.append(dict(game_id=game,team='BOS',_name=player,entity_id=player,
+                                   event_date=dates[int(game)-1],played=not (player=='cee' and game=='6')))
+        players=pd.DataFrame([dict(game_id=str(i),team='BOS',_name='cee',entity_id='cee',
+                                    pts=2*i,reb=i) for i in range(1,8)])
+        self.history=games,pd.DataFrame(ledger),players
+
+    def split(self,market,subject):
+        return comparisons(self.history,'NBA',['NYK','BOS'],market,subject,
+                           [('BOS','Ada'),('BOS','Bea'),('NYK','Cee')],NOW)
+
+    def test_joint_absences_exclude_pre_tenure_mixed_and_late_boxes(self):
+        joint,*single=self.split('alternate_totals','Over')
+        self.assertEqual(joint['names'],['Ada','Bea'])
+        self.assertEqual(joint['playing'],dict(n=2,win=0,points=101,margin=-4,total=206))
+        self.assertEqual(joint['missing'],dict(n=1,win=1,points=130,margin=25,total=235))
+        self.assertEqual(len(single),2)
+        self.assertIn('+100.0 pp',history_text(joint))
+        self.assertIn('small sample',history_text(joint))
+
+    def test_prop_counts_only_appearances_never_zero_fills_dnp_or_missing_components(self):
+        splits=self.split('player_points_rebounds_alternate','Cee')
+        self.assertEqual(len(splits),2)
+        ada=next(row for row in splits if row['names']==['Ada'])
+        self.assertEqual(ada['playing'],dict(n=3,stat=9))
+        self.assertEqual(ada['missing'],dict(n=1,stat=15))
+        self.history[2].loc[4,'reb']=float('nan')
+        self.assertEqual([r['names'] for r in self.split('player_points_rebounds','Cee')],[['Bea']])
+        self.assertEqual(self.split('player_points','Unknown'),[])
+
+    def test_traded_and_ambiguous_players_are_excluded(self):
+        ledger=self.history[1]
+        ledger.loc[2,'team']='NYK'
+        ledger.loc[3,'entity_id']='duplicate'
+        self.assertFalse(self.split('alternate_spreads','BOS'))
+
+
 class InjuryCards(TestCase):
+    def test_injuries_stay_in_their_own_team_section(self):
+        players=[dict(INJURY,player='One'),dict(INJURY,team='NYK',player='Two'),dict(INJURY,player='Three')]
+        report=dict(players=players,teams=['NYK','BOS'],season=2026,cutoff=NOW.isoformat())
+        panel=injury_cards(report,matches=[])
+        ny,bos=panel.children[-1].children[1].children
+        self.assertIn('Two',str(ny))
+        self.assertNotIn('Three',str(ny))
+        self.assertIn('Three',str(bos))
+        self.assertIn('One',str(bos))
+        self.assertNotIn('Two',str(bos))
+
     def setUp(self):
         self.players=pd.DataFrame([box(1),box(2,pts=10),box(3,min=0),box(4,'ATL'),box(5,available_at=NOW.isoformat()),box(21)])
         self.teams=pd.DataFrame([box(n,entity_name='Celtics',entity_id='1',pts=120 if n==2 else 80,reb=40,ast=25)

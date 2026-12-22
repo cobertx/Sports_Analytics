@@ -258,7 +258,7 @@ class KalshiFilterCallbacks(TestCase):
             self.assertEqual(ids.count(name),1)
         for sport in ['NBA','NFL','NCAAF']:
             g=dict(self.game,sport=sport,events=['KX'+sport+'GAME-TEST'])
-            self.assertEqual(view.categories(g),['Game Lines',FILTER])
+            self.assertEqual(view.categories(g),['Game Lines',FILTER]+(['Additional Information'] if sport!='NCAAF' else []))
         _,_,tabs,_=self.cb['kalshi_game'](dict(sport='NFL',games=[self.game]),view.href('NFL',GAME),'NFL',None,None)
         self.assertEqual([tab.value for tab in tabs if 'market-filter-tab-selected' in tab.selected_className.split()],[FILTER])
         quotes=next(c for c in components(self.app.layout) if getattr(c,'id',None)=='kalshi-quote-content')

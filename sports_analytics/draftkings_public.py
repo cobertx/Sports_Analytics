@@ -1,4 +1,4 @@
-"""Read pregame DraftKings game lines from a static, public league file."""
+"""Read pregame sportsbook game lines from a static, public league file."""
 
 from datetime import datetime, timedelta, timezone
 import json
@@ -10,7 +10,6 @@ import requests
 from .data import DataSourceError
 
 
-PUBLIC_ACCOUNT = "public-draftkings"
 PUBLIC_SOURCE = "odds-fetcher"
 GAME_LINES = ("h2h", "spreads", "totals")
 MAX_AGE = timedelta(minutes=30)
@@ -38,7 +37,7 @@ def _download(sport):
                 continue
         except (requests.RequestException, ValueError, RecursionError):
             break
-    raise DataSourceError("The public DraftKings file is unavailable. Try again later.")
+    raise DataSourceError("The public game lines file is unavailable. Try again later.")
 
 
 def _utc(value):
@@ -81,11 +80,14 @@ def _market(market, book, teams, now):
     return {"key": key, "last_update": updated.isoformat(), "outcomes": clean}
 
 
-class DraftKingsBoard:
+class PublicBoard:
     """Share one download across game clicks, validating each quote again on use."""
 
-    def __init__(self, sport):
+    def __init__(self, sport, bookmaker):
         self.sport = sport
+        self.bookmaker = bookmaker
+        self.account = 'public-' + bookmaker
+        self.label = {'draftkings': 'DraftKings', 'fanduel': 'FanDuel'}[bookmaker]
         self._lock = Lock()
         self._expires = 0
         self._events = []
@@ -97,19 +99,18 @@ class DraftKingsBoard:
                 self._expires = monotonic() + 90
             return self._events
 
-    @staticmethod
-    def lines(event, game):
+    def lines(self, event, game):
         now = datetime.now(timezone.utc)
         try:
             if _utc(event["commence_time"]) <= now or (not game.get("time_tbd") and _utc(game["start"]) <= now):
-                raise DataSourceError("Free DraftKings lines are available before kickoff or tipoff only.")
+                raise DataSourceError(f"Free {self.label} lines are available before kickoff or tipoff only.")
             teams = {event["home_team"], event["away_team"]}
-            book, = [b for b in event["bookmakers"] if b.get("key") == "draftkings"]
+            book, = [b for b in event["bookmakers"] if b.get("key") == self.bookmaker]
             markets = book["markets"]
             if not isinstance(markets, list):
                 raise ValueError
         except (KeyError, AttributeError, TypeError, ValueError, OverflowError):
-            raise DataSourceError("No matching DraftKings prices in the public file for this game.") from None
+            raise DataSourceError(f"No matching {self.label} prices in the public file for this game.") from None
         prices = {}
         for market in markets:
             try:
@@ -121,5 +122,5 @@ class DraftKingsBoard:
             except (KeyError, AttributeError, TypeError, ValueError, OverflowError):
                 continue
         if not prices:
-            raise DataSourceError("No valid DraftKings game lines updated in the last 30 minutes. Try again later.")
-        return {"id": event["id"], "bookmakers": [{"key": "draftkings", "markets": list(prices.values())}]}
+            raise DataSourceError(f"No valid {self.label} game lines updated in the last 30 minutes. Try again later.")
+        return {"id": event["id"], "bookmakers": [{"key": self.bookmaker, "markets": list(prices.values())}]}

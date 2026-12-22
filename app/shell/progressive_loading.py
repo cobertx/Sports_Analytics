@@ -40,10 +40,18 @@ def configure(layout):
 
 
 def register(app):
-    for prefix,page in [('kalshi','kalshi'),('summary','market-summary')]:
-        app.clientside_callback('''function(page,models,sport){return page!=='''+repr(page)+'''||
-            !['NBA','NFL','NCAAF'].includes(sport)||!models?.pending;}''',
-            Output(prefix+'-model-poll','disabled'),Input('workspace-page','value'),Input(prefix+'-models','data'),Input('sport','value'))
+    app.clientside_callback("""function(page,models,sport){
+        return page!=='market-summary'||!['NBA','NFL','NCAAF'].includes(sport)||!models?.pending;
+    }""",Output('summary-model-poll','disabled'),Input('workspace-page','value'),
+        Input('summary-models','data'),Input('sport','value'))
+    app.clientside_callback("""function(page,models,sport,category,hash,selection,scan){
+        if(page!=='kalshi'||!models?.pending||category==='Additional Information')return true;
+        const route=window.dash_clientside.market_transition.route(hash);
+        if(route?.provider!=='kalshi'||!route.game||route.sport!==sport)return true;
+        return category==='Mispricing Filter' && (scan?.selection!==selection||scan?.snapshot?.game_id!==route.game);
+    }""",Output('kalshi-model-poll','disabled'),Input('workspace-page','value'),Input('kalshi-models','data'),
+        Input('sport','value'),Input('kalshi-category','value'),Input('market-url','hash'),
+        Input('kalshi-snapshot','value'),Input('kalshi-filter-quotes','data'))
     for button,store in [('career-retry','career-job'),('kalshi-model-retry','kalshi-models')]:
         app.clientside_callback("function(result){return result?.status==='error'?{}:{display:'none'};}",
             Output(button,'style'),Input(store,'data'))

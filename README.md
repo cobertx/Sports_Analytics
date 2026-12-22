@@ -96,10 +96,10 @@ and archived before future historical use. See [availability adjustments](docs/A
 Existing research/backtest accuracy describes the original baselines, not this overlay.
 
 NBA and NFL markets, Quick Filtering and **Additional Information** show
-**Injury impact** when an eligible ESPN report is available. The first cards
-feature one player per team when possible. Qualifying player props and
+**Injury impact** when an eligible ESPN report is available. Each team has
+its own list, out count and expandable player cards. Qualifying player props and
 supported with/without comparisons take priority, then rotation exclusions and players with
-at least three appearances. Expand **More players** to see everyone listed.
+at least three appearances. Expand either team's list to see everyone listed.
 NBA cards show points, rebounds and assists. NFL cards show position-specific
 production such as carries, targets or passing yards. Averages and team shares
 use the same saved regular-season games for that club before the stats cutoff.
@@ -200,6 +200,18 @@ filter probability descending, then filter edge descending. Optional controls re
 the 80% and 1 pp cutoffs, restrict results to injury-related lines at scan time,
 and show only the highest probability per game and source. Older scans may lack
 injury details. Hover over **Injury impact at scan** for recorded method changes.
+Select a row for **History · with → without**. NBA and NFL comparisons use
+saved regular-season games available before the quote, starting with the
+listed player's first appearance in the current stint with that club.
+Game lines show team win rate, scoring margin, points and game total.
+Props compare the selected player's stat only in games they played.
+Each club is analyzed separately. Joint splits compare all named players
+playing against all missing. Individual splits allow other lineup changes.
+Fewer than five games on either side triggers a small-sample flag. Missing
+both-sided evidence leaves the comparison unavailable. Participation comes
+from complete NBA boxes or NFL snap counts. A missed game can have many
+causes, so these differences cannot establish an injury's effect.
+
 **Lowest forecast** shows the smallest method estimate. Hover for individual estimates.
 **Filter probability** shows the value used to qualify and rank the selection.
 **Midpoint** in Methods marks older NBA FanDuel results that averaged the
@@ -525,8 +537,31 @@ Quotes render as soon as they are fetched, independently of historical model fit
 Calculated probabilities and criteria highlights fill in on the existing rows when ready,
 preserving open market groups. Missing or slow model history does not hide market odds.
 
+**Pull all markets** on a game card or the game page saves one JSON/CSV pair for
+the linked game under `data/kalshi_market/<sport>/<game>/All_Markets/`. Use **View**
+to switch between live prices, a whole game and previously saved individual tabs.
+**Refresh & save tab** saves just the displayed category. The game pull batches
+up to 20 event groups per request and reports missing categories. Previously
+fetched prices are marked stale and excluded from filters. A pull with no fresh
+contracts leaves earlier archives intact.
+
+NBA offers **Player Props** plus Points, Rebounds, Assists, Threes, Combos,
+Defense and Turnovers where listed. The narrower tabs reuse the same contracts
+and each ticker is scanned once. Protected props have their own tab. NBA and
+NFL **Additional Information** shows current team injury and roster reporting.
+NFL venue and kickoff conditions require a unique scheduled matchup within
+90 minutes of the exchange start. Team news can still load without venue details.
+
+Click an active market price to add or remove a contract in the session's
+**Kalshi selections** slip. Taking the opposite side replaces the prior side.
+The slip keeps the ask, timestamp and available model estimate from the click
+and adds the cost of one contract per selection before fees. Each contract
+settles independently under its own rules. The slip creates no orders.
+
 Each game's **Mispricing Filter** tab offers PPP/EPA/ELO game methods and
-WHP/UO/OAM/PGE player methods. **Apply Criteria** retains its single-method selectors and
+WHP/UO/OAM/PGE player methods. NBA also offers PACE, AODE, FF, PTR and ILA.
+The method selectors show the latest historical dates used for each forecast.
+**Apply Criteria** retains its single-method selectors and
 thresholds. **Quick Filtering** supports methods and thresholds by market type and by individual player
 or team prompt, plus the bottom **Defaults for all prompts** section. Clear a method list to skip that
 market or prompt. Both thresholds must pass under every assigned method. Both sections
@@ -535,15 +570,16 @@ top three qualifying selections by edge, then the remaining matches. Applied
 criteria also highlight matching rows in the category tabs. Quick Filtering shows each method's
 probability/edge and ranks by the lowest edge. Edges are percentage
 point differences before trading fees. Inactive contracts and missing estimates
-are excluded. Filtering a saved snapshot uses only that archived category; it
-never fetches or mixes in live prices.
+are excluded. Filtering a saved game uses the entire archive. Filtering a saved
+tab uses only that category. Neither operation mixes live prices into the saved quotes.
 
 Calculated probabilities reuse the existing historical forecasting services with
 an explicit away/home matchup and a cutoff no later than kickoff. Integer
 threshold equality belongs to its binary settlement side, rather than being
-removed as a sportsbook push. Supported full-game winners, spreads, totals and
-mapped player stats receive estimates. Unmatched players, unsupported periods,
-team totals, range/scalar or protected contracts, and partial-payout tie rules
+removed as a sportsbook push. Supported full-game winners, spreads, totals,
+team totals and mapped player stats receive estimates. These include explicitly
+identified single-player NBA stat combinations and NFL passing touchdowns.
+Unmatched players, unsupported periods, range/scalar or protected contracts, and partial-payout tie rules
 retain their quotes with unavailable model probabilities. Forecasts do not use
 live score state. Price polling reuses calculated probabilities; changed contract
 definitions or forecast methods trigger calculation, and explicit scans can retry
@@ -607,9 +643,8 @@ Graphs mount only on expansion; quote polling does not refit them. Truncated dis
 tails are reported without rescaling. **Show more selections** is a plain text
 footer action beneath each market ladder, with mouse, Enter and Space support.
 
-**Pull Live Markets / Save snapshot** checks the selected category and saves
-JSON and CSV under ignored `data/kalshi_market/<sport>/<game>/<category>/`.
-The View dropdown reopens previous snapshots without networking; the table also
+Individual category archives use `data/kalshi_market/<sport>/<game>/<category>/`.
+The View dropdown reopens previous snapshots without requesting fresh prices. The table also
 exports its displayed records as CSV. Automatic polls update a bounded shared
 response cache under `data/kalshi_market/.cache/`, rather than producing a file
 every few seconds. This exchange cache is separate from model inputs so quote
@@ -723,7 +758,14 @@ NBA shares the NFL market-page structure: team-logo cards, bold latest-pull time
 
 Team logos for NBA, NFL, and NCAAF live in `app/images/` and are served through the dashboard's local image routes.
 
-Each explicit NBA pull makes one FanDuel event-odds request for **13 keys**, costing **up to 13 credits** according to returned markets. Actual cost comes from response headers. No automatic odds refreshes, other bookmakers or fantasy markets are included. Keys follow [The Odds API's market list](https://the-odds-api.com/sports-odds-data/betting-markets.html):
+For early NBA games, open a matchup and select **Get game lines · 0 credits**.
+The public odds-fetcher file can supply FanDuel moneylines, spreads and totals
+updated within 30 minutes. ESPN can list games before either feed has prices.
+**Pull Live Markets** also checks the public file when The Odds API has no
+matching event or returns no prices at zero cost. It never retries a paid pull
+to fill in missing markets.
+
+**Pull Live Markets** requests **13 FanDuel keys** for a matched NBA event, costing **up to 13 credits** according to returned markets. Actual cost comes from response headers. Keys follow [The Odds API's market list](https://the-odds-api.com/sports-odds-data/betting-markets.html).
 
 | Category | Keys |
 | --- | --- |
@@ -732,7 +774,7 @@ Each explicit NBA pull makes one FanDuel event-odds request for **13 keys**, cos
 | Defense / Turnovers | `player_blocks_alternate`, `player_steals_alternate`, `player_turnovers_alternate` |
 | Combos | `player_points_assists_alternate`, `player_points_rebounds_alternate`, `player_rebounds_assists_alternate`, `player_points_rebounds_assists_alternate` |
 
-Snapshots use `data/market_data/nba_<home>_<away>_<game-date>_<UTC-snapshot-timestamp>.csv`, with a secondary `data/cache/nba_markets.sqlite3` index. Opening a game reads saved files; only **Pull Live Markets** requests new odds. NBA and NFL records stay separate even if ESPN IDs coincide.
+Snapshots use `data/market_data/nba_<home>_<away>_<game-date>_<UTC-snapshot-timestamp>.csv`. Paid pulls also use `data/cache/nba_markets.sqlite3`. Public game lines use a `_public.csv` suffix. Opening a game reads saved files. NBA and NFL records stay separate even if ESPN IDs coincide.
 
 **PPP** defaults to the NBA-specific model in [models/Game_Outcome/PPP/NBA_PPP.py](models/Game_Outcome/PPP/NBA_PPP.py). Select **EPA** for the independently fitted public event-based EPV model in [models/Game_Outcome/EPA/NBA_EPA.py](models/Game_Outcome/EPA/NBA_EPA.py). The selection updates probability/fair-odds headings, values, Edge and all four charts. On Game Lines, Apply Criteria evaluates **both teams' spreads and both Over/Under totals**, using defaults of 75% probability and 5 percentage points Edge. Both must be strictly exceeded. Matching rows receive a highlighted border, including rows beyond Show more; a summary reports spread/total match counts or explicitly says that no markets match. Player props use the separate WHP model when history and calibration are sufficient; missing estimates are explicitly unavailable.
 

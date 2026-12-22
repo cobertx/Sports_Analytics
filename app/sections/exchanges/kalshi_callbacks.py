@@ -1,16 +1,17 @@
 """Shared exchange navigation and polling; inactive pages never fetch quotes."""
-from datetime import datetime, timezone
 from threading import Lock
 from time import time
 import json
 
 from app.shell.navigation import scoped_callback
 
-from dash import Input, Output, State, ctx, dcc, html, no_update
+from dash import Input, Output, State, ctx, dcc, html, no_update, set_props
 from dash.exceptions import PreventUpdate
 
 from sports_analytics.data import DataSourceError
-from sports_analytics.kalshi import SPORTS
+from sports_analytics.kalshi import ALL_MARKETS, GAME_ARCHIVE, SPORTS, game_slice
+from sports_analytics.game_information import ADDITIONAL_INFORMATION
+from . import kalshi_archive, kalshi_slip
 from app.sections.exchanges import kalshi_view as default_view
 from sports_analytics.display_time import format_eastern
 from app.sections.exchanges.exchange_render import render
@@ -22,13 +23,16 @@ from app.sections.markets.market_navigation import remembered_market
 def register(app, service, *, view=None, provider='Kalshi',pages=None):
     view = view or default_view
     prefix = provider.lower()
+    if provider=='Kalshi':
+        kalshi_archive.register(app,service)
+        kalshi_slip.register(app)
     default_frequency = default_view.DEFAULT_QUOTE_UPDATE_SECONDS[provider]
     pages=pages or (QuotePages(service) if getattr(service,'background',False) is True else None)
     polling = {}
     polling_lock = Lock()
     app.clientside_callback(f'''function(page,selected,frequency,category,games,quotes){{
         const state=quotes?{{game:quotes.game_id,category:quotes.category,updating:!!quotes.updating,page_pending:!!quotes.page_pending}}:null;
-        const waiting=(games&&games.updating)||(state&&state.updating&&selected==='live'&&(frequency>0||state.page_pending)&&category!=='Mispricing Filter');
+        const waiting=(games&&games.updating)||(state&&state.updating&&selected==='live'&&(frequency>0||state.page_pending)&&!['Mispricing Filter','Additional Information'].includes(category));
         return [page!=={json.dumps(prefix)}||!waiting,state];
     }}''',Output(f'{prefix}-cache-poll','disabled'),Output(f'{prefix}-cache-state','data'),
         Input('workspace-page','value'),Input(f'{prefix}-snapshot','value'),Input(f'{prefix}-frequency','value'),
@@ -43,7 +47,7 @@ def register(app, service, *, view=None, provider='Kalshi',pages=None):
             route=window.dash_clientside.market_transition.route(hash),detail=active&&route&&route.provider===prefix&&route.sport===sport&&!!route.game;
         const defaultFrequency="""+str(default_frequency)+""";
         frequency=[0,2,5,10,30].includes(frequency)?frequency:defaultFrequency;
-        const live=active&&detail&&game&&game.sport===sport&&selected==='live'&&frequency>0&&category!=='Mispricing Filter',
+        const live=active&&detail&&game&&game.sport===sport&&game.id===route.game&&selected==='live'&&frequency>0&&!['Mispricing Filter','Additional Information'].includes(category),
             href='#'+sport.toLowerCase()+'-'+prefix+'-market', entry=saved?.v===2?saved.entries?.[prefix+':'+sport]:null,
             remembered=entry&&window.dash_clientside.market_transition.route(entry.route);
         return [{display:active?'grid':'none'},supported?{}:{display:'none'},'sport-page-link'+(active?' active':''),
@@ -82,7 +86,11 @@ def register(app, service, *, view=None, provider='Kalshi',pages=None):
             same_catalog = (same_games and previous.get('notices')==catalog.get('notices')
                             and previous.get('fetched_at')==catalog.get('fetched_at') and previous.get('window_days')==days
                             and bool(previous.get('updating'))==bool(catalog.get('updating')))
-            return (no_update if same_catalog else catalog, message, no_update if same_games else view.cards(catalog))
+            cards = no_update
+            if not same_games:
+                cards = (view.cards(catalog,saved=kalshi_archive.card_labels(service,catalog['games']))
+                         if provider=='Kalshi' else view.cards(catalog))
+            return (no_update if same_catalog else catalog, message, cards)
         except (DataSourceError, OSError, ValueError, TypeError) as exc:
             if previous and not previous.get('pending') and (previous.get('sport'),previous.get('window_days'))==(sport,days):
                 retained={**previous,'updating':False} if previous.get('updating') else no_update
@@ -116,18 +124,22 @@ def register(app, service, *, view=None, provider='Kalshi',pages=None):
         return (game if game != previous else no_update, view.game_header(game),
                 no_update if previous and choices==view.categories(previous) else
                 [dcc.Tab(label=c, value=c, className='market-category-tab',
-                         selected_className='market-category-tab selected'+(' market-filter-tab-selected' if c==FILTER else ''))
+                         selected_className='market-category-tab selected'+(' market-filter-tab-selected' if c==FILTER else
+                             ' market-info-tab-selected' if c==ADDITIONAL_INFORMATION else ''))
                  for c in choices],
                 no_update if selection==selected else selection)
 
     def history_options(game, category):
         options = [dict(label='Live quotes', value='live')]
         if game:
-            try:
-                for filename in service.history(game, category):
-                    stamp = datetime.strptime(filename.split('_')[0], '%Y%m%dT%H%M%S%fZ').replace(tzinfo=timezone.utc)
-                    options.append(dict(label='Saved ' + format_eastern(stamp), value=filename))
-            except (OSError, ValueError): pass
+            groups=[(ALL_MARKETS,'All markets · ',GAME_ARCHIVE)] if provider=='Kalshi' else []
+            if category not in {FILTER,ADDITIONAL_INFORMATION}:
+                groups.append((category,'Saved ',''))
+            for group,label,token in groups:
+                try:
+                    for filename in service.history(game, group):
+                        options.append(dict(label=label+kalshi_archive.saved_at(filename), value=token+filename))
+                except (OSError, ValueError, TypeError): pass
         return options
 
     @callback(Output(f'{prefix}-quotes', 'data'), Output(f'{prefix}-quote-status', 'children'),
@@ -135,19 +147,42 @@ def register(app, service, *, view=None, provider='Kalshi',pages=None):
                   Input('workspace-page', 'value'), Input('sport', 'value'), Input(f'{prefix}-context', 'data'),
                   Input(f'{prefix}-category', 'value'), Input(f'{prefix}-snapshot', 'value'),
                   Input(f'{prefix}-quote-timer', 'n_intervals'), Input(f'{prefix}-pull', 'n_clicks'),
-                  State(f'{prefix}-frequency', 'value'),State('market-url','hash'),
+                  State(f'{prefix}-frequency', 'value'),(Input if provider=='Kalshi' else State)('market-url','hash'),
                   Input(f'{prefix}-cache-poll','n_intervals'),State(f'{prefix}-cache-state','data'),
-                  State(f'{prefix}-quotes','data'),State(f'{prefix}-quote-status','children'),State('market-return','data'))
-    def kalshi_quotes(page, sport, game, category, selected, _tick, pulls, frequency,location_hash=None,_cache_tick=None,cache_state=None,previous_snapshot=None,previous_status=None,market_return=None):
+                  State(f'{prefix}-quotes','data'),State(f'{prefix}-quote-status','children'),State('market-return','data'),
+                  *([Input('kalshi-game-archive','data'),State('kalshi-opened-archive','data')] if provider=='Kalshi' else []))
+    def kalshi_quotes(page, sport, game, category, selected, _tick, pulls, frequency,location_hash=None,_cache_tick=None,cache_state=None,previous_snapshot=None,previous_status=None,market_return=None,archive=None,opened=None):
         if page != prefix or sport not in SPORTS: raise PreventUpdate
         if location_hash is not None:
             route=view.route(location_hash)
             if not route or not game or (route[0],route[1])!=(sport,game.get('id')):raise PreventUpdate
         pull = bool(pulls) and ctx.triggered_id == f'{prefix}-pull'
-        if provider=='Kalshi' and category==FILTER:
+        if category in {FILTER,ADDITIONAL_INFORMATION} and not (pull or archive or location_hash):
+            raise PreventUpdate
+        archive_event=ctx.triggered_id=='kalshi-game-archive'
+        matches=archive and game and archive.get('selection') and (archive.get('sport'),archive.get('game_id'))==(sport,game['id'])
+        if archive_event and not matches:raise PreventUpdate
+        selection_before=selected
+        # A second card pull can target a detail page still mounted behind the
+        # list. Consume it once on entry, then respect later manual selections.
+        entering=ctx.triggered_id in {'nav-kalshi','market-url','kalshi-context'}
+        card_pull=matches and entering and archive.get('from_card') and archive['selection']!=opened
+        if card_pull:
+            set_props('kalshi-opened-archive',{'data':archive['selection']})
+        if archive_event or card_pull:
+            selected=archive['selection']
+        if provider=='Kalshi' and category in {FILTER,ADDITIONAL_INFORMATION}:
             # The deliberate all-category scan owns this fetch/save. Keep one
             # owner of the View dropdown while allowing Pull to leave an archive.
             if pull and selected!='live':return no_update,no_update,no_update,'live'
+            if game and (archive_event or entering or ctx.triggered_id=='kalshi-category'):
+                options=history_options(game,category)
+                if selected not in {entry['value'] for entry in options}:
+                    if (previous_snapshot or {}).get('game_id')==game['id'] and previous_snapshot.get('selection')==selected:
+                        options.append(dict(label='Saved · '+previous_snapshot['category'],value=selected))
+                    else:
+                        selected='live'
+                return no_update,no_update,options,selected if selected!=selection_before else no_update
             raise PreventUpdate
         if not game or game.get('sport') != sport:
             return (None, f'Choose a {provider} game to load its contracts.', history_options(None, category),
@@ -162,18 +197,21 @@ def register(app, service, *, view=None, provider='Kalshi',pages=None):
             if automatic and key in polling: raise PreventUpdate
             # Every request is counted so a slow manual pull also suppresses polls.
             polling[key] = polling.get(key,0)+1
-        selection_before = selected
         try:
-            reload_history = ctx.triggered_id in {f'{prefix}-context', f'{prefix}-category', f'{prefix}-pull'} or selected is None
+            reload_history = archive_event or card_pull or ctx.triggered_id in {f'{prefix}-context', f'{prefix}-category', f'{prefix}-pull'} or selected is None
             options = history_options(game, category) if reload_history else no_update
             remembered=remembered_market(market_return,sport,location_hash,prefix)
-            if not pull and remembered and remembered.get('category')==category and ctx.triggered_id in {'market-url',f'nav-{prefix}',f'{prefix}-context',f'{prefix}-category'}:
+            if not pull and not card_pull and remembered and remembered.get('category')==category and ctx.triggered_id in {'market-url',f'nav-{prefix}',f'{prefix}-context',f'{prefix}-category'}:
                 options=history_options(game,category) if options is no_update else options
                 if remembered.get('snapshot') in {o['value'] for o in options}:selected=remembered['snapshot']
-            if reload_history and selected not in {o['value'] for o in options}:
+            whole_game=provider=='Kalshi' and isinstance(selected,str) and selected.startswith(GAME_ARCHIVE)
+            if reload_history and selected not in {o['value'] for o in options} and not (
+                    whole_game and (archive_event or (previous_snapshot or {}).get('game_id')==game['id'])):
                 selected = 'live'
             archived = selected not in {None, 'live'} and not pull
-            if archived:snapshot=service.saved(game,category,selected)
+            if archived and whole_game:
+                snapshot=game_slice(service.saved(game,ALL_MARKETS,selected.removeprefix(GAME_ARCHIVE)),category)
+            elif archived:snapshot=service.saved(game,category,selected)
             elif pages is not None and not pull:snapshot=pages.read(game,category,poll=ctx.triggered_id==f'{prefix}-cache-poll')
             else:
                 snapshot=service.quotes(game,category,refresh=pull,save=pull)
@@ -257,7 +295,8 @@ def register(app, service, *, view=None, provider='Kalshi',pages=None):
         if location_hash is not None:
             route=view.route(location_hash)
             if not route or not game or (route[0],route[1])!=(game['sport'],game['id']):raise PreventUpdate
-        if provider=='Kalshi' and category==FILTER:return (no_update,)*5
+        if provider=='Kalshi' and category in {FILTER,ADDITIONAL_INFORMATION}:return (no_update,)*5
+        if provider=='Kalshi' and snapshot and snapshot.get('selection',selected)!=selected:raise PreventUpdate
         if not snapshot or not game or (snapshot.get('sport'), snapshot.get('game_id'), snapshot.get('category')) != (game['sport'], game['id'], category):
             return [], [], [], [], None
         if provider=='Kalshi':

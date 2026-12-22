@@ -63,7 +63,13 @@
 .injury-filter:not([open]) .injury-filter-off, .injury-filter[open] .injury-filter-on,
 .injury-filter[open] ~ :is(.mispricing-top,.mispricing-remaining) { display:none; }
 .injury-more { margin-top: var(--space-2); }
-.injury-more .injury-grid { margin-top: var(--space-2); }
+.injury-team { min-width: 0; }
+.injury-team-heading {
+  display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap;
+  gap:var(--space-2); color:var(--muted); font-size:13px; padding-block:var(--space-2);
+}
+.injury-team-heading strong { font-size:16px; color:var(--text); }
+.injury-more .injury-card { margin-top:var(--space-2); }
 .injury-heading, .injury-scan { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 14px; }
 .injury-heading { padding-bottom:8px; border-bottom:1px solid var(--line); }
 .injury-heading > strong { font-size:16px; font-weight:650; color:var(--text); }
@@ -110,6 +116,12 @@
 .injury-line > small,.injury-line > div { display:block; font-size:12px; font-weight:400; color:var(--muted); }
 .injury-line > div { color:var(--text); margin-top:4px; }
 .injury-line :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+#filtered-injury-history:not(:empty) {
+  margin-block:var(--space-3); padding:var(--space-3); white-space:pre-line; overflow-wrap:anywhere;
+  background:var(--raised); border-left:3px solid var(--accent); color:var(--text);
+  font-size:14px; line-height:1.7; font-variant-numeric:tabular-nums;
+}
+#filtered-injury-history::first-line { font-weight:650; color:var(--accent); }
 @media(max-width:700px) {
   .injury-heading > small { width:100%; margin:0; }
   .injury-report { font-size:13px; }

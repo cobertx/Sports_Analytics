@@ -20,6 +20,7 @@
 .market-screen-pending #market-list,.market-screen-pending #kalshi-list,.market-screen-pending #polymarket-list,
 .market-screen-pending #market-game-detail,.market-screen-pending #kalshi-detail,.market-screen-pending #polymarket-detail { display: none !important; }
 .market-pull-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#market-detail-free[hidden],
 .app-shell:not(.market-screen-draftkings) #market-detail-full,
 .market-screen-draftkings #market-page .fanduel-market-heading,
 .app-shell:not(.market-screen-draftkings) .draftkings-market-heading,
@@ -120,7 +121,7 @@
 #kalshi-category-parent:has(.market-filter-tab-selected) ~ #kalshi-filter-panel,
 #summary-category-parent:has(.market-filter-tab-selected) ~ #summary-quick-panel { display: block; }
 #market-category-parent:has(:is(.market-filter-tab-selected,.market-info-tab-selected)) ~ #market-quote-content,
-#kalshi-category-parent:has(.market-filter-tab-selected) ~ #kalshi-quote-content,
+#kalshi-category-parent:has(.market-filter-tab-selected,.market-info-tab-selected) ~ #kalshi-quote-content,
 #summary-category-parent:has(.market-filter-tab-selected) ~ #summary-quote-content,
 #summary-detail:has(#summary-category .market-filter-tab-selected) > :is(#summary-forecast-controls,#summary-forecast-status) { display: none; }
 #summary-detail:not(:has(#summary-category .market-filter-tab-selected)) #summary-prop-result > [data-prop-chart-tab="Quick Filtering"],

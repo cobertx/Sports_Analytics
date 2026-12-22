@@ -21,6 +21,7 @@ from app.sections.in_game.in_game_callbacks import register as register_in_game_
 from sports_analytics.kalshi import KalshiService
 from app.sections.exchanges.kalshi_view import layout as kalshi_layout
 from app.sections.exchanges.kalshi_callbacks import register as register_kalshi_callbacks
+from app.sections.exchanges.kalshi_information import register as register_kalshi_information
 from app.sections.exchanges.kalshi_analysis_callbacks import register as register_kalshi_analysis
 from sports_analytics.polymarket import PolymarketService
 from app.sections.exchanges import polymarket_analysis, polymarket_view
@@ -344,6 +345,7 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
     register_comparison_callbacks(app,backtesting_service)
     register_in_game_callbacks(app,in_game_service)
     register_kalshi_callbacks(app,kalshi_service,pages=exchange_pages.get('Kalshi'))
+    register_kalshi_information(app,game_information_service,schedule_service)
     register_kalshi_analysis(app,kalshi_service,forecast_game_markets,forecast_player_markets,filtered_results_service,
                             jobs=filter_jobs,tasks=market_page_tasks,source_revision=exchange_source_revision,
                             method_revision=method_revision)

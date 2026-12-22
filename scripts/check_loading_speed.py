@@ -199,7 +199,9 @@ class LoadingSpeedChecks(TestCase):
         try:
             start=perf_counter();cached=service.quotes(fixture.game);elapsed=perf_counter()-start
             self.assertLess(elapsed,1);self.assertTrue(entered.wait(2))
-            self.assertEqual(cached['rows'],first['rows']);self.assertEqual(cached['fetched_at'],first['fetched_at'])
+            self.assertEqual(cached['rows'],[dict(row,quote_stale=True,quote_fetched_at=first['fetched_at'])
+                                             for row in first['rows']])
+            self.assertEqual(cached['fetched_at'],first['fetched_at'])
             self.assertTrue(cached['updating'])
             self.assertIn('background',' '.join(cached['notices']))
             for _ in range(4):service.quotes(fixture.game)
@@ -208,6 +210,7 @@ class LoadingSpeedChecks(TestCase):
         service._refresh.shutdown(wait=True)
         updated=service.quotes(fixture.game)
         self.assertEqual(updated['rows'][0]['yes_ask'],.65);self.assertFalse(updated['updating'])
+        self.assertFalse(any(row.get('quote_stale') for row in updated['rows']))
         print(f'Kalshi cached quotes: {1000*elapsed:.1f} ms while source was blocked.')
 
     def test_polymarket_reuses_discovery_after_clock_changes_and_process_restart(self):

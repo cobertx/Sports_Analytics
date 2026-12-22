@@ -15,15 +15,15 @@ def active(game,page,location):
                 (game.get('sport'),str(game.get('id')))==(match[1].upper(),match[2]))
 
 
-def layout():
+def layout(prefix=''):
     return html.Section([
-        dcc.Store(id='game-information-data'),dcc.Interval(id='game-information-poll',interval=1500,disabled=True),
+        dcc.Store(id=prefix+'game-information-data'),dcc.Interval(id=prefix+'game-information-poll',interval=1500,disabled=True),
         html.Div([html.Div([html.Div('GAME CONTEXT',className='eyebrow accent'),html.H2(ADDITIONAL_INFORMATION)],className='panel-heading'),
-                  html.Button('Refresh information',id='game-information-refresh',n_clicks=0,className='export-button')],className='game-information-heading'),
+                  html.Button('Refresh information',id=prefix+'game-information-refresh',n_clicks=0,className='export-button')],className='game-information-heading'),
         html.P('Injury and roster reporting relevant to these two teams. Each report links to its publisher. '
                'News is current reporting and is independent of the selected saved odds snapshot.',className='ppp-comparison-note'),
-        html.Div(id='game-information-content'),
-    ],id='game-additional-information',className='panel game-additional-information',style={'display':'none'})
+        html.Div(id=prefix+'game-information-content'),
+    ],id=prefix+'game-additional-information',className='panel game-additional-information',style={'display':'none'})
 
 
 def conditions(packet,game):

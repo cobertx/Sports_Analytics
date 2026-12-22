@@ -39,7 +39,41 @@ def effect_details(context):
         yield f"{change['method']} {shift}"+(f" · {names}" if names else '')
 
 
+HISTORY_NOTE = ("Current regular season before the quote. With and without refer to recorded participation, "
+                "regardless of why a player missed a game. Props count only appearances by the selected player. "
+                "Each team is compared separately. These differences do not establish cause.")
+
+
+def history_text(split, *, compact=False):
+    a,b=split['playing'],split['missing']
+    label=split['label']
+    field='stat' if 'stat' in a else label
+    def shift(key):
+        if key=='win':
+            return f"wins {a[key]:.0%} → {b[key]:.0%} ({100*(b[key]-a[key]):+.1f} pp)"
+        return f"{label if key=='stat' else key} {a[key]:.1f} → {b[key]:.1f} ({b[key]-a[key]:+.1f})"
+    metrics=[shift(field)]
+    if not compact and field!='stat':
+        metrics.extend(shift(k) for k in ('win','margin','points','total') if k!=field)
+    sample=f"with {a['n']} · without {b['n']}"
+    if min(a['n'],b['n'])<5:
+        sample+=' · small sample'
+    return f"{split['team']} · {', '.join(split['names'])} · {sample} · "+' · '.join(metrics)
+
+
 def line_impact(item):
+    splits=item.get('injury_history')
+    impact=_projection_impact(item)
+    if not splits:
+        return impact
+    return html.Div([impact,html.Details([
+        html.Summary('History · '+history_text(splits[0],compact=True)),
+        *[html.Div(history_text(split)) for split in splits],
+        html.Small(HISTORY_NOTE),
+    ],className='injury-line')])
+
+
+def _projection_impact(item):
     context=item.get('injury_impact')
     if not context:
         return None
@@ -249,21 +283,15 @@ def injury_cards(report, *, expanded=True, matches=None, sport=None):
         return player_card(player,sport,evidence=evidence.get(player['team'],{}).get(identity_name(player['player'])),
                            flags=flags.get(key,0),exclusions=excluded.get((key[0],identity_name(key[1])),()))
 
-    # Show one key player per team first, prioritizing directly flagged props.
+    # Prioritize direct prop flags independently within each team.
     def priority(player):
         return ((player['team'],player['player']) not in flags,
                 identity_name(player['player']) not in evidence.get(player['team'],{}),
                 (player['team'],identity_name(player['player'])) not in excluded,
                 player.get('games',0)<3)
     ordered=sorted(players,key=priority)
-    featured=[]
-    for team in teams:
-        team_players=[p for p in ordered if p['team']==team]
-        if team_players:
-            featured.append(team_players[0])
-    rest=[p for p in ordered if p not in featured]
-    if len(featured)<2 and rest:
-        featured.append(rest.pop(0))
+    groups={team:[p for p in ordered if p['team']==team] for team in teams}
+    featured=[items[0] for items in groups.values() if items]
     quick=matches is not None
     note=None
     if quick:
@@ -274,8 +302,17 @@ def injury_cards(report, *, expanded=True, matches=None, sport=None):
             html.Span('Check player availability before interpreting a prop.' if direct else
                       'Shares describe past production. Teammates can take on some of that workload.')
         ],className='injury-scan')
-    def grid(items):
-        return html.Div([card(p) for p in items],className='injury-grid')
+    def team_section(team,items):
+        count=sum(p['status'].casefold() in OUT for p in items)
+        return html.Section([
+            html.Div([html.Strong(team),html.Span(f"{count} out · {len(items)} listed")],
+                     className='injury-team-heading'),
+            card(items[0]) if items else html.P("No players listed.",className='injury-context'),
+            html.Details([
+                html.Summary(f"More {team} players ({len(items)-1})"),
+                *[card(p) for p in items[1:]],
+            ],className='injury-more') if len(items)>1 else None,
+        ],className='injury-team',**{'aria-label':team+' injury report'})
     return html.Section([
         html.Div([html.Strong('Injury impact'),html.Span(f'{out} listed out',className='injury-count'),
                   html.Span(f'{other} other status'+('es' if other!=1 else '')) if other else None,
@@ -288,8 +325,7 @@ def injury_cards(report, *, expanded=True, matches=None, sport=None):
         teammate_changes(report,matches),
         html.Details([
             html.Summary('Key players and team shares' + (' · '+', '.join(p['player'] for p in featured) if not expanded else '')),
-            grid(featured),
-            html.Details([html.Summary(f"More players ({len(rest)})"),grid(rest)],className='injury-more') if rest else None,
+            html.Div([team_section(team,items) for team,items in groups.items()],className='injury-grid'),
             html.P(f"{season_text} regular season · Stats through {time_text(report['cutoff'])}. "
                    "Team shares use the same games as the player averages. A dash means incomplete data. "
                    "Uncertain statuses do not establish an absence.",className='injury-context')

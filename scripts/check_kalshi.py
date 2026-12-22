@@ -124,18 +124,18 @@ class KalshiChecks(TestCase):
         self.clock += timedelta(seconds=3)
         self.client.json.side_effect = DataSourceError('offline')
         second = self.service.quotes(self.game)
-        self.assertEqual(first['rows'], second['rows'])
+        self.assertEqual([dict(row,quote_stale=True,quote_fetched_at=first['fetched_at']) for row in first['rows']],second['rows'])
         self.assertEqual(first['fetched_at'], second['fetched_at'])
         self.assertIn('previously fetched', second['notices'][0])
         restarted = KalshiService(self.root / 'cache', self.root / 'archive', self.client, now=lambda: self.clock)
-        self.assertEqual(restarted.quotes(self.game)['rows'], first['rows'])
+        self.assertEqual(restarted.quotes(self.game)['rows'], second['rows'])
 
     def test_invalid_schema_cannot_replace_a_good_cached_response(self):
         first = self.service.quotes(self.game)
         self.client.json.side_effect = None
         self.client.json.return_value = {'unexpected': []}
         changed = self.service.quotes(self.game, refresh=True)
-        self.assertEqual(changed['rows'], first['rows'])
+        self.assertEqual(changed['rows'],[dict(row,quote_stale=True,quote_fetched_at=first['fetched_at']) for row in first['rows']])
         self.assertTrue(changed['notices'])
         with closing(self.service._connect()) as db:
             data = json.loads(db.execute('SELECT payload FROM responses').fetchone()[0])
@@ -304,6 +304,8 @@ class KalshiChecks(TestCase):
         response = post('kalshi-snapshot.value')
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
         self.assertIn('SAVED SNAPSHOT', response.get_json()['response']['kalshi-quote-status']['children'])
+        saved=response.get_json()['response']['kalshi-quotes']['data']
+        self.assertEqual(saved['selection'],values['kalshi-snapshot'])
         values.update({'kalshi-quotes':saved,'kalshi-rules-signature':None,'kalshi-detail-table':False,'kalshi-rules-panel':False})
         values.update({'kalshi-models':None,'kalshi-applied-criteria':None,'kalshi-game-method':'PPP','kalshi-player-method':'WHP'})
         key,meta=next((k,m) for k,m in app.callback_map.items() if m.get('callback')

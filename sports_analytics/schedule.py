@@ -116,16 +116,7 @@ class ScheduleService:
             db.execute("INSERT OR REPLACE INTO schedules VALUES (?, ?, ?)", (key, stamp, json.dumps(events)))
         return events, stamp, False, False
 
-    def load(self, sport, days=7, refresh=False, now=None, *, local_first=False, saved_only=False):
-        if sport not in ROUTES or days not in (7, 14):
-            raise ValueError("Choose NBA, NFL, or NCAAF and a 7- or 14-day schedule.")
-        now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        # Keep whole Eastern calendar days, including evening games after midnight UTC.
-        dates = [now.astimezone(EASTERN).date() + timedelta(days=offset) for offset in range(-1, days)]
-        end = datetime.combine(dates[-1] + timedelta(days=1), datetime.min.time(), EASTERN).astimezone(timezone.utc)
-        # Fetch today's games first. Yesterday is still read for events near a date boundary.
-        dates = dates[1:] + dates[:1]
-        keys = [f"{sport}:{day:%Y%m%d}" for day in dates]
+    def _cached_days(self, keys, saved_only):
         placeholders = ",".join("?" for _ in keys)
         if saved_only:
             if not self.path.is_file():
@@ -137,8 +128,37 @@ class ScheduleService:
         with closing(connection) as db, db:
             if not saved_only:
                 db.execute("CREATE TABLE IF NOT EXISTS schedules (key TEXT PRIMARY KEY, fetched_at TEXT, payload TEXT)")
-            saved = {key: (stamp, payload) for key, stamp, payload in db.execute(
+            return {key: (stamp, payload) for key, stamp, payload in db.execute(
                 f"SELECT key, fetched_at, payload FROM schedules WHERE key IN ({placeholders})", keys)}
+
+    def near_start(self, sport, start, *, refresh=False):
+        """Match exchange events using just the relevant Eastern scoreboard date(s)."""
+        if sport not in ROUTES or start.tzinfo is None:
+            raise ValueError('A sport and timestamped game start are required.')
+        now = datetime.now(timezone.utc)
+        window = timedelta(minutes=90)
+        lower, upper = start-window, start+window
+        days = sorted({moment.astimezone(EASTERN).date() for moment in (lower,upper)})
+        keys = [f"{sport}:{day:%Y%m%d}" for day in days]
+        saved = self._cached_days(keys, False)
+        events, pending = [], False
+        for day, key in zip(days,keys):
+            daily, _, _, updating = self._day(sport,day,now,refresh,True,saved.get(key))
+            events.extend(daily)
+            pending |= updating
+        return scheduled_games(events, lower, upper), pending
+
+    def load(self, sport, days=7, refresh=False, now=None, *, local_first=False, saved_only=False):
+        if sport not in ROUTES or days not in (7, 14):
+            raise ValueError("Choose NBA, NFL, or NCAAF and a 7- or 14-day schedule.")
+        now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        # Keep whole Eastern calendar days, including evening games after midnight UTC.
+        dates = [now.astimezone(EASTERN).date() + timedelta(days=offset) for offset in range(-1, days)]
+        end = datetime.combine(dates[-1] + timedelta(days=1), datetime.min.time(), EASTERN).astimezone(timezone.utc)
+        # Fetch today's games first. Yesterday is still read for events near a date boundary.
+        dates = dates[1:] + dates[:1]
+        keys = [f"{sport}:{day:%Y%m%d}" for day in dates]
+        saved = self._cached_days(keys, saved_only)
         events, stamps, stale, failed, updating_days = [], [], [], [], []
         def collect(day, result):
             day = day.isoformat()

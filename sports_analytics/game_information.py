@@ -110,8 +110,10 @@ class GameInformationService:
                         source_url=f'https://www.espn.com/{sport.lower()}/game/_/gameId/{game_id}')
         return self.information.request(dict(kind='game',sport=sport,id=game_id,teams=[game['away']['name'],game['home']['name']]),fetch,3600,refresh)
 
-    def load(self,game,*,news=False,refresh=False):
-        metadata=self.event(game,refresh)
+    def load(self,game,*,news=False,refresh=False,event_metadata=True):
+        # An exchange without an exact ESPN event can still show team news
+        # and eligible injury reports without borrowing venue information.
+        metadata=self.event(game,refresh) if event_metadata else dict(pending=False)
         saved=metadata.get('cached') or {};event=saved.get('data') or {}
         resolved={**game}
         for side in ('away','home'):

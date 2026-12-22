@@ -9,7 +9,8 @@ from urllib.parse import urlparse
 from dash import dash_table, dcc, html
 from dash.dash_table.Format import Format, Scheme, Symbol
 
-from sports_analytics.kalshi import CATEGORIES, DOCS, KalshiService, category, ticker
+from sports_analytics.kalshi import CATEGORIES, DOCS, NBA_TABS, KalshiService, category, in_category, ticker
+from sports_analytics.game_information import ADDITIONAL_INFORMATION
 from sports_analytics.display_time import format_eastern
 from app.sections.markets.market_view import logo_badge, market_provider_heading, NBA_LOGO_FILES, NFL_LOGO_FILES, NCAAF_LOGO_FILES
 from app.shell.loading import market_loading
@@ -22,8 +23,9 @@ from app.sections.markets.market_view import probability_text
 from models.Game_Outcome.PPP.PPP import fair_american_odds
 from app.sections.markets.lazy_markets import markets as lazy_markets
 from app.sections.market_structure.market_structure_link import line_actions
-from sports_analytics.kalshi_labels import selection, selection_rows, player_market
+from sports_analytics.kalshi_labels import selection, selection_rows, player_market, player_stat
 from sports_analytics.kalshi_analysis import player_subject
+from . import kalshi_slip
 
 DEFAULT_QUOTE_UPDATE_SECONDS = {'Kalshi': 30, 'Polymarket': 5}
 
@@ -121,6 +123,7 @@ def field(label, control):
 
 
 def layout(provider='Kalshi'):
+    from app.sections.information.game_information_view import layout as information_layout
     prefix = provider.lower()
     polymarket = provider == 'Polymarket'
     default_frequency = DEFAULT_QUOTE_UPDATE_SECONDS[provider]
@@ -145,7 +148,8 @@ def layout(provider='Kalshi'):
         dcc.Store(id=f'{prefix}-rules-signature'),
         *([dcc.Store(id='kalshi-models'),dcc.Store(id='kalshi-applied-criteria'),
            dcc.Store(id='kalshi-filter-quotes'), dcc.Store(id='kalshi-quick-request'),dcc.Store(id='kalshi-quick-scan'),
-           dcc.Store(id='kalshi-quick-state')] if not polymarket else []),
+           dcc.Store(id='kalshi-quick-state'),dcc.Store(id='kalshi-game-archive'),
+           dcc.Store(id='kalshi-opened-archive')] if not polymarket else []),
         *([dcc.Store(id='polymarket-distribution-state'),dcc.Store(id='polymarket-models'),
            dcc.Store(id='polymarket-quick-request'),dcc.Store(id='polymarket-quick-completed'),
            dcc.Interval(id='polymarket-model-poll',interval=750,disabled=True)] if polymarket else []),
@@ -163,9 +167,15 @@ def layout(provider='Kalshi'):
         ], id=f'{prefix}-list'),
         html.Section([
             html.Div([html.A(f'← Back to {provider} games', id=f'{prefix}-back', className='back-to-games'),
-                html.Button('Pull Live Markets / Save snapshot', id=f'{prefix}-pull', n_clicks=0, className='pull-markets-button')],
+                html.Button('Pull Live Markets / Save snapshot', id=f'{prefix}-pull', n_clicks=0, className='pull-markets-button')
+                if polymarket else html.Div([
+                    html.Button('Refresh & save tab',id='kalshi-pull',n_clicks=0,className='export-button'),
+                    html.Button('Pull all markets',id='kalshi-game-pull',n_clicks=0,className='pull-markets-button')
+                ],className='kalshi-pull-actions')],
                 className='detail-page-actions'),
+            html.Div(id='kalshi-game-pull-status',role='status',className='load-status') if not polymarket else None,
             html.Div(id=f'{prefix}-game-header'),
+            html.Div(id='kalshi-game-conditions',className='market-game-conditions') if not polymarket else None,
             html.Div([
                 field('View', dcc.Dropdown(id=f'{prefix}-snapshot', options=[dict(label='Live quotes', value='live')], value='live', clearable=False)),
                 field('Quote updates', dcc.Dropdown(id=f'{prefix}-frequency', options=[dict(label='Every 2 seconds', value=2),
@@ -173,6 +183,7 @@ def layout(provider='Kalshi'):
                     dict(label='Every 30 seconds', value=30), dict(label='Paused', value=0)],
                     value=default_frequency, clearable=False)),
             ], className='kalshi-detail-controls'),
+            html.Div(id='kalshi-snapshot-status',className='snapshot-description',role='status') if not polymarket else None,
             html.Div([
                 field('Game Outcome Forecast Method',dcc.Dropdown(id='polymarket-game-method',value='PPP',clearable=False,
                     options=quick_methods.game_options())),
@@ -184,6 +195,7 @@ def layout(provider='Kalshi'):
                          className='panel market-criteria') if polymarket else None,
             dcc.Tabs(id=f'{prefix}-category', value='Game Lines', children=[], mobile_breakpoint=0, className='market-category-tabs'),
             filter_panel() if not polymarket else None,
+            information_layout('kalshi-') if not polymarket else None,
             html.Div([
                 html.Div([
                     html.Div(id=f'{prefix}-quote-status',className='load-status exchange-update-line',role='status'),
@@ -204,6 +216,7 @@ def layout(provider='Kalshi'):
             ], id=f'{prefix}-quote-content'),
             prop_probability.outlet(prefix),
         ], id=f'{prefix}-detail', style={'display': 'none'}, className='sportsbook-view kalshi-sportsbook'),
+        kalshi_slip.layout() if not polymarket else None,
         html.Details([html.Summary('API connection & update speed'),
             html.P([f'This page uses {provider}’s ', html.A('public market-data REST API',
                 href='https://docs.polymarket.com/market-data/discover-markets' if polymarket else DOCS, target='_blank', rel='noopener noreferrer'),
@@ -223,7 +236,7 @@ def layout(provider='Kalshi'):
     ], id=f'{prefix}-page', style={'display': 'none'}, className='kalshi-page')
 
 
-def cards(catalog, provider='Kalshi', game_href=href):
+def cards(catalog, provider='Kalshi', game_href=href, *, saved=None):
     groups = {}
     for game in catalog.get('games', []):
         day = format_eastern(game['start']).split(' ')[0] if game.get('start') else 'Start time unavailable'
@@ -231,11 +244,11 @@ def cards(catalog, provider='Kalshi', game_href=href):
     content = []
     for day, games in groups.items():
         content.append(html.H3(day, className='game-date-heading'))
-        content.append(html.Div([game_card(game,provider,game_href) for game in games], className='game-grid'))
+        content.append(html.Div([game_card(game,provider,game_href,saved=(saved or {}).get(game['id'])) for game in games], className='game-grid'))
     return content or html.P(f'No open {provider} game events in this window. Try 14 days or refresh the list.', className='saved-market-empty')
 
 
-def game_card(game, provider='Kalshi', game_href=href):
+def game_card(game, provider='Kalshi', game_href=href, *, saved=None):
     teams = matchup(game)
     rows = []
     if teams:
@@ -252,8 +265,15 @@ def game_card(game, provider='Kalshi', game_href=href):
                   html.Span(format_eastern(game['start']) if game.get('start') else 'Start time unavailable',
                             className='game-time')],className='game-card-heading'),
         *rows,
+        html.Small(game.get('venue'),className='kalshi-venue') if game.get('venue') else None,
         html.Div([html.Small(f"{len(game['events'])} linked event groups"),
-                  html.A('View / Pull markets →',href=game_href(game['sport'],game['id']))],className='game-card-footer'),
+                  html.A('View markets →' if provider=='Kalshi' else 'View / Pull markets →',
+                         href=game_href(game['sport'],game['id']))],className='game-card-footer'),
+        html.Div([
+            html.Small(saved or 'No game snapshot yet',id=dict(type='kalshi-card-status',game=game['id']),role='status'),
+            html.Button('Pull all markets',id=dict(type='kalshi-card-pull',game=game['id']),n_clicks=0,
+                        className='pull-markets-button',**{'aria-label':'Pull all markets for '+game['title']})
+        ],className='game-card-footer kalshi-card-actions') if provider=='Kalshi' else None,
     ],className='panel game-card kalshi-game-card')
 
 
@@ -265,7 +285,8 @@ def game_header(game, provider='Kalshi', event_url=None):
             html.Strong(item['abbreviation']),html.Small(item['name'])],className='matchup-team')
     banner = html.Div([team(teams[0][0]), html.Div([
         html.Strong(format_eastern(game['start']) if game.get('start') else 'Scheduled start unavailable'),
-        html.Small(game['sport']+' · '+provider)],className='matchup-start'),team(teams[0][1])],className='matchup-banner') if teams else html.H2(game['title'])
+        html.Small(game['sport']+' · '+provider),
+        html.Small(game['venue']) if game.get('venue') else None],className='matchup-start'),team(teams[0][1])],className='matchup-banner') if teams else html.H2(game['title'])
     return html.Div([banner,
         html.A(f'Open this game on {provider} ↗', href=event_url or KalshiService.url(game['id']), target='_blank', rel='noopener noreferrer', className='market-link')],
         className='kalshi-matchup-header')
@@ -273,7 +294,16 @@ def game_header(game, provider='Kalshi', event_url=None):
 
 def categories(game):
     available = {category(game['sport'], t) for t in game['events']} if game else set()
-    return [value for value in CATEGORIES if value in available]+([FILTER] if game else [])
+    tabs=[]
+    for value in CATEGORIES:
+        if value not in available:continue
+        tabs.append(value)
+        if value=='Player Props' and game['sport']=='NBA':
+            tabs.extend(tab for tab in NBA_TABS if any(in_category('NBA',t,tab) for t in game['events']))
+    if game:
+        tabs.append(FILTER)
+        if game.get('sport') in {'NFL','NBA'}:tabs.append(ADDITIONAL_INFORMATION)
+    return tabs
 
 
 def filter_panel():
@@ -281,11 +311,16 @@ def filter_panel():
         html.H2(FILTER),html.H3('Apply Criteria'),
         html.P('Choose the methods and thresholds used to highlight selections in the market tabs.',className='ppp-comparison-note'),
         html.Div([
-            field('Game Outcome Forecast Method',dcc.Dropdown(id='kalshi-game-method',value='PPP',clearable=False,
-                options=[dict(label=label,value=value) for label,value in [('PPP','PPP'),('EPA','EPA'),('ELO / Power Rating','ELO')]])),
-            field('Player Forecast Method',dcc.Dropdown(id='kalshi-player-method',value='WHP',clearable=False,
-                options=[dict(label=label,value=value) for label,value in [('Weighted Historical Performance (WHP)','WHP'),
-                    ('Usage & Opportunity (UO)','UO'),('Opponent-Adjusted Matchup (OAM)','OAM'),('Pace & Game Environment (PGE)','PGE')]])),
+            html.Div([
+                field('Game Outcome Forecast Method',dcc.Dropdown(id='kalshi-game-method',value='PPP',
+                    clearable=False,options=quick_methods.game_options())),
+                html.P(id='kalshi-game-forecast-history',className='forecast-history',role='status'),
+            ],className='forecast-method-control'),
+            html.Div([
+                field('Player Forecast Method',dcc.Dropdown(id='kalshi-player-method',value='WHP',
+                    clearable=False,options=quick_methods.player_options(detailed=True))),
+                html.P(id='kalshi-player-forecast-history',className='forecast-history',role='status'),
+            ],className='forecast-method-control'),
         ],className='forecast-methods'),
         html.Div([
             field('Estimated Probability (%)',dcc.Input(id='kalshi-probability-threshold',type='number',value=75,min=0,max=100,step='any')),
@@ -364,6 +399,10 @@ def comparison_rows(row,snapshot=None,provider='Kalshi'):
         edge=probability-market if probability is not None and market is not None else None
         label=row.get(side+'_label') or side.title()
         display=row.get('_display_label') or formatter(row,side,snapshot)[0]
+        price=(kalshi_slip.price(snapshot,row,side,display,odds_text(market))
+               if not polymarket and kalshi_slip.available(snapshot,row,market) else
+               html.Span(odds_text(market),className='market-price kalshi-price',
+                         title='American odds equivalent of this outcome’s quoted buying price / payout, before fees.'))
         action={}
         if key:=prop_chart_key(row,snapshot,provider,side):
             display,action=prop_probability.row_action(display,key,provider.lower(),**prop_chart_context(snapshot))
@@ -373,8 +412,7 @@ def comparison_rows(row,snapshot=None,provider='Kalshi'):
                                  className='kalshi-outcome-labels') if row.get('quote_stale') else None,
                       *line_actions(snapshot or {},row,provider,side,grouped=row.get('category')=='Game Lines')],
                      title=f"{row['title']} · {side.title()}: {label} · {row['ticker']} · Payout/notional ${row['notional']:g} · {row['status']}"),
-            html.Span(odds_text(market),className='market-price kalshi-price',
-                      title='American odds equivalent of this outcome’s quoted buying price / payout, before fees.'),
+            price,
             html.Span(probability_text(market),className='market-probability'),
             html.Span(probability_text(probability),className='market-probability model-probability',title=row.get('model_method','')+': '+row.get('model_detail','Estimate unavailable')),
             html.Span(odds_text(probability),className='market-probability model-fair-odds'),
@@ -413,7 +451,7 @@ def market_sections(snapshot, provider='Kalshi', *,lazy=True,view_id=None):
             name=player_subject(rows[0])
             if name:
                 stat=rows[0].get('event_title','').split(':',1)
-                stat=stat[1].strip() if len(stat)==2 else family.removesuffix('PROT').replace('_',' ').title()
+                stat=stat[1].strip() if len(stat)==2 else player_stat(rows[0],snapshot['sport']) or family.removesuffix('PROT')
                 title=name+' - '+stat+(' (Protected)' if family.endswith('PROT') else '')
         if polymarket:
             from sports_analytics.polymarket_labels import section_title

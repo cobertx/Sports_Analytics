@@ -150,6 +150,39 @@ class PublicDraftKingsChecks(TestCase):
             self.assertEqual(download.call_count, 2)
         self.assertFalse(self.api.mock_calls)
 
+    def test_fanduel_early_board_is_scoped_and_does_not_increase_credits(self):
+        service = NbaMarketService(self.api, self.root/'fd.db')
+        self.api.account_id.return_value = 'test'
+        self.api.get.return_value.json.return_value = []
+        with patch.object(service.public_board,'events',return_value=[self.event]):
+            early = service.pull(self.game,'missing')
+            self.api.get.assert_called_once_with('sports/basketball_nba/events')
+            self.assertEqual(early['cost'],0)
+            self.assertEqual(early['bookmaker'],'fanduel')
+            self.assertNotIn('draftkings',str(early['raw_response']))
+            self.assertEqual(len(early['rows']),6)
+            self.assertEqual(service.saved_snapshot('123',early['csv_file'])['rows'],early['rows'])
+            self.assertFalse(self.service.history('123'))
+            self.api.get.reset_mock()
+            events = SimpleNamespace(json=lambda:[self.event])
+            empty = SimpleNamespace(json=lambda:dict(id=self.event['id'],bookmakers=[]),
+                                    headers={'x-requests-last':'0'})
+            self.api.get.side_effect = [events,empty]
+            self.assertEqual(service.pull(self.game,'empty')['csv_file'],early['csv_file'])
+            self.assertEqual(self.api.get.call_count,2)
+            self.assertEqual(len(service.snapshot_options('123')),1)
+            with self.assertRaises(DataSourceError):
+                service.pull(self.game,'empty')
+            self.assertEqual(self.api.get.call_count,2)
+
+    def test_fanduel_rejects_other_dates_and_books(self):
+        service = NbaMarketService(None, self.root/'fd.db')
+        later = (datetime.fromisoformat(self.game['start'])+timedelta(days=2)).isoformat()
+        for event in [dict(self.event,commence_time=later),dict(self.event,bookmakers=[self.book])]:
+            with patch.object(service.public_board,'events',return_value=[event]), self.assertRaises(DataSourceError):
+                service.pull_public(self.game)
+        self.assertFalse(service.snapshot_options('123'))
+
 
 class DraftKingsChecks(TestCase):
     def setUp(self):
@@ -175,6 +208,16 @@ class DraftKingsChecks(TestCase):
                               whp_service=self.props, filtered_results_service=self.reports)
         self.cb = callback_functions(self.app)
 
+    def test_fanduel_free_button_never_triggers_paid_pull(self):
+        context = dict(GAME, sport='NBA', token='active')
+        self.fd.pull_public.return_value = dict(self.data,bookmaker='fanduel',source=PUBLIC_SOURCE)
+        with patch('app.sections.markets.callbacks.ctx',SimpleNamespace(triggered_id='market-detail-free')):
+            result = self.cb['pull_game_detail'](3,0,1,context,'#nba-game-123','NBA','market')
+        self.assertEqual(result['source'],PUBLIC_SOURCE)
+        self.fd.pull_public.assert_called_once_with(context)
+        self.fd.pull.assert_not_called()
+        self.fd.pull_paid.assert_not_called()
+
     def test_cards_and_archives(self):
         for sport, package in [('NBA', NBA_MARKETS), ('NFL', NFL_MARKETS), ('NCAAF', NFL_MARKETS)]:
             prefix = '#'+sport.lower()+'-draftkings'
@@ -194,18 +237,18 @@ class DraftKingsChecks(TestCase):
         self.assertEqual([option['value'] for option in options], ['dk.csv'])
         self.assertEqual(selected, 'dk.csv')
         self.assertEqual(opened['bookmaker'], 'draftkings')
-        self.assertIn('error',self.cb['pull_game_detail'](1,0,context,ROUTE,'NBA','market'))
+        self.assertIn('error',self.cb['pull_game_detail'](1,0,0,context,ROUTE,'NBA','market'))
         self.dk.pull.assert_not_called()
-        result = self.cb['pull_game_detail'](1,0,opened,ROUTE,'NBA','market')
+        result = self.cb['pull_game_detail'](1,0,0,opened,ROUTE,'NBA','market')
         self.dk.pull.assert_called_once()
         self.assertEqual(self.cb['detail_pull_status'](result,'#nba-game-123'), [])
         self.dk.pull_paid.assert_not_called()
         self.dk.pull_paid.return_value = self.data
         trigger = SimpleNamespace(triggered_id='market-detail-full')
         with patch('app.sections.markets.callbacks.ctx',trigger):
-            self.cb['pull_game_detail'](1,1,opened,ROUTE,'NBA','market')
+            self.cb['pull_game_detail'](1,1,0,opened,ROUTE,'NBA','market')
             trigger.triggered_id = 'market-detail-pull'
-            self.cb['pull_game_detail'](2,1,opened,ROUTE,'NBA','market')
+            self.cb['pull_game_detail'](2,1,0,opened,ROUTE,'NBA','market')
         self.dk.pull_paid.assert_called_once()
         self.assertEqual(self.dk.pull.call_count, 2)
         self.fd.pull.assert_not_called()

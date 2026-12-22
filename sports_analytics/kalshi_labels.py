@@ -20,7 +20,8 @@ def player_stat(row, sport):
     family=row['event_ticker'].split('-',1)[0].removeprefix('KX'+sport).removesuffix('PROT')
     stat=(NBA_STATS if sport=='NBA' else FOOTBALL_STATS).get(family)
     if stat:return stat_label(stat)
-    special={'STOCK':'Steals + Blocks','2D':'Double Double','DD':'Double Double','3D':'Triple Double'}
+    special={'STOCK':'Steals + Blocks','2D':'Double Double','DD':'Double Double','3D':'Triple Double',
+             'RRYDS':'Rushing + Receiving Yards'}
     if family in special:return special[family]
     event=row.get('event_title') or ''
     detail=event.split(':',1)[1].strip() if ':' in event else ''

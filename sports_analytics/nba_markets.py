@@ -3,8 +3,8 @@
 from .nfl_markets import NflMarketService
 
 # Official event-odds market keys. One bookmaker; at most 13 market credits.
-# Availability depends on FanDuel and proximity to tipoff. No extra requests
-# are sent to discover missing markets or fill gaps in a saved response.
+# If no event or no priced markets are returned, the public FanDuel board
+# can supply standard game lines without another Odds API request.
 NBA_MARKETS = {
     "alternate_spreads": ("Game", "Alternate spreads"),
     "alternate_totals": ("Game", "Alternate points total"),

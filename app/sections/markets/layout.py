@@ -32,6 +32,8 @@ def layout():
                 html.Div([
                     html.Div([
                         html.Button("Pull Live Markets", id="market-detail-pull", n_clicks=0, className="pull-markets-button"),
+                        html.Button("Get game lines · 0 credits", id="market-detail-free", n_clicks=0, hidden=True,
+                                    className="export-button", title="Get posted FanDuel moneylines, spreads and totals from odds-fetcher"),
                         html.Button("Full markets · Uses API credits", id="market-detail-full", n_clicks=0,
                                     className="export-button", title="Request game lines, alternate lines and player props from The Odds API"),
                     ], className="market-pull-actions"),
