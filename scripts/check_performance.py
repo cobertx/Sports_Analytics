@@ -405,7 +405,12 @@ class MarketPerformanceChecks(TestCase):
             os.utime(replacement,ns=(stamp.st_atime_ns,stamp.st_mtime_ns))
             replacement.replace(csv_path)
             self.assertEqual(service.history('123')[0]['rows'][0]['odds'],-120)
-            self.assertEqual(read.call_count,1)
+            # NBA history merges the public FanDuel board and the configured paid account.
+            self.assertCountEqual([call.args[0] for call in read.call_args_list],
+                                  [service.public_board.account, 'account'])
+            read.reset_mock()
+            self.assertEqual(service.history('123')[0]['rows'][0]['odds'],-120)
+            read.assert_not_called()
         log.path.unlink()
         service.history('123')
         self.assertEqual(len(log.records('account')),1)
