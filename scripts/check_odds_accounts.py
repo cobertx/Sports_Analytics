@@ -32,6 +32,7 @@ P=sha256(PRIMARY.encode()).hexdigest(); B=sha256(BACKUP.encode()).hexdigest()
 SECOND_BACKUP = 'second-backup-test-secret'
 THIRD_BACKUP = 'third-backup-test-secret'
 FOURTH_BACKUP = 'fourth-backup-test-secret'
+FIFTH_BACKUP = 'fifth-backup-test-secret'
 
 
 def response(body=None, *, used=10, remaining=490, last=0, status=200, code=None, headers=True):
@@ -58,7 +59,7 @@ class OddsAccountsChecks(TestCase):
     def setUp(self):
         temporary=TemporaryDirectory();self.addCleanup(temporary.cleanup);self.root=Path(temporary.name)
         env=patch.dict(os.environ,{'ODDS_API_KEY':PRIMARY,'ODDS_API_KEY_2':BACKUP,'ODDS_API_KEY_3':'',
-                                   'ODDS_API_KEY_4':'','ODDS_API_KEY_5':''})
+                                   'ODDS_API_KEY_4':'','ODDS_API_KEY_5':'','ODDS_API_KEY_6':''})
         env.start();self.addCleanup(env.stop)
         network=patch('requests.sessions.Session.request',side_effect=AssertionError('No external requests in tests'))
         network.start();self.addCleanup(network.stop)
@@ -295,14 +296,22 @@ class OddsAccountsChecks(TestCase):
         self.assertEqual(markets.saved_snapshot('123', database['csv_file'])['rows'], database['rows'])
         self.assertEqual(self.session.get.call_count, 2)
 
-    @patch.dict(os.environ, {'ODDS_API_KEY_3': SECOND_BACKUP, 'ODDS_API_KEY_4': THIRD_BACKUP,
-                             'ODDS_API_KEY_5': FOURTH_BACKUP})
     def test_dashboard_combines_quota_and_history_for_five_keys_without_exposing_keys(self):
+        self.check_dashboard_accounts(5)
+
+    def test_dashboard_combines_quota_and_history_for_six_keys_without_exposing_keys(self):
+        self.check_dashboard_accounts(6)
+
+    def check_dashboard_accounts(self, count):
         game,event,body=fixture();markets=self.market()
-        keys = [PRIMARY, BACKUP, SECOND_BACKUP, THIRD_BACKUP, FOURTH_BACKUP]
+        keys = [PRIMARY, BACKUP, SECOND_BACKUP, THIRD_BACKUP, FOURTH_BACKUP, FIFTH_BACKUP][:count]
+        labels = ['Primary (ODDS_API_KEY)', 'Backup (ODDS_API_KEY_2)', 'Second backup (ODDS_API_KEY_3)',
+                  'Third backup (ODDS_API_KEY_4)', 'Fourth backup (ODDS_API_KEY_5)', 'Fifth backup (ODDS_API_KEY_6)'][:count]
+        env = patch.dict(os.environ, {f'ODDS_API_KEY_{i}': k for i, k in enumerate(keys[2:], 3)})
+        env.start();self.addCleanup(env.stop)
         self.session.get.side_effect = [response([event]), *(exhausted() for _ in keys[:-1]), response(body, last=17)]
         saved = markets.pull(game, 'page')
-        self.assertEqual(saved['api_account_id'], sha256(FOURTH_BACKUP.encode()).hexdigest())
+        self.assertEqual(saved['api_account_id'], sha256(keys[-1].encode()).hexdigest())
         self.assertEqual(self.keys_sent(), [PRIMARY, *keys])
         entered, release = Event(), Event()
         replies = iter([*(response(used=500, remaining=0) for _ in keys[:-1]), response(used=17, remaining=483)])
@@ -344,14 +353,13 @@ class OddsAccountsChecks(TestCase):
         self.assertFalse(pending)
         if log_pending:
             _, _, _, history, _, _ = poll('logged_usage', True, 'ODDS_API', 0, 0, None)
-        self.assertEqual(list(graph.figure.data[0].values),[2017,483])
+        self.assertEqual(list(graph.figure.data[0].values),[500*(count-1)+17,483])
         from dash._utils import to_json as dash_json
         rendered=dash_json(metrics)
-        for label in ('Primary (ODDS_API_KEY)', 'Backup (ODDS_API_KEY_2)', 'Second backup (ODDS_API_KEY_3)',
-                      'Third backup (ODDS_API_KEY_4)', 'Fourth backup (ODDS_API_KEY_5)'):
+        for label in labels:
             self.assertIn(label, rendered)
         self.assertEqual(sum(r['credits'] for r in history),17)
-        self.assertEqual([row['account'] for row in history if row['credits']], ['Fourth backup (ODDS_API_KEY_5)'])
+        self.assertEqual([row['account'] for row in history if row['credits']], [labels[-1]])
         with app.server.test_client() as client:
             layout_response = client.get('/_dash-layout')
             self.assertEqual(layout_response.status_code, 200)

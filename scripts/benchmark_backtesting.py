@@ -49,10 +49,9 @@ def performance_summary(args, now):
                     if entry['state'] == 'completed' and key not in finished:
                         finished.add(key)
                         print(f'Trial {trial} {key} finished at {perf_counter()-start:.3f}s', flush=True)
-                if not service.active_jobs():
-                    manifest = manager.refresh(context, manifest['id'])
+                if not any(e['state'] in ('running', 'queued', 'pausing') for e in entries.values()):
                     break
-                sleep(.25)
+                sleep(.5)
             durations.append(perf_counter()-start)
             failed = {key: entry.get('message', entry['state']) for key, entry in manifest['entries'].items()
                       if entry['state'] != 'completed'}

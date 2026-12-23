@@ -696,6 +696,7 @@ ODDS_API_KEY_2=your_backup_api_key_here
 ODDS_API_KEY_3=your_second_backup_api_key_here
 ODDS_API_KEY_4=your_third_backup_api_key_here
 ODDS_API_KEY_5=your_fourth_backup_api_key_here
+ODDS_API_KEY_6=your_fifth_backup_api_key_here
 ```
 
 Backup keys are optional. The app tries configured keys in order, moving to the next key when the provider explicitly reports `OUT_OF_USAGE_CREDITS` or a saved balance shows zero remaining credits. It rechecks an exhausted allowance through the free sports endpoint after five minutes so it can use replenished credits. A quota error that may have incurred a charge stops the pull, as does exhaustion of all configured allowances. Identical key values are counted once. Raw credentials stay on the server. [The Odds API error codes](https://the-odds-api.com/liveapi/guides/v4/api-error-codes.html#out-of-usage-credits)
