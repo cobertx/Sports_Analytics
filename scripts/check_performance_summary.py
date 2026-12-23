@@ -75,18 +75,44 @@ class PerformanceSummaryChecks(TestCase):
         callbacks=callback_functions(app)
         return app,callbacks
 
-    def post_callback(self,app,name,values,changed):
+    def post_callback(self,app,name,values,changed,*,expected_status=200):
         key,meta=next((key,meta) for key,meta in app.callback_map.items() if meta.get('callback') and meta['callback'].__wrapped__.__name__==name)
         with app.server.test_client() as client:
             response=client.post('/_dash-update-component',json=dict(output=key,
                 outputs=[dict(id=o.component_id,property=o.component_property) for o in meta['output']],
                 inputs=[dict(**i,value=wire_value(i,values)) for i in meta['inputs']],
                 state=[dict(**i,value=wire_value(i,values)) for i in meta['state']],changedPropIds=[changed]))
-        self.assertEqual(response.status_code,200,response.get_data(as_text=True))
+        self.assertEqual(response.status_code,expected_status,response.get_data(as_text=True))
+        if expected_status==204:return
         payload=response.get_json()['response']
         for identity,props in payload.items():
             if identity in values and len(props)==1:values[identity]=next(iter(props.values()))
         return payload
+
+    def test_running_progress_keeps_charts_until_a_displayed_result_changes(self):
+        saved=self.seed('ppp')
+        manifest=self.manager.new(self.context,{
+            'ppp':dict(state='completed',run_id=saved['run_id']),
+            'elo':dict(state='running',job_id='active',percent=10,message='Starting'),
+        },self.request,'performance-rerun')
+        app,_=self.app()
+        values={'performance-context':self.context,'performance-market':'margin','performance-team':'__all__',
+                'performance-limit':10,'performance-start':None,'performance-end':None,'performance-playoffs':'exclude',
+                'performance-line':None,'performance-state':manifest,'performance-tolerance':5,
+                'performance-rendered':None,'performance-basis':'all'}
+        def update(status=200):
+            return self.post_callback(app,'performance_results',values,'performance-state.data',expected_status=status)
+        self.assertIn(saved['run_id'],str(update()))
+        entry=manifest['entries']['elo']
+        with patch.object(self.backend,'saved',side_effect=AssertionError('Progress cannot reread reports')):
+            entry.update(percent=75,message='Evaluating 750 games')
+            update(204)
+        entry.update(state='paused')
+        self.assertIn('Paused',str(update()))
+        entry.update(state='failed',message='A missing input')
+        self.assertIn('A missing input',str(update()))
+        entry.update(state='completed',run_id=self.seed('elo')['run_id'])
+        self.assertIn(entry['run_id'],str(update()))
 
     def test_elo_coverage_matches_opened_results_for_full_and_common_samples(self):
         for key in ('ppp','epa','elo'):

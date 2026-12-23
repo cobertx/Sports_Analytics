@@ -50,6 +50,19 @@ def team_history():
     return pd.DataFrame(rows)
 
 
+def epv_dataset(frame):
+    from models.Game_Outcome.EPA.NBA_EPA import FEATURES
+    from models.Game_Outcome.EPA.nba_epa_training import NBAEPADataset
+    rows = frame.assign(additional_points=0., offensive_possessions=100., defensive_possessions=100.)
+    for name in FEATURES:
+        for prefix in ['start_', 'def_start_']:
+            rows[prefix+name] = float(name == 'intercept')
+    ids = frame.game_id.drop_duplicates().tolist()
+    xx = np.repeat((100*np.eye(len(FEATURES)))[None, :, :], len(ids), axis=0)
+    xy = np.zeros((len(ids), len(FEATURES))); xy[:, 0] = 100
+    return NBAEPADataset(rows, ids, xx, xy, {})
+
+
 def saved_game_report(run_id='a'*64,created='2025-10-01T12:00:00Z'):
     context=dict(sport='NBA',group='game-outcome',model='ppp',entity='__all__',entity_label='All teams',
         market=None,start=None,end=None,limit=10,tolerance=5,line=None,lookback=20,include_playoffs=False,interval_level=.8)
@@ -61,6 +74,121 @@ def saved_game_report(run_id='a'*64,created='2025-10-01T12:00:00Z'):
 
 
 class ReplayChecks(TestCase):
+    def test_replay_validates_disjoint_pairs_and_rechecks_changes_and_bad_rows(self):
+        frame = team_history().drop(columns='season')
+        model = game_model('NBA', 'ppp')
+        model.config = replace(model.config, minimum_training_games=6, minimum_team_games=1,
+                               minimum_calibration_games=4, maximum_calibration_games=9)
+        dates = sorted(frame.event_date.unique())
+        revised = frame.copy()
+        revised.loc[revised.game_id.eq('15-0'), 'possessions'] += 2
+        bad = revised.copy()
+        bad.loc[bad.game_id.eq('20-0') & bad.is_home.eq(1), 'points_allowed'] += 1
+        cases = [(frame, dates[18]), (frame, dates[19]), (frame, dates[19]+pd.Timedelta(hours=1)),
+                 (revised, dates[20]), (revised.iloc[8:], dates[21])]
+        expected = [asdict(type(model)(model.config).predict(rows, 'A', 'B', date)) for rows, date in cases]
+        with replay_cache(), patch.object(model, '_history', wraps=model._history) as validate:
+            prepare = model.prepare_replay()
+            actual = [asdict(prepare(rows, date)('A', 'B')) for rows, date in cases]
+            self.assertEqual(len(validate.call_args_list[1].args[0]), 4)
+            self.assertEqual(validate.call_count, 4)
+            with self.assertRaisesRegex(ValueError, 'disagree'):
+                prepare(bad.iloc[8:], dates[21])
+            self.assertEqual(asdict(prepare(*cases[-1])('A','B')), expected[-1])
+        self.assertEqual(actual, expected)
+
+    def test_validating_yesterdays_forecast_reuses_only_its_exact_fit(self):
+        frame = team_history()
+        model = game_model('NBA', 'ppp')
+        model.config = replace(model.config, minimum_training_games=6, minimum_team_games=1,
+                               minimum_calibration_games=4, maximum_calibration_games=10)
+        first, second = sorted(frame.event_date.unique())[-2:]
+        revised = frame.copy()
+        revised.loc[frame.game_id.eq('17-1'), 'possessions'] += 2
+        with replay_cache(), patch.object(model, '_ratings', wraps=model._ratings) as fit:
+            model.predict(frame, 'A', 'B', first.isoformat())
+            fit.reset_mock()
+            model.predict(frame, 'C', 'D', second.isoformat())
+            self.assertEqual(fit.call_count, 1)
+            self.assertEqual(pd.Timestamp(fit.call_args.args[1]), second)
+            fit.reset_mock()
+            actual = model.predict(revised, 'C', 'D', second.isoformat())
+            self.assertGreater(fit.call_count, 1)
+        self.assertEqual(asdict(actual), asdict(type(model)(model.config).predict(revised, 'C', 'D', second)))
+
+    def test_epa_appends_midweek_across_year_boundary_and_invalidates_revised_states(self):
+        frame = team_history()
+        # Two games per date. The Dec 29 ISO week continues into January.
+        frame['event_date'] = pd.date_range('2025-12-15', periods=22, tz='UTC').repeat(4)
+        frame['available_at'] = frame.event_date + pd.Timedelta(hours=8)
+        dataset = epv_dataset(frame)
+        model = game_model('NBA', 'epa')
+        model.config = replace(model.config, minimum_training_games=6, minimum_team_games=1,
+                               minimum_calibration_games=4, maximum_calibration_games=15)
+        days = pd.date_range('2025-12-31', '2026-01-05', tz='UTC')
+        revised = replace(dataset, state_xy=dataset.state_xy.copy())
+        revised.state_xy[0, 0] += 10
+        def direct(data, date):
+            return asdict(type(model)(model.config).predict(data, 'A', 'B', date.isoformat()))
+        expected = [direct(dataset, date) for date in days] + [direct(revised, days[-1])]
+        with replay_cache():
+            prepare = model.prepare_replay(dataset)
+            actual = [asdict(prepare(dataset.games, date.isoformat())('A', 'B')) for date in days]
+            actual.append(asdict(model.prepare_replay(revised)(revised.games, days[-1].isoformat())('A', 'B')))
+        self.assertNotEqual(expected[-1], expected[-2])
+        self.assertEqual(actual, expected)
+
+    def test_same_cutoff_fits_once_but_scores_and_skips_each_matchup(self):
+        frame = team_history()
+        # The last game starts an hour later, with the same eligible history.
+        frame.loc[frame.game_id.eq('21-1'), 'event_date'] += pd.Timedelta(hours=1)
+        frame.loc[frame.game_id.eq('20-1'), 'neutral'] = 1
+        now = pd.Timestamp('2026-01-01', tz='UTC')
+        pairs = eligible_pairs(frame, '__all__', frame.event_date.min(), now, now, limit=6)
+        # An unknown team must not poison the next matchup at the same time.
+        pairs[0] = pairs[0].replace({'team': {'A': 'UNKNOWN'}})
+        def replay(model):
+            result = dict(context=dict(sport='NBA', lookback=None), records=[], skipped=[])
+            BacktestingService(publish_latest=False)._games(result, model, frame, None, pairs)
+            return result
+
+        def create():
+            model = game_model('NBA', 'ppp')
+            model.config = replace(model.config, minimum_training_games=6, minimum_team_games=1,
+                                   minimum_calibration_games=4, maximum_calibration_games=9)
+            return model
+        reference = replay(SimpleNamespace(predict=create().predict))
+        model = create()
+        with patch.object(model, '_prepare_history', wraps=model._prepare_history) as prepare:
+            result = replay(model)
+        self.assertEqual(prepare.call_count, 4)
+        self.assertEqual([g['game_id'] for g in result['skipped']], ['19-0'])
+        self.assertEqual(len(result['records']), 5)
+        self.assertEqual(result, reference)
+
+    def test_date_calibration_extends_only_an_unchanged_complete_prefix(self):
+        model = game_model('NBA', 'ppp')
+        model.config = replace(model.config, minimum_training_games=6, minimum_team_games=1,
+                               minimum_calibration_games=4, maximum_calibration_games=9)
+        frame = model._history(team_history(), '2026-01-01T00:00:00Z')
+        original = frame.iloc[:-8]
+        revised = frame.copy()
+        revised.loc[revised.game_id.eq('17-1'), 'available_at'] = frame.event_date.max()
+        with replay_cache():
+            model._calculate_calibration(original)
+            with patch.object(CalibrationRows, 'before', autospec=True,
+                              side_effect=CalibrationRows.before) as before:
+                extended = model._calculate_calibration(frame)
+                self.assertEqual(before.call_count, 2)
+            delayed = model._calculate_calibration(revised)
+            split = model._calculate_calibration(frame.iloc[:-2])
+            complete = model._calculate_calibration(frame)
+            shifted = model._calculate_calibration(frame.iloc[4:])
+        for rows, actual in [(frame, extended), (revised, delayed), (frame.iloc[:-2], split),
+                             (frame, complete), (frame.iloc[4:], shifted)]:
+            self.assertEqual(actual, model._calculate_calibration(rows))
+        self.assertNotEqual(delayed, extended)
+
     def test_pair_selection_matches_grouped_reference_with_ties_and_incomplete_games(self):
         frame=team_history().sample(frac=1,random_state=8).assign(season_type='regular')
         now=pd.Timestamp('2026-01-01',tz='UTC')
@@ -750,14 +878,7 @@ class ReplayChecks(TestCase):
 
     def test_game_models_match_full_calibration_with_rolling_windows(self):
         frame = team_history()
-        from models.Game_Outcome.EPA.NBA_EPA import FEATURES
-        epv_frame = frame.assign(additional_points=0., offensive_possessions=100., defensive_possessions=100.)
-        for name in FEATURES:
-            for prefix in ['start_', 'def_start_']:
-                epv_frame[prefix+name] = float(name == 'intercept')
-        ids = frame.game_id.drop_duplicates().tolist()
-        xx = np.repeat((100*np.eye(len(FEATURES)))[None, :, :], len(ids), axis=0)
-        xy = np.zeros((len(ids), len(FEATURES))); xy[:, 0] = 100
+        epv = epv_dataset(frame)
         with patch('requests.sessions.Session.request', side_effect=AssertionError('No HTTP')):
             for sport, key, module in [
                 ('NFL', 'ppp', 'models.Game_Outcome.PPP.PPP'), ('NFL', 'epa', 'models.Game_Outcome.PPP.PPP'),
@@ -772,10 +893,10 @@ class ReplayChecks(TestCase):
                 for lookback in [None, 12]:
                     for day in [20, 21]:
                         cutoff = pd.Timestamp('2025-08-01', tz='UTC')+pd.Timedelta(days=3*day)
-                        source = epv_frame if (sport, key) == ('NBA', 'epa') else frame
+                        source = epv.games if (sport, key) == ('NBA', 'epa') else frame
                         history = estimation_history(source, cutoff, lookback, paired=True)
                         if (sport, key) == ('NBA', 'epa'):
-                            history = SimpleNamespace(games=history, game_ids=ids, state_xx=xx, state_xy=xy, quality={})
+                            history = replace(epv, games=history)
                         inputs.extend((history, h, a, cutoff) for h, a in [('A', 'B'), ('C', 'D')])
                 if module:
                     with patch(module+'.calibration_tail', side_effect=full_calibration):

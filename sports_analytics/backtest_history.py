@@ -82,7 +82,7 @@ class NBAReplayHistory:
             data.prepare_saved(through,phases=phases)
 
     def ensure(self,key,entity,limit,lower,upper,include_playoffs,config,progress=None):
-        from .backtesting_service import eligible_pairs,season_phases
+        from .backtesting_service import _eligible_matchups,season_phases
         phases=['regular','postseason'] if include_playoffs else ['regular']
         now=self.backtesting.now()
         latest=min(now,upper-pd.Timedelta(nanoseconds=1))
@@ -105,12 +105,15 @@ class NBAReplayHistory:
                     self.epa_season(season,lambda done,total,message:notify(message))
                 targets,_=self.backtesting.game_inputs('NBA','ppp')
                 targets=season_phases(targets,'NBA');targets=targets[targets.season_type.isin(phases)]
-                games=eligible_pairs(targets,entity,lower,upper,now,limit=limit)
-                available=len(games)
-                if games:earliest=games[0].event_date.min()
+                # Warmup checks need only the count and the first matchup.
+                # Leave the individual game frames to the replay itself.
+                candidates,dates=_eligible_matchups(targets,entity,lower,upper,now)
+                dates=dates.iloc[-limit:]
+                available=len(dates)
                 if available<limit:
                     if lower>pd.Timestamp(f'{season}-07-01',tz='UTC'):break
                     continue
+                earliest=dates['min'].iloc[0]
                 try:training,_=self.backtesting.game_inputs('NBA',key)
                 except DataSourceError:continue
                 training=season_phases(training,'NBA');training=training[training.season_type.isin(phases)]
@@ -125,7 +128,7 @@ class NBAReplayHistory:
                     if prior.empty or prior.loc[prior.elapsed_minutes.eq(48),'game_id'].nunique()<config.minimum_calibration_games:
                         continue
                 warmup=config.minimum_training_games+config.maximum_calibration_games
-                teams=set(games[0].team)
+                teams=set(candidates.loc[candidates.game_id.eq(dates.index[0]),'team'])
                 if (prior.game_id.nunique()>=warmup and all(
                         prior[prior.team.eq(team)].game_id.nunique()>=config.minimum_team_games for team in teams)):
                     notify(f'Ready: latest {limit:,} {entity} games plus earlier training/calibration history')

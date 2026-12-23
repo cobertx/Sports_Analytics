@@ -148,7 +148,7 @@ Forecast NBA matchups by combining scoring efficiency per possession with a comm
 
 ### Implementation
 
-The NBA PPP module estimates possessions from team boxes, fits the NBA-specific opponent-adjusted efficiency baseline and projects a shared pace. The saved NBA service calibrates score errors chronologically and returns moneyline, spread and total probabilities with sport-specific settlement rules. Replay evaluates complete tipoff groups from newest to oldest until the calibration sample is full. Each fit still excludes results unavailable at its tipoff. The calibration step reads scores directly from the validated away and home pairs in each tipoff group.
+The NBA PPP module estimates possessions from team boxes, fits the NBA-specific opponent-adjusted efficiency baseline and projects a shared pace. The saved NBA service calibrates score errors chronologically and returns moneyline, spread and total probabilities with sport-specific settlement rules. Replay evaluates complete tipoff groups from newest to oldest until the calibration sample is full. Each fit still excludes results unavailable at its tipoff. The calibration step reads scores directly from the validated away and home pairs in each tipoff group. Games at the same tipoff share a league fit. A later validation step may reuse that fit only if the earlier rows, cutoff and model settings match. Newly published scores enter calibration in complete tipoff groups.
 
 ## PPP NFL
 
@@ -172,7 +172,7 @@ Use event-based expected possession value to evaluate how on-court events change
 
 ### Implementation
 
-Reconcile saved public event feeds with scoreboard and box totals before reconstructing possession labels. Fit expected remaining possession value from pre-action state, derive signed team residual rates, and combine the resulting efficiencies with a shared-pacing model. The NBA EPA service uses distinct inputs, archives and chronological score-error calibration. A replay can reuse validation errors only when the eligible rows, ordered game IDs, possession-state statistics and settings match. Each weekly fit aligns the reconciled games to possession states once and reads validation scores from the checked pairs.
+Reconcile saved public event feeds with scoreboard and box totals before reconstructing possession labels. Fit expected remaining possession value from pre-action state, derive signed team residual rates, and combine the resulting efficiencies with a shared-pacing model. The NBA EPA service uses distinct inputs, archives and chronological score-error calibration. A replay can reuse validation errors only when the eligible rows, ordered game IDs, possession-state statistics and settings match. Each weekly fit aligns the reconciled games to possession states once and reads validation scores from the checked pairs. When a replay adds games partway through an ISO week, every new matchup uses the original first tipoff of that week as its training cutoff. The final pregame estimate still uses its own cutoff.
 
 ## EPA NFL
 
@@ -196,7 +196,7 @@ Use Elo and power ratings as a transparent NBA team-strength benchmark. The rati
 
 ### Implementation
 
-The NBA configuration updates sequential neutral ratings from prior results and fits weighted regularized point margins. A separate positive scoring and shared-pacing model supplies the score and total signal. Chronological calibration reconciles the first-stage forecasts and keeps NBA archives and settings scoped to the sport. Replay checks the ordered game history before resuming Elo updates. It keeps simultaneous tipoffs together and releases pending scores only after their availability time. The margin and scoring fits use the same team indices, and the rating updates follow the validated tipoff order.
+The NBA configuration updates sequential neutral ratings from prior results and fits weighted regularized point margins. A separate positive scoring and shared-pacing model supplies the score and total signal. Chronological calibration reconciles the first-stage forecasts and keeps NBA archives and settings scoped to the sport. Replay checks the ordered game history before resuming Elo updates. It keeps simultaneous tipoffs together and releases pending scores only after their availability time. The margin and scoring fits use the same team indices, and the rating updates follow the validated tipoff order. Simultaneous matchups share one league fit. Validation can use that same fit only for matching inputs and cutoff. Each team keeps its own rating, and neutral games retain their own venue adjustment.
 
 ## ELO NFL
 
@@ -204,7 +204,7 @@ Use Elo to benchmark NFL win strength and compare how point-margin and per-oppor
 
 ### Implementation
 
-Run the NFL Elo configuration on saved results in chronological order with regularized power margins and a separate positive efficiency and drive-based scoring engine. Fit the reconciliation on earlier prediction errors. The NFL forecast service preserves season settings, archived inputs and push-aware outputs. Replay retains pending updates across a reusable stretch of identical games. Each weekly validation fit observes the original cutoff and season carry. The weekly power and scoring fits share one team index for the eligible games.
+Run the NFL Elo configuration on saved results in chronological order with regularized power margins and a separate positive efficiency and drive-based scoring engine. Fit the reconciliation on earlier prediction errors. The NFL forecast service preserves season settings, archived inputs and push-aware outputs. Replay retains pending updates across a reusable stretch of identical games. Each weekly validation fit observes the original cutoff and season carry. The weekly power and scoring fits share one team index for the eligible games. A weekly holdout can reuse a fit computed at the same kickoff with identical ordered observations and settings. The held scores are evaluated separately.
 
 ## ELO NCAAF
 
@@ -212,7 +212,7 @@ Use college-specific Elo and power margins as a selected-school rating baseline.
 
 ### Implementation
 
-The college Elo configuration applies its own seasonal carry, ridge scoring margins, and reconciliation. Positive scoring rates are measured per play through a shared scoring adapter. Completed ESPN boxes can backfill paired team games using observed passing and rushing attempts. College CSV drive fields retain their original definitions and probabilities use the college chronological score errors. A replay can reuse sequential ratings for an unchanged stretch of college games, including delayed results and season transitions. The power and scoring fits use the same school index within each training window.
+The college Elo configuration applies its own seasonal carry, ridge scoring margins, and reconciliation. Positive scoring rates are measured per play through a shared scoring adapter. Completed ESPN boxes can backfill paired team games using observed passing and rushing attempts. College CSV drive fields retain their original definitions and probabilities use the college chronological score errors. A replay can reuse sequential ratings for an unchanged stretch of college games, including delayed results and season transitions. The power and scoring fits use the same school index within each training window. A weekly fit can be reused within the replay only for the same school cohort, ordered observations, cutoff and settings. Each game keeps its own eligibility checks.
 
 ## PACE NBA
 
@@ -220,7 +220,7 @@ Pace & Possession forecasts an NBA game's shared regulation pace and the two tea
 
 ### Implementation
 
-Prepare duration-aware team boxes and estimate possessions from shooting, rebounding and turnovers. Fit regularized team tempo and log-efficiency regressions, estimate held-forward pace errors and correlated scoring errors, then simulate seeded score pairs with time-scaled overtime. Store integer score and margin counts for probability, push and interval calculations. Replay visits the latest regulation tipoff groups first and finishes the entire boundary group before selecting calibration errors. Quick Filtering can share duration-aware boxes with AODE and Four Factors. Each method estimates its own scoring effects.
+Prepare duration-aware team boxes and estimate possessions from shooting, rebounding and turnovers. Fit regularized team tempo and log-efficiency regressions, estimate held-forward pace errors and correlated scoring errors, then simulate seeded score pairs with time-scaled overtime. Store integer score and margin counts for probability, push and interval calculations. Replay visits the latest regulation tipoff groups first and finishes the entire boundary group before selecting calibration errors. Quick Filtering can share duration-aware boxes with AODE and Four Factors. Each method estimates its own scoring effects. The replay validates newly added games separately when the earlier observations remain unchanged. It fits one league model for simultaneous matchups and generates the complete seeded score sample for each game.
 
 ## AODE NBA
 
@@ -228,7 +228,7 @@ Adjusted Offensive & Defensive Efficiency expresses offense and defense in point
 
 ### Implementation
 
-Fit additive ridge offense, opposing defense and venue terms to duration-aware NBA observations. Use the shared PACE estimator for possessions and held-forward regulation games for paired scoring-rate calibration. Simulate score pairs, shared volume and time-scaled overtime, then archive rated inputs, settings and push-aware market outputs. Replay selects regulation calibration games in complete tipoff groups and reuses their errors only when the underlying observations and settings agree. The scan shares prepared boxes with PACE and Four Factors when source revisions agree.
+Fit additive ridge offense, opposing defense and venue terms to duration-aware NBA observations. Use the shared PACE estimator for possessions and held-forward regulation games for paired scoring-rate calibration. Simulate score pairs, shared volume and time-scaled overtime, then archive rated inputs, settings and push-aware market outputs. Replay selects regulation calibration games in complete tipoff groups and reuses their errors only when the underlying observations and settings agree. The scan shares prepared boxes with PACE and Four Factors when source revisions agree. A backtest shares the fitted league efficiencies across games with an identical cutoff. Each matchup retains its own scoring rates, venue and full sequence of regulation and overtime draws.
 
 ## FF NBA
 
@@ -236,4 +236,4 @@ Four Factors explains NBA scoring through shooting, turnovers, offensive rebound
 
 ### Implementation
 
-Fit factor-specific exposure-weighted regularized offense, defense and venue effects. Combine projected factors and free-throw accuracy with the box-score scoring and possession identities. Draw paired factor and pace errors from held-forward games, reconcile efficiency with shared pace, and simulate seeded full-game score pairs for pricing. Replay checks factor exposures for the entire tipoff group before selecting the most recent eligible paired errors. Quick Filtering can reuse prepared duration-aware boxes. Four Factors still validates its own counts and requires positive exposures for held-out errors.
+Fit factor-specific exposure-weighted regularized offense, defense and venue effects. Combine projected factors and free-throw accuracy with the box-score scoring and possession identities. Draw paired factor and pace errors from held-forward games, reconcile efficiency with shared pace, and simulate seeded full-game score pairs for pricing. Replay checks factor exposures for the entire tipoff group before selecting the most recent eligible paired errors. Quick Filtering can reuse prepared duration-aware boxes. Four Factors still validates its own counts and requires positive exposures for held-out errors. The replay checks new boxes separately only when prior boxes remain unchanged and the games are disjoint. A shared tipoff fit still produces a separate paired-error simulation for every matchup.

@@ -1251,6 +1251,15 @@ Each trial writes to its own temporary directory. Repetitions share one cutoff,
 check the output digest and report the median time. The benchmark leaves saved
 runs alone and excludes worker startup, downloads and dashboard rendering.
 
+To measure **Rerun simulations** across all six NBA game methods, run
+`python scripts/benchmark_backtesting.py --sport NBA --performance-summary --games 500 --repeat 3`.
+This mode includes the Performance Summary controller, isolated worker startup,
+per-game checkpoints and report exports. It times chart construction separately.
+Add `--as-of 2026-12-23T01:56:00Z` to pin the evaluation cutoff. The benchmark
+uses local history and temporary reports. Live source refreshes, browser transfer
+and painting are outside the measurement. See the
+[backtest performance checks](docs/BACKTEST_PERFORMANCE.md) for the comparison.
+
 Saved-season decoding reuses at most four payloads, keyed by their exact contents.
 Each cache lookup returns an independent frame; expiry checks, manual refreshes
 and stale-data notices still apply. Statistic filtering operates across numeric

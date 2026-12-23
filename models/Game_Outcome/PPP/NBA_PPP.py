@@ -19,7 +19,7 @@ if __name__ == "__main__":
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from models.replay import CalibrationRows, replay_memoized, calibration_tail, input_digest
+from models.replay import CalibrationRows, NBAReplay, calibration_tail, input_digest, replay_fit
 from models.season_weights import calendar_weights, season_ids
 from models.Game_Outcome.PPP.PPP import MarketProbability, PPPError, PPPForecast
 
@@ -119,12 +119,11 @@ class NBAPPPModel:
                 not result.event_date.eq(other.event_date).all() or
                 not np.allclose(result.possessions, other.possessions)):
             raise PPPError("NBA team rows disagree on opponent, score, date, venue or possessions.")
+        # Season inference is row-local. Give the forecast and calibration
+        # the same annotated rows so identical fits have identical keys.
+        if "season" not in result:
+            result["season"] = season_ids(result, "NBA")
         return result
-
-    @replay_memoized
-    def _forecast_ratings(self, history, as_of):
-        # Calibration already caches the complete fold, including its fit.
-        return self._ratings(history, as_of)
 
     def _ratings(self, history, as_of):
         if history.game_id.nunique() < self.config.minimum_training_games:
@@ -159,9 +158,7 @@ class NBAPPPModel:
                         matchup_ppp(a["offense"], h["defense"], ratings["league"])]
         return np.asarray(efficiencies) * pace, {"possessions": pace, "home_ppp": efficiencies[0], "away_ppp": efficiencies[1]}
 
-    @replay_memoized
-    def _validation_fold(self, training, held, held_date):
-        ratings = self._ratings(training, held_date)
+    def _validation_fold(self, training, held, held_date, ratings):
         errors = []
         for game_id, home, away, home_points, away_points in held_games(held):
             try:
@@ -180,8 +177,9 @@ class NBAPPPModel:
             training = folds.before(held_date)
             if training.game_id.nunique() < self.config.minimum_training_games:
                 return []
-            return folds.fold(self,self._validation_fold,training,held,held_date)
-        errors = calibration_tail(history, 'event_date', self.config.maximum_calibration_games, evaluate)
+            return folds.fitted_fold(self, self._ratings, self._validation_fold, training, held, held_date)
+        errors = folds.extend_tail(self, history, lambda rows:
+            calibration_tail(rows, 'event_date', self.config.maximum_calibration_games, evaluate))
         if len(errors) < self.config.minimum_calibration_games:
             raise PPPError(f"NBA PPP needs {self.config.minimum_calibration_games} chronological validation games; found {len(errors)}.")
         return errors
@@ -202,10 +200,6 @@ class NBAPPPModel:
         if not owner:
             return pending.result()
         try:
-            # Season inference is row-local. Compute missing source years
-            # once instead of parsing the same event dates in every fold.
-            if "season" not in history:
-                history = history.assign(season=season_ids(history, "NBA"))
             errors = self._calculate_calibration(history)
             with self._calibration_lock:
                 self._calibrations[key] = errors
@@ -221,7 +215,13 @@ class NBAPPPModel:
                 self._calibration_pending.pop(key)
 
     def predict(self, frame, home_team, away_team, as_of, neutral=False):
-        history = self._history(frame, as_of)
+        return self._prepare_history(self._history(frame, as_of), as_of)(home_team, away_team, neutral)
+
+    def prepare_replay(self, dataset=None):
+        return NBAReplay(self._history, self._prepare_history)
+
+    def _prepare_history(self, history, as_of):
+        """Fit one information set and return a scorer for its scheduled games."""
         errors = self._calibration(history)
         residuals = np.asarray([[row["home_error"], row["away_error"]] for row in errors])
         covariance = np.cov(residuals, rowvar=False, ddof=1)
@@ -229,19 +229,25 @@ class NBAPPPModel:
         total_var = float(covariance.sum())
         if min(margin_var, total_var) <= 0:
             raise PPPError("NBA held-out residuals do not support a nonzero score distribution.")
-        means, details = self._means(self._forecast_ratings(history, as_of), home_team, away_team)
+        ratings = replay_fit(self, self._ratings, history, as_of)
         bias = residuals.mean(axis=0)
-        # Home/away empirical bias is learned from prior games only. Neutral
-        # venues retain common bias without the learned home differential.
-        means += bias.mean() if neutral else bias
-        if (means < 0).any():
-            raise PPPError("NBA calibration produced invalid score means.")
-        diagnostics = {"method": "NBA additive adjusted PPP / shared possessions / normal residual baseline",
-                       "as_of": pd.Timestamp(as_of).isoformat(), "last_game_date": history.event_date.max().date().isoformat(),
-                       "training_games": history.game_id.nunique(), "validation_games": len(errors),
-                       "score_covariance": covariance.tolist(), "validation_residuals": [dict(row) for row in errors], "teams": details,
-                       "limitations": "Estimated box-score possessions; full-game overtime included. No EPV, injury, lineup or explicit overtime simulator."}
-        return NBAPPPForecast(home_team, away_team, float(means[0]), float(means[1]), math.sqrt(margin_var), math.sqrt(total_var), diagnostics)
+        last_game = history.event_date.max().date().isoformat()
+        training_games = history.game_id.nunique()
+
+        def matchup(home_team, away_team, neutral=False):
+            means, details = self._means(ratings, home_team, away_team)
+            # Home/away empirical bias is learned from prior games only. Neutral
+            # venues retain common bias without the learned home differential.
+            means += bias.mean() if neutral else bias
+            if (means < 0).any():
+                raise PPPError("NBA calibration produced invalid score means.")
+            diagnostics = {"method": "NBA additive adjusted PPP / shared possessions / normal residual baseline",
+                           "as_of": pd.Timestamp(as_of).isoformat(), "last_game_date": last_game,
+                           "training_games": training_games, "validation_games": len(errors),
+                           "score_covariance": covariance.tolist(), "validation_residuals": [dict(row) for row in errors], "teams": details,
+                           "limitations": "Estimated box-score possessions; full-game overtime included. No EPV, injury, lineup or explicit overtime simulator."}
+            return NBAPPPForecast(home_team, away_team, float(means[0]), float(means[1]), math.sqrt(margin_var), math.sqrt(total_var), diagnostics)
+        return matchup
 
 
 def main():

@@ -454,11 +454,22 @@ class ReplayHistory:
         self.rows=frame.sort_values(['event_date','game_id'])
         self.events=pd.DatetimeIndex(self.rows.event_date)
         self.available=pd.DatetimeIndex(self.rows.available_at)
+        self.pair_codes=None
 
     def before(self,cutoff,lookback,*,entity='team',paired=False):
         end=self.events.searchsorted(cutoff,side='left')
         rows=self.rows.iloc[:end]
         eligible=self.available[:end]<cutoff
+        if paired and lookback is None:
+            # Factorize once, but count only published sides at this cutoff.
+            # Code zero is a missing game ID, excluded by groupby as well.
+            if self.pair_codes is None:
+                self.pair_codes=pd.factorize(self.rows.game_id,sort=False)[0]+1
+            codes=self.pair_codes[:end]
+            counts=np.bincount(codes[eligible],minlength=len(self.rows)+1)
+            counts[0]=0
+            eligible &= counts[codes]==2
+            return rows.copy() if eligible.all() else rows.iloc[eligible]
         if not eligible.all():rows=rows.iloc[eligible]
         return bound_history(rows,lookback,entity,paired)
 
@@ -1098,22 +1109,34 @@ class BacktestingService:
     @replay_scope
     def _games(self,result,model,frame,dataset,games,progress=None,*,checkpoint=None,start_at=0):
         history=ReplayHistory(frame)
+        prepare=(model.prepare_replay(dataset) if result['context'].get('sport')=='NBA'
+                 and hasattr(model,'prepare_replay') else None)
         previous_cutoff=None
         for number,pair in enumerate(games[start_at:],start_at+1):
             previous_records,previous_skips=len(result['records']),len(result['skipped'])
-            h=pair[pair.is_home.eq(1)].iloc[0];a=pair[pair.is_home.eq(0)].iloc[0]
+            # eligible_pairs has already checked there is exactly one of each.
+            h,a=pair.iloc[0],pair.iloc[1]
+            if h.is_home!=1:h,a=a,h
             try:
                 cutoff=h.event_date
                 # Only model inputs and schedule identities go into predict.
                 if cutoff!=previous_cutoff:
                     prior=history.before(cutoff,result['context']['lookback'],paired=True)
-                    previous_cutoff=cutoff
                     home=prior[prior.is_home.eq(1)]
                     baseline_margin=float((home.points-home.points_allowed).mean()) if len(home) else None
                     baseline_total=float((home.points+home.points_allowed).mean()) if len(home) else None
-                inputs=replace(dataset,games=prior) if dataset is not None else prior
+                    inputs=replace(dataset,games=prior) if dataset is not None and prepare is None else prior
+                    matchup=None
+                    previous_cutoff=cutoff
                 if progress:progress(number-1,len(games),f'Calculating forecast: {a.team} @ {h.team} ({number:,}/{len(games):,})')
-                forecast=model.predict(inputs,h.team,a.team,cutoff.isoformat(),bool(h.get('neutral',False)))
+                neutral=bool(h.get('neutral',False))
+                if prepare is not None:
+                    # Share only the league fit at this exact cutoff. Score and
+                    # checkpoint every matchup independently, including skips.
+                    if matchup is None:matchup=prepare(inputs,cutoff.isoformat())
+                    forecast=matchup(h.team,a.team,neutral)
+                else:
+                    forecast=model.predict(inputs,h.team,a.team,cutoff.isoformat(),neutral)
                 margin=float(h.points-a.points);total=float(h.points+a.points)
                 prob=forecast.spread(forecast.home_team,0).probability
                 common=dict(game_id=str(h.game_id),date=cutoff.isoformat(),label=f'{a.team} @ {h.team}',

@@ -80,6 +80,9 @@ NBA event EPV.
 carry, ridge power margins, positive scoring per play and fitted reconciliation.
 An explicit internal adapter reuses the shared scoring kernel; CSV drive fields
 remain actual drives rather than being overwritten with play counts. Both regression designs use one school index per eligible training sample.
+When an Elo holdout has the same cutoff, ordered school observations and settings
+as an earlier forecast, the replay can reuse the fitted ratings. It still scores
+each matchup separately and retains the college eligibility rules.
 
 Initial defaults: 180-day recency half-life, 10 cohort training games, 8 minimum
 chronological calibration games (up to 120), and 3 prior appearances for each

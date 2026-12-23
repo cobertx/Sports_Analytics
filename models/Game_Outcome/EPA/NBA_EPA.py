@@ -5,7 +5,7 @@ EPV plus signed possession residual ratings projects pregame efficiency; actual
 future lineups, action outcomes and target pace never enter a prediction.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 import math
 
@@ -18,7 +18,8 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from models.league_fit import LatestFit
-from models.replay import CalibrationRows, FoldTeamStats, cached_calculation, fingerprint, calibration_tail, input_digest
+from models.replay import (CalibrationRows, FoldTeamStats, NBAReplay, cached_calculation,
+                           fingerprint, calibration_tail, input_digest)
 from sports_analytics.history_freshness import using_saved_nba_history
 from models.season_weights import calendar_weights
 from models.Game_Outcome.PPP.PPP import PPPError
@@ -74,11 +75,13 @@ class NBAEPAModel(NBAPPPModel):
         if history.game_id.nunique() < self.config.minimum_training_games:
             raise PPPError("Not enough reconciled NBA games for EPA/EPV.")
         unique = history.drop_duplicates("game_id").set_index("game_id")
-        ids = unique.event_date
-        indices = [i for i, game_id in enumerate(dataset.game_ids) if game_id in ids.index]
-        if len(indices) != len(ids):
+        # One index lookup keeps the original state-array order for both
+        # reductions, including when only a subset has been published.
+        positions = unique.index.get_indexer(dataset.game_ids)
+        indices = np.flatnonzero(positions >= 0)
+        if len(indices) != len(unique):
             raise PPPError("NBA EPV state statistics are missing for training games.")
-        games = unique.loc[[dataset.game_ids[i] for i in indices]]
+        games = unique.iloc[positions[indices]]
         weights = calendar_weights(games, as_of, self.config.half_life_days, 'NBA', self.config.prior_season_weight).to_numpy()
         penalty = np.full(len(FEATURES), self.config.state_ridge)
         penalty[0] = 0
@@ -111,8 +114,8 @@ class NBAEPAModel(NBAPPPModel):
         return {"state_beta": state_beta, "team_beta": team_beta, "teams": mapping}
 
     def _team_stats(self, history, as_of):
-        return FoldTeamStats(history, lambda frame: calendar_weights(
-            frame, as_of, self.config.half_life_days, 'NBA', self.config.prior_season_weight).to_numpy(), float_values=True)
+        weights = calendar_weights(history, as_of, self.config.half_life_days, 'NBA', self.config.prior_season_weight)
+        return FoldTeamStats(history, row_weights=weights.to_numpy(), float_values=True)
 
     def _epv_means(self, history, fitted, home, away, as_of, neutral=False, *, stats=None):
         stats = stats if stats is not None else self._team_stats(history, as_of)
@@ -147,7 +150,7 @@ class NBAEPAModel(NBAPPPModel):
         return np.asarray(means), details
 
     def _cached_fit_epv(self, history, dataset, cutoff, state_key):
-        return cached_calculation(self, 'fit_epv', (history, cutoff, state_key),
+        return cached_calculation(self, 'fit_epv', (history, pd.Timestamp(cutoff).isoformat(), state_key),
                                   lambda: self._fit_epv(history, dataset, cutoff))
 
     def _validation_fold(self, training, held, cutoff, dataset, state_key):
@@ -165,25 +168,43 @@ class NBAEPAModel(NBAPPPModel):
 
     def _epv_calibration(self, history, dataset, state_key):
         folds = CalibrationRows(history)
-        weeks = history.event_date.dt.strftime("%G-%V")
         def evaluate(held):
             cutoff = held.event_date.min()
+            # An append can start midway through an ISO week. Keep that
+            # week's original training cutoff even for its newest games.
+            monday = cutoff.normalize() - pd.Timedelta(days=cutoff.weekday())
+            cutoff = folds.events[folds.events.searchsorted(monday)]
             training = folds.before(cutoff)
             if training.game_id.nunique() < self.config.minimum_training_games:
                 return []
             return cached_calculation(self, 'epv_validation_fold', lambda: (folds.key(training), folds.key(held), cutoff, state_key),
                 lambda: self._validation_fold(training, held, cutoff, dataset, state_key))
-        return calibration_tail(history, weeks, self.config.maximum_calibration_games, evaluate)
+        def calculate(rows):
+            weeks = rows.event_date.dt.strftime("%G-%V")
+            return calibration_tail(rows, weeks, self.config.maximum_calibration_games, evaluate)
+        return folds.extend_tail(self, history, calculate, source=state_key)
 
     def predict(self, dataset, home_team, away_team, as_of, neutral=False):
         history = self._history(dataset.games, as_of)
+        matchup = self._prepare_matchups(history, as_of, dataset, self._state_key(dataset))
+        return matchup(home_team, away_team, neutral)
+
+    @staticmethod
+    def _state_key(dataset):
+        states = fingerprint((dataset.game_ids, dataset.state_xx, dataset.state_xy))
+        return sha256(repr(states).encode()).digest()
+
+    def prepare_replay(self, dataset):
+        """Bind one job's fixed state arrays, varying only eligible game rows."""
+        state_key = self._state_key(dataset)
+        def prepare(rows, as_of):
+            return self._prepare_matchups(rows, as_of, replace(dataset, games=rows), state_key)
+        return NBAReplay(self._history, prepare)
+
+    def _prepare_matchups(self, history, as_of, dataset, state_key):
         required = {"offensive_points", "additional_points", "offensive_possessions", "defensive_possessions"} | {prefix+x for prefix in ("start_", "def_start_") for x in FEATURES}
         if not required <= set(history) or not np.isfinite(history[sorted(required)].to_numpy(float)).all():
             raise PPPError("Prepare reconciled NBA EPV states and possession contexts before fitting EPA.")
-        # Include game ordering and both state arrays without traversing the
-        # complete ID list again for every week in this calibration.
-        states = fingerprint((dataset.game_ids, dataset.state_xx, dataset.state_xy))
-        state_key = sha256(repr(states).encode()).digest()
         def calibration():
             errors = self._epv_calibration(history, dataset, state_key)
             if len(errors) < self.config.minimum_calibration_games:
@@ -202,19 +223,26 @@ class NBAEPAModel(NBAPPPModel):
         if min(margin_var,total_var) <= 0:
             raise PPPError("NBA EPA validation residuals do not support nonzero score uncertainty.")
         fitted = self._cached_fit_epv(history, dataset, as_of, state_key)
-        means, teams = self._epv_means(history, fitted, home_team, away_team, as_of, neutral)
+        stats = self._team_stats(history, as_of)
         bias = residuals.mean(axis=0)
-        means += bias.mean() if neutral else bias
-        diagnostics = {"method": "NBA event-based EPV ridge / signed possession residuals / normal score-error baseline",
-                       "forecast_method": "EPA", "as_of": pd.Timestamp(as_of).isoformat(),
-                       "last_game_date": history.event_date.max().date().isoformat(), "training_games": history.game_id.nunique(),
-                       "validation_games": len(errors), "validation_residuals": errors, "score_covariance": covariance.tolist(),
-                       "margin_mae": float(np.abs(residuals[:,0]-residuals[:,1]).mean()),
-                       "total_mae": float(np.abs(residuals.sum(axis=1)).mean()), "teams": teams,
-                       "epv_features": list(FEATURES), "state_coefficients": fitted["state_beta"].tolist(),
-                       "data_quality": dataset.quality,
-                       "limitations": "Public event-based EPV research baseline. Normal full-game residuals; no tracking, shot clock, injury/lineup forecast or explicit overtime simulator. Calibration fits are not untouched-future performance."}
-        return NBAEPAForecast(home_team, away_team, float(means[0]), float(means[1]), math.sqrt(margin_var), math.sqrt(total_var), diagnostics)
+        last_game = history.event_date.max().date().isoformat()
+        training_games = history.game_id.nunique()
+        margin_mae = float(np.abs(residuals[:,0]-residuals[:,1]).mean())
+        total_mae = float(np.abs(residuals.sum(axis=1)).mean())
+
+        def matchup(home_team, away_team, neutral=False):
+            means, teams = self._epv_means(history, fitted, home_team, away_team, as_of, neutral, stats=stats)
+            means += bias.mean() if neutral else bias
+            diagnostics = {"method": "NBA event-based EPV ridge / signed possession residuals / normal score-error baseline",
+                           "forecast_method": "EPA", "as_of": pd.Timestamp(as_of).isoformat(),
+                           "last_game_date": last_game, "training_games": training_games,
+                           "validation_games": len(errors), "validation_residuals": [dict(row) for row in errors], "score_covariance": covariance.tolist(),
+                           "margin_mae": margin_mae, "total_mae": total_mae, "teams": teams,
+                           "epv_features": list(FEATURES), "state_coefficients": fitted["state_beta"].tolist(),
+                           "data_quality": dataset.quality,
+                           "limitations": "Public event-based EPV research baseline. Normal full-game residuals; no tracking, shot clock, injury/lineup forecast or explicit overtime simulator. Calibration fits are not untouched-future performance."}
+            return NBAEPAForecast(home_team, away_team, float(means[0]), float(means[1]), math.sqrt(margin_var), math.sqrt(total_var), diagnostics)
+        return matchup
 
 
 def main():

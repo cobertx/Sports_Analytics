@@ -37,6 +37,13 @@ def nba_game_comparison(context):
     return context['sport']=='NBA' and context['group']=='game-outcome'
 
 
+def displayed_entries(entries):
+    """Progress ticks belong to the job monitor, not the comparison charts."""
+    return {key:({field:value for field,value in entry.items() if field not in ('percent','message')}
+                 if entry.get('state') in PENDING_STATES else entry)
+            for key,entry in entries.items()}
+
+
 def nba_report_sample(report):
     """Use attempted game IDs and forecast cutoffs, including legitimate skips."""
     rows=[*report['records'],*report.get('skipped',[])]
@@ -670,7 +677,9 @@ def register(app,backtesting):
                 matching=({**applied,'lookback':None} if latest else applied)==request
             if not manifest or manifest['context']!=context or not matching:
                 return html.P('Load performance to see results for these filters.',className='backtest-status'),None
-            signature=[manifest['id'],manifest['entries'],market,tolerance,basis]
+            # Keep the live progress store up to date without reading all
+            # completed reports and rebuilding four charts on every tick.
+            signature=[manifest['id'],displayed_entries(manifest['entries']),market,tolerance,basis]
             if signature==previous:raise PreventUpdate
             return manager.presentation(manifest,market,tolerance,basis),signature
         except (ValueError,TypeError,OSError,DataSourceError) as exc:return html.P(str(exc),className='backtest-status'),None

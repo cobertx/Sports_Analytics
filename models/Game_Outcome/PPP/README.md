@@ -485,6 +485,14 @@ home, away, Over and Under charts. Player props have no PPP probability model.
 
 Backtests select complete pairs before applying the game limit. NBA calibration scans whole tipoff groups from newest to oldest and orders tied errors by game ID. NFL calibration holds out full weeks and can reuse the errors for an identical unweighted history. Each fold computes its own time weights. A saved result must be available before the applicable cutoff.
 
+For NBA replays, games with identical tipoffs share one validated history and
+set of ratings. A later validation fit can use those ratings when its ordered
+training rows, cutoff and configuration match exactly. The replay extends
+the calibration sample only when all earlier rows remain unchanged and every
+new event is later. Corrections, overlapping tipoffs and moving windows trigger
+a fresh selection of qualifying errors. Each matchup retains its own score
+projection, settlement probabilities and checkpoint.
+
 Run `python -m unittest discover -s tests -q`. The existing PPP, NBA market and
 EPA tests verify paper examples, odds conversions, pushes, cutoff filtering,
 chronological behavior, model selection, cache reuse and dashboard callbacks.

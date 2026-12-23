@@ -9,7 +9,7 @@ import pandas as pd
 
 from models.Game_Outcome.PPP.NBA_PPP import NBAPPPModel
 from models.Game_Outcome.PPP.PPP import MarketProbability, PPPError, PPPForecast
-from models.replay import CalibrationRows, calibration_tail, replay_memoized
+from models.replay import CalibrationRows, calibration_tail, replay_fit
 from models.season_weights import calendar_weights
 from models.weighted_design import normal_equations
 
@@ -175,12 +175,6 @@ class NBAPaceModel(NBAPPPModel):
             raise PPPError(f"{self.method} requires positive final team scores.")
         return history
 
-    @replay_memoized
-    def _forecast_fit(self, history, cutoff):
-        # Validation folds are memoized as a whole. Only forecast fits need
-        # their own entry for other matchups at the same cutoff.
-        return self._fit(history, cutoff)
-
     def _fit(self, history, cutoff):
         # A complete pair is ordered away then home. A fold can have only one
         # published side, so check both the side and game ID before striding.
@@ -242,9 +236,7 @@ class NBAPaceModel(NBAPPPModel):
     def _forecast_details(self, fit, home, away):
         return {}
 
-    @replay_memoized
-    def _validation_fold(self, training, held, cutoff):
-        fit = self._fit(training, cutoff)
+    def _validation_fold(self, training, held, cutoff, fit):
         records = []
         venues = held.neutral if "neutral" in held else np.zeros(len(held), dtype=bool)
         for game, team, opponent, venue, points, allowed, possessions, minutes in zip(
@@ -269,38 +261,44 @@ class NBAPaceModel(NBAPPPModel):
             training = folds.before(cutoff)
             if len(training) < 2 * self.config.minimum_training_games:
                 return []
-            return folds.fold(self, self._validation_fold, training, held, cutoff)
+            return folds.fitted_fold(self, self._fit, self._validation_fold, training, held, cutoff)
 
         regulation = held_home.loc[held_home.elapsed_minutes.eq(48)]
-        records = calibration_tail(regulation, "event_date", self.config.maximum_calibration_games, evaluate)
+        records = folds.extend_tail(self, regulation, lambda rows:
+            calibration_tail(rows, "event_date", self.config.maximum_calibration_games, evaluate))
         if len(records) < self.config.minimum_calibration_games:
             raise PPPError(f"{self.method} requires {self.config.minimum_calibration_games} chronological regulation score pairs; found {len(records)}.")
         return records
 
-    def predict(self, frame, home_team, away_team, as_of, neutral=False):
-        history = self._history(frame, as_of)
+    def _prepare_history(self, history, as_of):
         records = self._calibration(history)
         errors = np.asarray([record["score_error"] for record in records])
         pace_errors = np.asarray([record["pace_error"] for record in records])
-        fit = self._forecast_fit(history, as_of)
-        pace, rates = self._project(fit, home_team, away_team, neutral)
-        pace = max(1., float(pace + pace_errors.mean()))
-        bias = errors.mean(axis=0)
-        if neutral:
-            bias[:] = bias.mean()
+        fit = replay_fit(self, self._fit, history, as_of)
+        pace_bias = pace_errors.mean()
+        pace_sd = max(.5, float(pace_errors.std(ddof=1)))
+        pace_mae = float(np.abs(pace_errors).mean())
+        last_game = history.event_date.max().date().isoformat()
+        home_bias = errors.mean(axis=0)
+        neutral_bias = np.full_like(home_bias, home_bias.mean())
         # A small variance floor keeps integer simulations usable in
         # near-deterministic calibration samples.
         covariance = np.cov(errors, rowvar=False) + np.eye(2) * self.residual_variance_floor
-        pace_sd = max(.5, float(pace_errors.std(ddof=1)))
-        diagnostics = dict(method=self.description, forecast_method=self.method, as_of=pd.Timestamp(as_of).isoformat(),
-                           last_game_date=history.event_date.max().date().isoformat(),
-                           training_games=len(history)//2, validation_games=len(records),
-                           regulation_calibration_games=len(errors), projected_possessions=pace,
-                           pace_mae=float(np.abs(pace_errors).mean()), pace_sd=pace_sd,
-                           simulations=self.config.simulations, includes_overtime=True, limitations=self.limitations)
-        diagnostics[self.covariance_key] = covariance.tolist()
-        diagnostics.update(self._forecast_details(fit, home_team, away_team))
-        parameters = [pace, pace_sd, rates.tolist(), bias.tolist(), covariance.tolist(),
-                      self.config.simulations, self.config.seed]
-        return self.forecast_class.from_parameters(home_team, away_team, parameters, diagnostics)
+
+        def matchup(home_team, away_team, neutral=False):
+            pace, rates = self._project(fit, home_team, away_team, neutral)
+            pace = max(1., float(pace + pace_bias))
+            bias = neutral_bias if neutral else home_bias
+            diagnostics = dict(method=self.description, forecast_method=self.method, as_of=pd.Timestamp(as_of).isoformat(),
+                               last_game_date=last_game,
+                               training_games=len(history)//2, validation_games=len(records),
+                               regulation_calibration_games=len(errors), projected_possessions=pace,
+                               pace_mae=pace_mae, pace_sd=pace_sd,
+                               simulations=self.config.simulations, includes_overtime=True, limitations=self.limitations)
+            diagnostics[self.covariance_key] = covariance.tolist()
+            diagnostics.update(self._forecast_details(fit, home_team, away_team))
+            parameters = [pace, pace_sd, rates.tolist(), bias.tolist(), covariance.tolist(),
+                          self.config.simulations, self.config.seed]
+            return self.forecast_class.from_parameters(home_team, away_team, parameters, diagnostics)
+        return matchup
 

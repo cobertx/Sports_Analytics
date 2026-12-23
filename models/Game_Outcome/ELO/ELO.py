@@ -20,7 +20,8 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from models.league_fit import LatestFit
-from models.replay import CalibrationRows, FoldTeamStats, input_digest, replay_cache, replay_instance, replay_memoized, reverse_dates
+from models.replay import (CalibrationRows, FoldTeamStats, NBAReplay, calibration_tail, input_digest,
+                           replay_cache, replay_fit, replay_instance, replay_memoized)
 from sports_analytics.history_freshness import using_saved_nba_history
 from models.season_weights import calendar_weights, season_ids
 from models.weighted_design import normal_equations
@@ -229,10 +230,6 @@ class ELOModel:
         transition(self._season(pd.Timestamp(cutoff)))
         return ratings
 
-    @replay_memoized
-    def _forecast_fit(self, history, cutoff):
-        return self._fit(history, cutoff)
-
     def _fit(self, history, cutoff):
         if history.game_id.nunique() < self.config.minimum_training_games:
             raise ELOError("Not enough earlier league games for ELO/power fitting.")
@@ -291,8 +288,13 @@ class ELOModel:
             beta[0] += sign*center
         return {"teams": teams, "power": power, "scoring": beta, "elo": self._elo(history, cutoff, home_games=home_games)}
 
+    def _team_stats(self, history, cutoff):
+        if self.config.sport == 'NBA':
+            return FoldTeamStats(history, row_weights=self._weights(history, cutoff))
+        return FoldTeamStats(history, lambda rows: self._weights(rows, cutoff))
+
     def _raw(self, history, fitted, home, away, cutoff, neutral=False, *, stats=None):
-        stats = stats if stats is not None else FoldTeamStats(history, lambda rows: self._weights(rows, cutoff))
+        stats = stats if stats is not None else self._team_stats(history, cutoff)
         own = {team: stats.rows(team) for team in (home, away)}
         if home == away or any(len(rows) < self.config.minimum_team_games for rows in own.values()):
             raise ELOError("Both teams need enough earlier appearances for ELO.")
@@ -371,10 +373,8 @@ class ELOModel:
                 "margin_mae": float(np.abs(residuals[:, 0]-residuals[:, 1]).mean()),
                 "total_mae": float(np.abs(residuals.sum(axis=1)).mean())}
 
-    @replay_memoized
-    def _validation_fold(self, training, held, cutoff):
-        fitted = self._fit(training, cutoff)
-        stats = FoldTeamStats(training, lambda rows: self._weights(rows, cutoff))
+    def _validation_fold(self, training, held, cutoff, fitted):
+        stats = self._team_stats(training, cutoff)
         errors = []
         for game_id, home, away, home_score, away_score, date, neutral in self._held_games(held):
             try:
@@ -402,28 +402,35 @@ class ELOModel:
     @replay_memoized
     def _calibration(self, history):
         folds = CalibrationRows(history)
-        errors = []
-        if self.config.sport == "NBA":
-            batches = reverse_dates(history)
-        else:
-            weeks = history.groupby([history.season, history.week], sort=True)
-            batches = (held for _, held in reversed(list(weeks)))
-        # Only the latest eligible calibration pairs are needed. Evaluate folds
-        # newest-first, while each fit still sees strictly earlier information.
-        for held in batches:
+        def evaluate(held):
             cutoff = held.event_date.min()
             training = folds.before(cutoff)
             if training.game_id.nunique() < self.config.minimum_training_games:
-                continue
-            errors.extend(folds.fold(self,self._validation_fold,training,held,cutoff))
-            if len(errors) >= self.config.maximum_calibration_games:
-                break
-        errors = sorted(errors, key=lambda row: (row["date"], row["game_id"]))[-self.config.maximum_calibration_games:]
+                return []
+            return folds.fitted_fold(self, self._fit, self._validation_fold, training, held, cutoff)
+
+        if self.config.sport == "NBA":
+            errors = folds.extend_tail(self, history, lambda rows:
+                calibration_tail(rows, 'event_date', self.config.maximum_calibration_games, evaluate))
+        else:
+            errors = []
+            weeks = history.groupby([history.season, history.week], sort=True)
+            for _, held in reversed(list(weeks)):
+                errors.extend(evaluate(held))
+                if len(errors) >= self.config.maximum_calibration_games:
+                    break
+            errors = sorted(errors, key=lambda row: (row["date"], row["game_id"]))[-self.config.maximum_calibration_games:]
         if len(errors) < self.config.minimum_calibration_games:
             raise ELOError(f"ELO requires {self.config.minimum_calibration_games} chronological calibration games; found {len(errors)}.")
         return errors, self._calibrate(errors)
 
     def _predict_history(self, history, home_team, away_team, as_of, neutral):
+        return self._prepare_history(history, as_of)(home_team, away_team, neutral)
+
+    def prepare_replay(self, dataset=None):
+        return NBAReplay(self._history, self._prepare_history)
+
+    def _prepare_history(self, history, as_of):
         if self.config.sport == 'NBA' and using_saved_nba_history():
             # Share only chronological errors. The final ratings still use
             # the individual quote time, venue and matchup.
@@ -433,29 +440,36 @@ class ELOModel:
             errors = [dict(row) for row in errors]
         else:
             errors, calibrated = self._calibration(history)
-        raw = self._raw(history, self._forecast_fit(history, as_of), home_team, away_team, as_of, neutral)
-        p = raw["elo_probability"]
-        logit = calibrated["logistic"][0]+calibrated["logistic"][1]*math.log(p/(1-p))
-        p = 1/(1+math.exp(-max(-20., min(20., logit))))
-        elo_margin = calibrated["elo_margin_scale"]*NormalDist().inv_cdf(p)
-        margin = (1-calibrated["blend"])*raw["power_margin"]+calibrated["blend"]*elo_margin
-        means = reconcile_scores(raw["total"], margin)
-        means = np.maximum(0., means+(calibrated["bias"].mean() if neutral else calibrated["bias"]))
-        diagnostics = {"method": "Sequential Elo / ridge power margin / positive O-D scoring / fitted normal reconciliation",
-                       "forecast_method": "ELO", "sport": self.config.sport, "as_of": pd.Timestamp(as_of).isoformat(),
-                       "training_games": int(history.game_id.nunique()), "last_game_date": history.event_date.max().date().isoformat(),
-                       "validation_games": len(errors), "validation_predictions": errors, "teams": raw["teams"],
-                       "raw_elo_probability": raw["elo_probability"], "calibrated_elo_probability": p,
-                       "elo_margin": elo_margin, "power_margin": raw["power_margin"], "od_margin": raw["od_margin"],
-                       "od_total": raw["total"], "elo_blend_weight": calibrated["blend"],
-                       "elo_logistic_coefficients": calibrated["logistic"].tolist(),
-                       "elo_margin_scale": calibrated["elo_margin_scale"], "score_bias": calibrated["bias"].tolist(),
-                       "score_covariance": calibrated["covariance"].tolist(), "margin_mae": calibrated["margin_mae"],
-                       "total_mae": calibrated["total_mae"],
-                       "limitations": "Normal research baseline. Hyperparameters are initial settings, not tuned production values. Calibration cohort fits are not untouched-future validation. No roster, weather, state-space, MOV, drive/possession or overtime simulator."}
-        forecast_type = NBAELOForecast if self.config.sport == "NBA" else ELOForecast
-        return forecast_type(home_team, away_team, float(means[0]), float(means[1]),
-                             calibrated["margin_sd"], calibrated["total_sd"], diagnostics)
+        fitted = replay_fit(self, self._fit, history, as_of)
+        stats = self._team_stats(history, as_of)
+        training_games = int(history.game_id.nunique())
+        last_game = history.event_date.max().date().isoformat()
+
+        def matchup(home_team, away_team, neutral=False):
+            raw = self._raw(history, fitted, home_team, away_team, as_of, neutral, stats=stats)
+            p = raw["elo_probability"]
+            logit = calibrated["logistic"][0]+calibrated["logistic"][1]*math.log(p/(1-p))
+            p = 1/(1+math.exp(-max(-20., min(20., logit))))
+            elo_margin = calibrated["elo_margin_scale"]*NormalDist().inv_cdf(p)
+            margin = (1-calibrated["blend"])*raw["power_margin"]+calibrated["blend"]*elo_margin
+            means = reconcile_scores(raw["total"], margin)
+            means = np.maximum(0., means+(calibrated["bias"].mean() if neutral else calibrated["bias"]))
+            diagnostics = {"method": "Sequential Elo / ridge power margin / positive O-D scoring / fitted normal reconciliation",
+                           "forecast_method": "ELO", "sport": self.config.sport, "as_of": pd.Timestamp(as_of).isoformat(),
+                           "training_games": training_games, "last_game_date": last_game,
+                           "validation_games": len(errors), "validation_predictions": [dict(row) for row in errors], "teams": raw["teams"],
+                           "raw_elo_probability": raw["elo_probability"], "calibrated_elo_probability": p,
+                           "elo_margin": elo_margin, "power_margin": raw["power_margin"], "od_margin": raw["od_margin"],
+                           "od_total": raw["total"], "elo_blend_weight": calibrated["blend"],
+                           "elo_logistic_coefficients": calibrated["logistic"].tolist(),
+                           "elo_margin_scale": calibrated["elo_margin_scale"], "score_bias": calibrated["bias"].tolist(),
+                           "score_covariance": calibrated["covariance"].tolist(), "margin_mae": calibrated["margin_mae"],
+                           "total_mae": calibrated["total_mae"],
+                           "limitations": "Normal research baseline. Hyperparameters are initial settings, not tuned production values. Calibration cohort fits are not untouched-future validation. No roster, weather, state-space, MOV, drive/possession or overtime simulator."}
+            forecast_type = NBAELOForecast if self.config.sport == "NBA" else ELOForecast
+            return forecast_type(home_team, away_team, float(means[0]), float(means[1]),
+                                 calibrated["margin_sd"], calibrated["total_sd"], diagnostics)
+        return matchup
 
 
 def main():

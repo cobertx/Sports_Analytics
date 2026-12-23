@@ -16,7 +16,8 @@ from models.Game_Outcome.Four_Factors.NBA_FF import (
     AWAY_EXPOSURE, AWAY_LATENT, COUNTS, EXPOSURE_COLUMNS, LATENT_COLUMNS,
     fit_factor_effects, from_latent, observed_factors, scoring_rate, simulate, to_latent,
 )
-from sports_analytics.backtesting_service import BacktestingService, evaluated_records
+from sports_analytics.backtesting_service import BacktestingService, evaluated_records, game_model
+from models.replay import replay_cache
 from app.sections.markets.mispricing import selected_methods
 from sports_analytics.nba_model_data import FACTOR_INPUTS, aggregate_team_games
 from app.sections.markets.quick_methods import choices, prompt_key, scope
@@ -52,6 +53,25 @@ def config():
 
 
 class FourFactorsChecks(TestCase):
+    def test_batched_replay_preserves_full_distributions_and_neutral_sites(self):
+        frame = history()
+        dates = sorted(frame.event_date.unique())[-4:]
+        for key in ('pace', 'aode', 'ff'):
+            with self.subTest(method=key):
+                model = game_model('NBA', key)
+                model.config = config() if key == 'ff' else type(model.config)(
+                    minimum_training_games=8, minimum_team_games=3,
+                    minimum_calibration_games=8, maximum_calibration_games=20, simulations=3000)
+                expected = [asdict(type(model)(model.config).predict(frame, 'A', 'B', date, neutral))
+                            for date in dates for neutral in (True, False)]
+                with replay_cache():
+                    prepare = model.prepare_replay()
+                    actual = []
+                    for date in dates:
+                        matchup = prepare(frame, date)
+                        actual.extend(asdict(matchup('A', 'B', neutral)) for neutral in (True, False))
+                self.assertEqual(actual, expected)
+
     def test_document_example_and_exact_box_score_identity(self):
         self.assertAlmostEqual(99.5 * scoring_rate(.560, .125, .140, .270, .790), 116.51, places=2)
         self.assertAlmostEqual(99.5 * scoring_rate(.535, .140, .118, .240, .780), 107.14, places=2)

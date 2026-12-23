@@ -246,7 +246,7 @@ for impossible individual samples from a continuous normal distribution.
 
 ### 5.1 Create forward first-stage records
 
-NFL holds out complete season/week groups; NBA holds out complete UTC dates.
+NFL holds out complete season/week groups. NBA holds out complete UTC tipoff groups.
 At each holdout, fit Elo, power and scoring using only earlier available games.
 Store the power margin, O/D total and margin, pregame raw Elo probability and
 actual paired scores. Only eligible fits/teams contribute records. Computation
@@ -254,6 +254,14 @@ visits newest folds first to stop once enough recent records exist, but each
 fold's training cutoff remains strictly earlier; sort and retain the latest
 250 NFL /300 NBA error pairs. No future fitted coefficient is reused in an old
 fold. A selected target game's actual result never enters its own forecast.
+
+Within one replay, the model can reuse a forecast fit for validation when the
+cutoff, ordered training observations and configuration match. NBA games at
+the same tipoff use one set of league ratings and calendar weights. Each home
+and away pairing retains its team averages and venue adjustment. The replay
+extends the NBA calibration sample only when all prior rows match and the
+new observations start after the last complete tipoff. It refits the
+reconciliation on the resulting sample.
 
 ### 5.2 Fit calibration parameters on those records
 

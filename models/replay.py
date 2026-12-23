@@ -63,6 +63,7 @@ class ReplayCache:
         self.calculations = OrderedDict()
         self.sources = OrderedDict()
         self.instances = OrderedDict()
+        self.tails = OrderedDict()
         self.scalars = OrderedDict()
         self.hits = self.misses = 0
 
@@ -147,6 +148,59 @@ def replay_memoized(function):
     return wrapped
 
 
+def replay_fit(model, fit, history, cutoff, *, history_key=None):
+    """Use an earlier forecast fit for validation only on identical inputs."""
+    def inputs():
+        # Replay sends ISO timestamps to predict, validation uses Timestamps.
+        return (history if history_key is None else history_key, pd.Timestamp(cutoff).isoformat())
+    return cached_calculation(model, 'league_fit', inputs, lambda: fit(history, cutoff))
+
+
+class NBAReplay:
+    """Validate only new, disjoint pairs in a chronological NBA replay.
+
+    NBA box checks, season labels and derived factors are game-local. They
+    precede all time weighting, calibration and fitting. Retain one independent
+    source snapshot and fall back to full validation if the prefix changes.
+    """
+    def __init__(self, validate, prepare):
+        self.validate = validate
+        self.prepare = prepare
+        self.source = self.validated = None
+
+    def __call__(self, games, as_of):
+        cutoff = pd.Timestamp(as_of).tz_convert('UTC')
+        # ReplayHistory already applies the pair and lookback rules. The
+        # NBA models additionally exclude the entire UTC forecast date.
+        rows = games.loc[games.event_date.lt(cutoff.normalize()) & games.available_at.lt(cutoff)]
+        history = self._extend(rows, as_of)
+        if history is None:
+            history = self.validate(games, as_of)
+        if history is not self.validated:
+            self.source, self.validated = rows.copy(), history
+        return self.prepare(history, as_of)
+
+    def _extend(self, rows, as_of):
+        old = self.source
+        if old is None or len(rows) < len(old) or not rows.iloc[:len(old)].equals(old):
+            return None
+        if len(rows) == len(old):
+            return self.validated
+        extra = rows.iloc[len(old):]
+        if (extra.event_date.min() <= old.event_date.max()
+                or extra.game_id.isin(old.game_id).any()):
+            return None
+        try:
+            added = self.validate(extra, as_of)
+        except ValueError:
+            # A suffix may contain only games without usable box counts.
+            # The full validator decides whether to omit them or raise.
+            return None
+        if not added.dtypes.equals(self.validated.dtypes):
+            return None
+        return pd.concat([self.validated, added])
+
+
 class CalibrationRows:
     """Use precomputed row hashes for unmodified subsets of one fold source."""
     def __init__(self,frame):
@@ -182,28 +236,80 @@ class CalibrationRows:
         return cached_calculation(model,calculate.__qualname__,(self.key(training),self.key(held),cutoff),
                                   lambda:calculate(model,training,held,cutoff))
 
+    def fitted_fold(self, model, fit, score, training, held, cutoff):
+        """Separate the fitted parameters from the held-out outcomes."""
+        source = self.key(training)
+        def calculate():
+            fitted = replay_fit(model, fit, training, cutoff, history_key=source)
+            return score(training, held, cutoff, fitted)
+        return cached_calculation(model, 'validation_fold', lambda: (source, self.key(held), cutoff), calculate)
+
+    def extend_tail(self, model, held, calculate, *, source=None):
+        """Extend the newest valid date-fold errors only on a strict append.
+
+        Each old fold trains solely on rows with earlier event and publication
+        times. Appending strictly later events therefore leaves it unchanged.
+        Check the entire training source, including rows ineligible as targets
+        (e.g. overtime). Rebuild on revisions, window shifts or split dates.
+        """
+        cache = _active.get()
+        if (cache is None or self.hashes is None or not len(self.events)
+                or not self.events.is_monotonic_increasing or str(self.events.tz) != 'UTC'):
+            return calculate(held)
+        key = type(model), fingerprint(model.config), source
+        previous = cache.tails.get(key)
+        if previous is not None:
+            count, digest, errors = previous
+            if (count <= len(self.events)
+                    and (count == len(self.events) or self.events[count] > self.events[count - 1])
+                    and frame_key(self.frame, self.hashes[:count]) == digest):
+                # The old errors and new errors are independently sorted and
+                # bounded. Their concatenation preserves the date/ID tie-break.
+                newer = held.loc[held.event_date.gt(self.events[count - 1])]
+                errors = (errors + calculate(newer))[-model.config.maximum_calibration_games:]
+            else:
+                errors = calculate(held)
+        else:
+            errors = calculate(held)
+        cache.tails[key] = len(self.frame), self.key(self.frame), deepcopy(errors)
+        cache.tails.move_to_end(key)
+        if len(cache.tails) > 4:
+            cache.tails.popitem(last=False)
+        return errors
+
 
 class FoldTeamStats:
     """Reuse the original per-team reductions within one unchanged training fold."""
     LEAGUE = object()
 
-    def __init__(self,frame,weights=None,*,float_values=False):
+    def __init__(self,frame,weights=None,*,float_values=False,row_weights=None):
         self.frame=frame
         self.weight_function=weights
         self.float_values=float_values
         self.teams={}
         self.weights_by_team={}
         self.averages={}
+        # Calendar weights depend only on the row and cutoff. Slice the same
+        # vector in source order for each team, retaining np.average below.
+        self.positions=None
+        if row_weights is not None:
+            self.positions=frame.groupby('team',sort=False,observed=True).indices
+            self.weights_by_team[self.LEAGUE]=row_weights
 
     def rows(self,team):
         if team is self.LEAGUE:return self.frame
         if team not in self.teams:
-            self.teams[team]=self.frame[self.frame.team.eq(team)]
+            if self.positions is None:
+                self.teams[team]=self.frame[self.frame.team.eq(team)]
+            else:
+                indices=self.positions.get(team,[])
+                self.teams[team]=self.frame.iloc[indices]
+                self.weights_by_team[team]=self.weights_by_team[self.LEAGUE][indices]
         return self.teams[team]
 
     def weights(self,team):
+        rows=self.rows(team)
         if team not in self.weights_by_team:
-            rows=self.rows(team)
             self.weights_by_team[team]=rows['weight'] if self.weight_function is None else self.weight_function(rows)
         return self.weights_by_team[team]
 

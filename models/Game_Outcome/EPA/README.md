@@ -503,6 +503,14 @@ gate for the separate reconciled forecasting pipeline described below.
 
 The weekly calibration fit constructs one ordered game index for the state arrays. It uses the validated away and home rows for each held game, then sorts errors by game time and ID before selecting the calibration sample.
 
+An NBA replay identifies its fixed possession inputs once using the ordered
+game IDs and both arrays of state statistics. When the eligible rows grow by
+strictly later games, only the new held games need evaluation. The cutoff for
+an ISO week remains its earliest eligible tipoff, including weeks that span
+two calendar years. A revised input or a change to the earlier game sequence
+requires a fresh calibration selection. Simultaneous games share the pregame
+fit and calendar weights, with separate team and venue projections.
+
 ### 10.1 Reconstruct labels before fitting
 
 `NBAEPAData.prepare` loads regular/postseason box scores and public event and

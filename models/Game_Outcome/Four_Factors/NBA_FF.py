@@ -8,7 +8,7 @@ import pandas as pd
 from models.Game_Outcome.Adjusted_Offensive_Defensive_Efficiency.NBA_AODE import finish_overtime
 from models.Game_Outcome.PPP.PPP import PPPError
 from models.Game_Outcome.Pace_Possession.NBA_PACE import NBAPaceConfig, NBAPaceForecast, NBAPaceModel
-from models.replay import replay_memoized
+from models.replay import replay_fit
 from models.weighted_design import normal_equations
 
 
@@ -198,9 +198,7 @@ class NBAFourFactorsModel(NBAPaceModel):
                            effects[0] - venue + effects[2 + ai] + effects[2 + n + hi]])
         return pace, latent
 
-    @replay_memoized
-    def _validation_fold(self, training, held, cutoff):
-        fit = self._fit(training, cutoff)
+    def _validation_fold(self, training, held, cutoff, fit):
         complete = (held[[*EXPOSURE_COLUMNS, *AWAY_EXPOSURE]].to_numpy() > 0).all(axis=1)
         observed = held[[*LATENT_COLUMNS, *AWAY_LATENT]].to_numpy()
         venues = held.neutral if "neutral" in held else np.zeros(len(held), dtype=bool)
@@ -217,22 +215,26 @@ class NBAFourFactorsModel(NBAPaceModel):
             records.append(dict(game_id=held.game_id.iat[i], date=cutoff.isoformat(), error=error))
         return records
 
-    def predict(self, frame, home_team, away_team, as_of, neutral=False):
-        history = self._history(frame, as_of)
+    def _prepare_history(self, history, as_of):
         records = self._calibration(history)
-        errors = np.asarray([record["error"] for record in records])
-        if neutral:
-            exchange_sides = [0, *range(1 + N_FACTORS, 1 + 2 * N_FACTORS), *range(1, 1 + N_FACTORS), -1, -2]
-            errors = np.vstack([errors, errors[:, exchange_sides]])
-        fit = self._forecast_fit(history, as_of)
-        pace, latent = self._project(fit, home_team, away_team, neutral)
-        parameters = dict(pace=pace, matchup_latent=latent.tolist(), paired_errors=errors.tolist(),
-                          rate_shift=[0., 0.], availability_covariance=[[0., 0.], [0., 0.]],
-                          draws=self.config.simulations, seed=self.config.seed)
-        diagnostics = dict(method="NBA opponent-adjusted Four Factors", forecast_method=self.method,
-                           as_of=pd.Timestamp(as_of).isoformat(), last_game_date=history.event_date.max().date().isoformat(),
-                           training_games=len(history)//2, validation_games=len(records), regulation_calibration_games=len(records),
-                           pace_mae=float(np.abs(errors[:, 0]).mean()), simulations=self.config.simulations,
-                           includes_overtime=True,
-                           limitations="Estimated box-score possessions and time-scaled overtime. Base fit uses team and venue effects.")
-        return NBAFourFactorsForecast.from_parameters(home_team, away_team, parameters, diagnostics)
+        paired = np.asarray([record["error"] for record in records])
+        fit = replay_fit(self, self._fit, history, as_of)
+        last_game = history.event_date.max().date().isoformat()
+
+        def matchup(home_team, away_team, neutral=False):
+            errors = paired
+            if neutral:
+                exchange_sides = [0, *range(1 + N_FACTORS, 1 + 2 * N_FACTORS), *range(1, 1 + N_FACTORS), -1, -2]
+                errors = np.vstack([errors, errors[:, exchange_sides]])
+            pace, latent = self._project(fit, home_team, away_team, neutral)
+            parameters = dict(pace=pace, matchup_latent=latent.tolist(), paired_errors=errors.tolist(),
+                              rate_shift=[0., 0.], availability_covariance=[[0., 0.], [0., 0.]],
+                              draws=self.config.simulations, seed=self.config.seed)
+            diagnostics = dict(method="NBA opponent-adjusted Four Factors", forecast_method=self.method,
+                               as_of=pd.Timestamp(as_of).isoformat(), last_game_date=last_game,
+                               training_games=len(history)//2, validation_games=len(records), regulation_calibration_games=len(records),
+                               pace_mae=float(np.abs(errors[:, 0]).mean()), simulations=self.config.simulations,
+                               includes_overtime=True,
+                               limitations="Estimated box-score possessions and time-scaled overtime. Base fit uses team and venue effects.")
+            return NBAFourFactorsForecast.from_parameters(home_team, away_team, parameters, diagnostics)
+        return matchup
