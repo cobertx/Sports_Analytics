@@ -23,6 +23,7 @@ from sports_analytics.backtesting_service import BacktestingService, evaluated_r
 from sports_analytics.dashboard_reports import DashboardBacktestingService
 from sports_analytics.data import DataSourceError, Query
 from sports_analytics.display_time import EASTERN
+from sports_analytics.kalshi import KalshiService
 from sports_analytics.page_cache import GameCatalogs
 from sports_analytics.schedule import ScheduleService
 from sports_analytics.service import DataService
@@ -204,6 +205,44 @@ class LocalData(TestCase):
 
 
 class ExchangeCatalogChecks(TestCase):
+    def test_kalshi_expired_discovery_stays_pending_until_fresh_games_arrive(self):
+        now = datetime(2026, 12, 21, tzinfo=timezone.utc)
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        client = Mock()
+        service = KalshiService(root, client=client, now=lambda: now, background=True)
+        self.addCleanup(service._refresh.shutdown)
+        client.json.return_value = dict(events=[dict(event_ticker='KXNBAGAME-26DEC21OLD')])
+        service.games('NBA', 7)
+        now += timedelta(days=2)
+        cache = GameCatalogs(service, root, service.now)
+        self.addCleanup(cache.tasks.queue.shutdown)
+        started, release = Event(), Event()
+        fresh = 'KXNBAGAME-26DEC23CHAORL'
+
+        def fetch(*args, **kwargs):
+            started.set()
+            if not release.wait(5):
+                raise AssertionError('Timed out waiting for the test to release discovery')
+            return dict(events=[dict(event_ticker=fresh, title='Charlotte at Orlando')])
+
+        client.json.side_effect = fetch
+        try:
+            initial = cache.read('NBA', 7)
+            self.assertTrue(started.wait(3))
+            self.assertTrue(initial['pending'] and initial['updating'])
+            self.assertEqual(initial['games'], [])
+            self.assertTrue(cache.read('NBA', 7, poll=True)['pending'])
+        finally:
+            release.set()
+        cache.tasks.queue.tasks.join()
+        result = cache.read('NBA', 7, poll=True)
+        self.assertFalse(result['updating'])
+        self.assertEqual([game['id'] for game in result['games']], [fresh])
+        self.assertEqual(cache.saved('NBA', 7)['games'], result['games'])
+        self.assertEqual(client.json.call_count, 2)
+
     def test_provider_restart_coalesces_work_and_preserves_good_data(self):
         now = datetime(2026, 1, 1, tzinfo=timezone.utc)
         game = dict(sport='NBA', title='Away at Home', id='A', events=['A'], start=(now+timedelta(hours=1)).isoformat())

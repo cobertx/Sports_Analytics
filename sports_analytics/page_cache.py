@@ -10,7 +10,7 @@ from threading import Condition,RLock
 
 from .cache_refresh import RefreshQueue
 from .data import DataSourceError
-from .kalshi import parse_time
+from .kalshi import KalshiService, parse_time
 from .nfl_model_data import atomic_text
 
 
@@ -164,9 +164,15 @@ class GameCatalogs:
         saved = None if current is not None else self.saved(sport, days)
 
         def load():
-            result = {**self.service.games(sport, days, refresh=refresh), 'window_days':days}
-            if not self._valid(result, sport, days) or self._window(result) is None:
+            # This worker already runs off the request thread. Let Kalshi reuse
+            # fresh responses, but wait for stale ones to refresh here so an
+            # expired list cannot end polling before discovery completes.
+            options = {'current': True} if isinstance(self.service, KalshiService) else {}
+            result = {**self.service.games(sport, days, refresh=refresh, **options), 'window_days':days}
+            if not self._valid(result, sport, days):
                 raise DataSourceError('Invalid exchange game list.')
+            if self._window(result) is None:
+                raise DataSourceError('No recent exchange game list is available. Select Refresh games to retry.')
             return result
 
         def publish(catalog):
