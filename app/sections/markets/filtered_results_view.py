@@ -100,7 +100,7 @@ def rows(records):
         summary=history_text(splits[0],compact=True) if splits else 'Insufficient history' if splits==[] else '—'
         data.append({**{key:row[key] for key in ('id','matchup','provider','category','market','method','probability','implied','odds')},
             'provider':row['provider']+(' · Summary' if row.get('channel')=='Market Summary' else ''),
-            'minimum':minimum,'impact':impact_text(row.get('injury_impact')) or '—',
+            'minimum':minimum,'impact':' · '.join(filter(None,[row.get('role_context'),impact_text(row.get('injury_impact'))])) or '—',
             'splits':summary,'comparison': '\n'.join(history_text(split) for split in splits or []),
             'selection':selection_label(row),'open':f'[Open game]({row["href"]})','edge':100*row['edge'],
             'history':(f"{band['per_game']:.1%} · {band['games']} game{'s' if band['games'] != 1 else ''}"
@@ -111,9 +111,9 @@ def rows(records):
             'criteria':f"Probability > {100*criteria['probability']:g}%; edge > {100*criteria['edge']:g} pp"})
         tooltips.append({'method':dict(type='text',value='\n'.join(
             f"{value['method']}: {100*value['probability']:.2f}% / {100*value['edge']:+.2f} pp" for value in row['estimates']))})
-        if row.get('injury_impact'):
-            context=row['injury_impact']
-            tooltips[-1]['impact']=dict(type='text',value='\n'.join([impact_text(context),*effect_details(context)]))
+        if row.get('injury_impact') or row.get('role_context'):
+            context=row.get('injury_impact') or {}
+            tooltips[-1]['impact']=dict(type='text',value='\n'.join([data[-1]['impact'],*effect_details(context)]))
         if band:
             tooltips[-1]['history'] = dict(type='text', value=prior_band_text(band))
         if adjusted:

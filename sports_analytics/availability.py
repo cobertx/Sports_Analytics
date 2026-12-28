@@ -1,4 +1,6 @@
 """Timestamped structured availability; headlines never become numeric inputs."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -20,6 +22,7 @@ from .nfl_model_data import atomic_text
 ROOT = Path(__file__).resolve().parents[1]/'data/information_variable/availability'
 OUT = {'out', 'injured reserve', 'ir', 'suspension', 'suspended', 'physically unable to perform'}
 SCHEMA_VERSION = 2
+_scan_report = ContextVar('availability_scan_report', default=None)
 
 
 def nba_team_code(value):
@@ -147,8 +150,31 @@ class AvailabilityStore:
             return [str(path), stat.st_size, str(stat.st_mtime_ns), interval]
         except OSError:return [str(path),None,interval]
 
+    @contextmanager
+    def scan_report(self, snapshot, packet):
+        """Share a pre-cutoff report only within this method's scan worker."""
+        token = _scan_report.set((self, snapshot['sport'], snapshot['pulled_at'], snapshot['commence_time'], packet))
+        try:
+            yield
+        finally:
+            _scan_report.reset(token)
+
+    def _pinned(self, snapshot, minutes=None):
+        pinned = _scan_report.get()
+        if not pinned or pinned[:4] != (self, snapshot.get('sport'), snapshot.get('pulled_at'), snapshot.get('commence_time')):
+            return None
+        packet = pinned[4]
+        cutoff = min(timestamp(snapshot['pulled_at']), timestamp(snapshot['commence_time']))
+        age = (cutoff - timestamp(packet['fetched_at'])).total_seconds()
+        if packet['sport'] == snapshot['sport'] and age >= 0 and (minutes is None or age <= minutes*60):
+            return packet
+        return None
+
     def at_cutoff(self, snapshot, *, minutes=30):
         """Read the latest eligible packet, independent of the forecast's execution time."""
+        pinned = self._pinned(snapshot, minutes)
+        if pinned is not None:
+            return pinned, None
         sport = snapshot.get('sport')
         start, pulled = timestamp(snapshot.get('commence_time')), timestamp(snapshot.get('pulled_at'))
         if sport not in SPORTS or not start or not pulled:
@@ -171,6 +197,9 @@ class AvailabilityStore:
         return latest, None
 
     def load(self, snapshot):
+        pinned = self._pinned(snapshot)
+        if pinned is not None:
+            return pinned, None
         sport = snapshot.get('sport')
         if sport not in SPORTS:return None, 'Availability adjustments cover NBA and NFL.'
         start, pulled = timestamp(snapshot.get('commence_time')), timestamp(snapshot.get('pulled_at'))

@@ -22,7 +22,7 @@ from . import nba_roles
 from .information import timestamp
 from .page_cache import forecast_revision
 
-OVERLAY_VERSION = 4
+OVERLAY_VERSION = 5
 
 
 def club(value, sport):
@@ -31,6 +31,18 @@ def club(value, sport):
     value = NFL_TEAM_CODES.get(value, str(value).upper())
     aliases = {'LA':'LAR', 'STL':'LAR', 'WAS':'WSH', 'JAC':'JAX', 'OAK':'LV', 'SD':'LAC'}
     return aliases.get(value, value)
+
+
+def confirmed_out(report, sport, start):
+    if report['status'].casefold() not in OUT:
+        return False
+    if sport == 'NBA':
+        return nba_still_out(report, start)
+    value = report.get('return_date')
+    if not value:
+        return True
+    returning = pd.to_datetime(value, errors='coerce')
+    return pd.notna(returning) and returning.date() > pd.Timestamp(start).date()
 
 
 def inputs(players, teams, sport, cutoff, snaps=None):
@@ -143,10 +155,19 @@ def adjusted_distribution(base, shift, uncertainty, *, nonnegative):
     if uncertainty > 1e-8:
         from statistics import NormalDist
         normal = NormalDist(shift, uncertainty)
-        offsets = np.arange(math.floor(shift-8*uncertainty)-1, math.ceil(shift+8*uncertainty)+2)
-        if len(offsets) > 20000:raise ValueError('Availability-effect uncertainty is too large.')
-        cdf = np.array([normal.cdf(float(x)+.5) for x in offsets])
-        mass = np.maximum(0.,np.diff(np.r_[0.,cdf])); mass[-1] += max(0.,1-cdf[-1])
+        left, right = math.floor(shift-10*uncertainty), math.ceil(shift+10*uncertainty)
+        if right-left >= 20000:raise ValueError('Availability-effect uncertainty is too large.')
+        offsets = np.arange(left, right+1)
+        # Integrate the same fractional split used below over each [k,k+1].
+        # Rounding the whole normal shift to its nearest integer erased small
+        # workload changes, especially for threes, blocks and touchdowns.
+        cdf = np.array([normal.cdf(float(x)) for x in offsets])
+        interval = np.diff(cdf)
+        density = np.exp(-.5*((offsets-shift)/uncertainty)**2)/math.sqrt(2*math.pi)
+        upper = np.clip((shift-offsets[:-1])*interval - uncertainty*np.diff(density), 0., interval)
+        mass = np.r_[interval-upper, 0.] + np.r_[0., upper]
+        mass[0] += cdf[0]
+        mass[-1] += 1-cdf[-1]
     else:
         low = math.floor(shift); fraction = shift-low
         offsets, mass = np.array([low,low+1]), np.array([1-fraction,fraction])
@@ -300,14 +321,7 @@ class AvailabilityAdjuster:
         uncertain = [r['player']+' ('+r['status']+')' for r in reports if r['status'].casefold() not in OUT|{'active','healthy'}]
         info['uncertain'] = uncertain
         # Don't carry an Out tag past a supplied return date for a later game.
-        def still_out(report):
-            if sport == 'NBA':
-                return nba_still_out(report, snapshot['commence_time'])
-            value = report.get('return_date')
-            if not value:return True
-            try:return pd.Timestamp(value).date()>pd.Timestamp(snapshot['commence_time']).date()
-            except (TypeError,ValueError):return False
-        outs = [r for r in reports if r['status'].casefold() in OUT and still_out(r)]
+        outs = [r for r in reports if confirmed_out(r, sport, snapshot['commence_time'])]
         if not outs:
             if uncertain:info['reason'] = 'Uncertain statuses remain at baseline; no arbitrary participation probabilities assigned: '+', '.join(uncertain)
             return result
@@ -418,7 +432,14 @@ class AvailabilityAdjuster:
                 observed = player[['game_id',workload]].copy().rename(columns={workload:'workload'})
                 role_history = history.merge(observed,on='game_id',validate='one_to_one')
                 role_history = role_history[pd.to_numeric(role_history.workload,errors='coerce').ge(0)]
-                workload_effects[effect_key] = estimate(role_history,columns,['workload'],cutoff,sport)
+                # Team history can predate this player's arrival. An absence
+                # present in every one of their games is already in the base
+                # workload and provides no contrast. It must not veto other
+                # teammates' supported comparisons. Keep unknowns and sparse
+                # changes subject to the estimator's usual evidence checks.
+                contrasts = [col for col in columns if not role_history[col].eq(1).all()]
+                workload_effects[effect_key] = (estimate(role_history,contrasts,['workload'],cutoff,sport)
+                                                if contrasts else None)
             effect = workload_effects[effect_key]
             if effect is None or effect.baseline[0]<=0 or np.allclose(effect.delta,0):continue
             # Convert evidence about B's minutes/attempts/carries/targets to a

@@ -348,7 +348,7 @@ def create_app(service=None, career_service=None, schedule_service=None, odds_se
     register_kalshi_information(app,game_information_service,schedule_service)
     register_kalshi_analysis(app,kalshi_service,forecast_game_markets,forecast_player_markets,filtered_results_service,
                             jobs=filter_jobs,tasks=market_page_tasks,source_revision=exchange_source_revision,
-                            method_revision=method_revision)
+                            method_revision=method_revision,availability=availability_service)
     register_kalshi_callbacks(app,polymarket_service,view=polymarket_view,provider='Polymarket',pages=exchange_pages.get('Polymarket'))
     polymarket_view.register_distributions(app,market_page_tasks)
     polymarket_analysis.register(app,polymarket_service,forecast_game_markets,forecast_player_markets,market_page_tasks,

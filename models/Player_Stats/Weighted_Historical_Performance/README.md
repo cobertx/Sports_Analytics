@@ -12,6 +12,15 @@ calculation. Source-history writes remain strict. If both local storage location
 are unavailable, a valid forecast remains usable for the session with a storage
 notice; disk persistence cannot be guaranteed without a writable location.
 
+## Dashboard injury adjustments
+
+After WHP fits an NBA or NFL prop, the dashboard checks the player's observed
+minutes or football workload. A teammate absent in every observed game leaves
+the other joint comparisons intact. The adjustment splits fractional changes
+between adjacent integer outcomes across the full uncertainty distribution.
+See [availability adjustments](../../../docs/AVAILABILITY_ADJUSTMENTS.md) for
+the participation requirements and Kalshi Quick Filtering checks.
+
 ## 0. What runs, how much history, and new seasons
 
 For saved NBA history, the dashboard writes all fits for a quote board to one atomic `board_<hash>.json` file. Each entry retains its own model, cutoff, player, target and input identity. A missing or invalid entry triggers a fresh fit for that target. The separate quote audit and the individual files used outside this path retain their existing formats.

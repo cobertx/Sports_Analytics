@@ -31,6 +31,33 @@ archive retrieved before the earlier of quote capture and kickoff, and no more
 than 30 minutes old at that cutoff, is eligible. Today's status is never replayed
 into old games. No archive means the original historical forecast.
 
+## Kalshi Quick Filtering
+
+For upcoming NBA and NFL player scans inside the report window, the worker
+checks the injury feed before setting the analysis cutoff. Each selected method
+uses the same report. The original quote timestamp stays visible. If the report
+cannot be verified, the scan withholds player picks and explains why. Game
+lines remain eligible. Rerun Quick Filtering to update a saved scan.
+
+The workload check applies to both sides after the probability and edge tests.
+It uses current-season appearances for the player's current club. When a
+confirmed absence affects a higher-workload teammate at the same recorded
+position, require at least three verified games in the changed role. Compare
+per-appearance averages for teammates with at least three appearances.
+
+- For NBA, use minutes. Count games without all confirmed absentees averaging
+  at least 12 minutes together. The comparison uses complete team boxes.
+  When selected, PTR and ILA must confirm the same rotation exclusions.
+- For NFL, compare carries for running backs, pass attempts for quarterbacks
+  and targets for wide receivers and tight ends. Count games without the
+  higher-workload players at the same position using complete snap ledgers.
+
+The check leaves the model distributions unchanged. The displayed sample
+count describes participation, regardless of the reason for a missed game.
+Recent workload averages cover up to five appearances. Projected minutes
+condition on playing. Several lines for the same player can share one workload
+assumption and can miss together.
+
 ## NBA pregame roster check
 
 Within 48 hours of tipoff, the dashboard checks player props from WHP, UO,
@@ -125,15 +152,20 @@ the adjusted distribution.
 
 For Player B, estimate minutes (NBA) or passing attempts, rushing carries or
 receiving targets (NFL) in games with and without Player A. Use only B's
-current-club appearances and the same joint comparison/support rules. Convert
+current-club appearances and the same joint comparison/support rules. If a
+teammate missed every observed appearance by B, that absence is already part
+of B's baseline. Omit only that constant indicator. Keep all other support
+checks, including the minimum number of joint absences. Convert
 the estimated workload change into a production change using B's original
 forecast mean divided by recent observed workload. This assumes production per
 opportunity remains at the baseline rate; it does not estimate every possible
 efficiency, opponent or defensive-personnel interaction.
 
 The production change and its estimation uncertainty are convolved with the
-original predictive distribution on integer outcomes. Fractional deterministic
-shifts split mass between neighboring integers. Push mass and Over/Under
+original predictive distribution on integer outcomes. Fractional shifts split
+mass between neighboring integers. Integrating this split over the normal
+uncertainty distribution preserves the expected shift before censoring.
+Push mass and Over/Under
 settlement remain complementary. Empirical mass is retained exactly; analytic
 tails are retained in boundary bins at least ten standard deviations out.
 Nonnegative statistics are censored at zero; signed NFL yardage remains signed.

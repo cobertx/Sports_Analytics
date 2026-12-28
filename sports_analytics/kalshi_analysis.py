@@ -11,6 +11,7 @@ from .kalshi import parse_time
 from app.sections.markets.market_view import criteria_match
 from app.sections.markets.mispricing import ALL_PROBABILITIES, consensus_rankings, run_forecasts
 from .availability import revision as availability_revision
+from .availability import AvailabilityStore
 from .availability_adjustment import note as availability_note
 from .injury_report import annotate, from_forecasts, latest
 from app.sections.markets import quick_methods
@@ -305,11 +306,10 @@ def prompt_targets(game,snapshot):
 
 
 def quick_calculate(game, snapshot, selected, methods, player_methods, criteria, game_forecast, player_forecast,
-                    prompt_methods=None,report=None,*,evaluate_method=None,prompt_criteria=None):
+                    prompt_methods=None,report=None,*,evaluate_method=None,prompt_criteria=None,availability=None):
     """Fit each selected method once, with the same quotes and historical cutoff."""
     try:
         source,mapped=prepare_targets(game,snapshot)
-        source=current_analysis_snapshot(source)
     except DataSourceError as exc:
         return dict(matches=[],evaluated=0,unavailable=2*len(snapshot['rows']),consensus=True), [str(exc)]
     targets={ticker:target[0] if target else dict(market_key='unsupported',market='Unsupported contracts')
@@ -319,6 +319,24 @@ def quick_calculate(game, snapshot, selected, methods, player_methods, criteria,
         groups[targets[row['ticker']]['market_key'].startswith('player_')].append(row)
     assignments=quick_methods.plan(targets.values(),methods,player_methods,prompt_methods)
     needed={method for choices in assignments.values() for method in choices}
+    # A refresh can finish after the quote arrived. Fetch before freezing the
+    # analysis cutoff, then use one report for every method in this scan.
+    store=getattr(availability,'store',None)
+    packet=None
+    check_roles=False
+    if (isinstance(store,AvailabilityStore) and game['sport'] in {'NBA','NFL'}
+            and needed.intersection(quick_methods.player_methods(game['sport']))):
+        now=store.now()
+        remaining=(parse_time(source['commence_time'])-now).total_seconds()
+        check_roles=0 < remaining <= (48*3600 if game['sport']=='NBA' else 7*86400)
+        if check_roles:
+            if report:report(11,'Checking pregame injuries')
+            packet,_=store.load(source)
+        source=current_analysis_snapshot(source,now=store.now())
+        if packet and parse_time(packet['fetched_at'])>parse_time(source['pulled_at']):
+            packet,_=store.at_cutoff(source)
+    else:
+        source=current_analysis_snapshot(source)
     revision=availability_revision(game['sport'])
     prompts={ticker:quick_methods.prompt_key(target) for ticker,target in targets.items()}
     inputs={player:({**snapshot,'rows':rows},(source,{row['ticker']:mapped[row['ticker']] for row in rows}),
@@ -333,14 +351,20 @@ def quick_calculate(game, snapshot, selected, methods, player_methods, criteria,
         displayed=decorate(subset,game,selected,game_method,player_method,models,context=context,contracts=contracts)
         ranking=rank(displayed,ALL_PROBABILITIES)
         ranking['injury_report']=models.get('injury_report')
+        ranking['scan_report_at']=(packet or {}).get('fetched_at')
         return (ranking,models.get('errors',[]),displayed['rows'] if player else [],
                 models.get('player_fits',{}).get(subset.get('category','')) if player else None)
 
-    def evaluate(method,player):
+    def evaluate_price(method,player):
         if evaluate_method is None:return price(method,player)
         return evaluate_method(method,lambda:price(method,player),lambda record:
-            all(error.startswith('Game injuries:') for error in record[1])
+            record[0].get('scan_report_at')==(packet or {}).get('fetched_at')
+            and all(error.startswith('Game injuries:') for error in record[1])
             and (not record[3] or stored_fit(record[3]) is not None))
+    def evaluate(method,player):
+        if not packet:return evaluate_price(method,player)
+        with store.scan_report(source,packet):
+            return evaluate_price(method,player)
     tasks={method:lambda method=method:evaluate(method,False) for method in quick_methods.game_methods(game['sport']) if method in needed}
     tasks.update({method:lambda method=method:evaluate(method,True) for method in quick_methods.player_methods(game['sport']) if method in needed})
     forecasts=run_forecasts(tasks,game['sport'],report,use_saved_history=True)
@@ -357,5 +381,8 @@ def quick_calculate(game, snapshot, selected, methods, player_methods, criteria,
         prioritize_probability(ranked,criteria)
     ranked['player_lines']=[row for _,_,rows,_ in forecasts.values() for row in rows]
     ranked['player_fits']={method:record[3] for method,record in forecasts.items() if record[3]}
+    if check_roles:
+        from .kalshi_roles import screen
+        screen(ranked,source,availability,packet,{m:stored_fit(key) for m,key in ranked['player_fits'].items()})
     errors=list(dict.fromkeys(error for _,messages,_,_ in forecasts.values() for error in messages))
     return ranked,errors

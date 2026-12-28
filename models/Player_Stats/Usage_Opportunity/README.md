@@ -213,6 +213,15 @@ first/last scorer are unavailable in UO. The source requires explicit red-zone
 or goal-line opportunities; those inputs and a scorer-order model are not
 connected. No touchdown probabilities are fabricated from an unrelated mean.
 
+## Dashboard injury adjustments
+
+After UO fits an NBA or NFL prop, the dashboard checks the player's observed
+minutes or football workload. A teammate absent in every observed game leaves
+the other joint comparisons intact. The adjustment splits fractional changes
+between adjacent integer outcomes across the full uncertainty distribution.
+See [availability adjustments](../../../docs/AVAILABILITY_ADJUSTMENTS.md) for
+the participation requirements and Kalshi Quick Filtering checks.
+
 ## 6. Distribution, prices and criteria
 
 `distributions.py` stores the empirical probability mass of 12,000 shared samples.

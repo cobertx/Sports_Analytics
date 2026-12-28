@@ -17,6 +17,15 @@ Pace & Game Environment strategy. OAM supplies only its component-adjustment
 context, with no environment, so its own volume and role calculations retain
 their existing behavior. Selecting OAM does not also enable PGE.
 
+## Dashboard injury adjustments
+
+After OAM fits an NBA or NFL prop, the dashboard checks the player's observed
+minutes or football workload. A teammate absent in every observed game leaves
+the other joint comparisons intact. The adjustment splits fractional changes
+between adjacent integer outcomes across the full uncertainty distribution.
+See [availability adjustments](../../../docs/AVAILABILITY_ADJUSTMENTS.md) for
+the participation requirements and Kalshi Quick Filtering checks.
+
 ## 0. Exact history windows and new seasons
 
 League and offense priors maintain separate rolling arrays for neutral production and exposure. Each publication enters both arrays in the original order. The rate uses the same two weighted dot products and the corresponding sequence of season years. The saved defense file stores the complete records and historical factors in compact JSON.

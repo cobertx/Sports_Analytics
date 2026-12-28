@@ -1,9 +1,12 @@
 """Quick Filtering lifecycle and independently checked binary consensus math."""
 from itertools import count
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
+import pandas as pd
 from threading import Event
 from types import SimpleNamespace
 from unittest import TestCase,main
@@ -12,6 +15,8 @@ from unittest.mock import Mock,patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from models.Game_Outcome.PPP.PPP import MarketProbability
 from sports_analytics import kalshi_analysis
+from sports_analytics.availability import AvailabilityStore, SCHEMA_VERSION
+from sports_analytics.kalshi_roles import screen
 from sports_analytics.data import DataSourceError
 from sports_analytics.kalshi_analysis import FILTER,quick_calculate
 import check_kalshi_analysis as fixtures
@@ -301,6 +306,92 @@ class QuickLifecycleChecks(TestCase):
         script=Path(__file__).with_name('check_kalshi_quick_lifecycle.js')
         result=subprocess.run([node(),str(script)],input=json.dumps(config),text=True,capture_output=True,check=True)
         self.assertIn('Passed',result.stdout)
+
+
+class WorkloadChecks(TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        now = datetime(2026, 12, 26, 15, tzinfo=timezone.utc)
+        self.store = AvailabilityStore(directory=temp.name, now=lambda:now,
+                                       fetch=Mock(side_effect=AssertionError('Unexpected fetch')))
+        self.packet = dict(sport='NBA', version=SCHEMA_VERSION, fetched_at=now.isoformat(),
+                           reports=[dict(team_code='ATL', player=name, status='Out', reported_at=now.isoformat())
+                                    for name in ('Starting Guard','Starting Forward')])
+        self.path = Path(temp.name)/'nba.json'
+        self.path.write_text(json.dumps(self.packet))
+        self.game = dict(sport='NBA', id='KXNBAGAME-26DEC26CHAATL', title='Charlotte at Atlanta',
+                         start='2026-12-26T20:30:00+00:00')
+        row = dict(fixtures.row(), event_ticker='KXNBA3PT-26DEC26CHAATL', ticker='KXNBA3PT-26DEC26CHAATL-2',
+                   category='Player Props', title='Reserve Guard: 2+ threes', event_title='Charlotte at Atlanta: Threes',
+                   line=1.5, yes_label='Reserve Guard: 2+', no_label='Reserve Guard: 2+', yes_ask=.7, no_ask=.4)
+        self.snapshot = dict(rows=[row], sport='NBA', game_id=self.game['id'], category='All Markets',
+                             fetched_at='2026-12-26T14:59:00+00:00')
+        self.rows = []
+        for name,position,minutes,games in [('Reserve Guard','G',20,range(6)), ('Starting Guard','G',30,range(3)),
+                                             ('Starting Forward','F',32,range(3))]:
+            for n in games:
+                self.rows.append(dict(team='ATL', entity_id=name, _name=name.lower(), season=2026, game_id=str(n),
+                                      event_date=pd.Timestamp('2026-12-01',tz='UTC')+pd.Timedelta(days=n),
+                                      position=position, min=minutes, played=True))
+        self.inputs = Mock(side_effect=lambda *_:(pd.DataFrame(self.rows),None,pd.DataFrame(self.rows)))
+        self.availability = SimpleNamespace(store=self.store,_inputs=self.inputs)
+
+    def scan(self, missing=False):
+        def forecast(source,method):
+            # A second publication arriving mid-scan must not split the methods.
+            self.path.write_text(json.dumps(dict(self.packet,reports=[])))
+            packet,_ = self.store.at_cutoff(source) if method=='ILA' else self.store.load(source)
+            self.assertEqual(packet,self.packet)
+            exclusions = [] if missing else [['ATL',r['player'].lower()] for r in packet['reports']]
+            fit = SimpleNamespace(diagnostics={'minutes_if_playing':34.875})
+            return SimpleNamespace(selection=lambda target:MarketProbability(.16,.84,0),
+                                   forecasts={('Reserve Guard','player_threes'):fit},
+                                   injury_report=dict(fetched_at=packet['fetched_at'],teams=['CHA','ATL'],players=[]),
+                                   availability=dict(fetched_at=packet['fetched_at'],excluded=exclusions)),None,{}
+        ranked,errors=quick_calculate(self.game,self.snapshot,'live',['PPP'],['PTR','ILA'],
+                                     dict(probability=.75,edge=.01),None,forecast,availability=self.availability)
+        self.assertEqual(errors,[])
+        return ranked
+
+    def test_same_report_across_methods_preserves_supported_probability_and_minutes(self):
+        result=self.scan()
+        item,=result['matches']
+        self.assertEqual(item['side'],'no')
+        self.assertAlmostEqual(item['probability'],.84)
+        for text in ['ATL','PTR 34.9','ILA 34.9']:
+            self.assertIn(text,item['role_context'])
+        self.assertIn('3 games without Starting Forward, Starting Guard',item['injury_impact']['workload_sample'])
+        self.assertEqual(self.store.load({'sport':'NBA','commence_time':self.game['start'],
+                                          'pulled_at':self.packet['fetched_at']})[0]['reports'],[])
+
+    def test_incomplete_rotation_exclusions_cannot_back_a_pick(self):
+        result=self.scan(missing=True)
+        self.assertFalse(result['matches'])
+        self.assertIn('rotation exclusions',result['withheld']['Reserve Guard'])
+
+    def test_joint_absences_and_both_directions(self):
+        self.rows.append(dict(self.rows[-1],game_id='5', event_date=self.rows[5]['event_date']))
+        result=self.scan()
+        self.assertEqual(result['withheld_count'],1)
+        self.assertIn('2 games without',result['withheld']['Reserve Guard'])
+        for row in self.rows:
+            row.update(team='PHI',position='RB',carries=4 if row['min']==20 else 15)
+        source=dict(sport='NFL',pulled_at=self.packet['fetched_at'],commence_time=self.game['start'],
+                    home_team='PHI',away_team='HOU')
+        packet=dict(reports=[dict(team_code='PHI',player='Starting Guard',status='Out'),
+                             dict(team_code='HOU',player='Starting Forward',status='Out')])
+        game_line=dict(target=dict(market_key='alternate_totals',subject='Over'))
+        props=[dict(target=dict(market_key='player_rush_attempts_alternate',subject='Reserve Guard'),
+                    side=side,estimates=[]) for side in ('yes','no')]
+        ranked=dict(matches=[game_line,*props])
+        # The forward is on the other side of this report. The final game
+        # lacks verified participation so it cannot count as a third absence.
+        self.inputs.side_effect=lambda *_:(pd.DataFrame(self.rows),None,pd.DataFrame(self.rows).query("game_id != '5'"))
+        screen(ranked,source,self.availability,packet,{})
+        self.assertEqual(ranked['matches'],[game_line])
+        self.assertEqual(ranked['withheld_count'],2)
+        self.assertNotIn('Starting Forward',ranked['withheld']['Reserve Guard'])
 
 
 class QuickProbabilityChecks(TestCase):

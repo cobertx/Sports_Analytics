@@ -16,6 +16,15 @@ In a saved NBA or NFL FanDuel game, select **Pace & Game Environment (PGE)** in
 **Player Forecast Method**. Supported player selections show PGE probability,
 PGE fair odds and Edge. Game Outcome Forecast Method remains independent.
 
+## Dashboard injury adjustments
+
+After PGE fits an NBA or NFL prop, the dashboard checks the player's observed
+minutes or football workload. A teammate absent in every observed game leaves
+the other joint comparisons intact. The adjustment splits fractional changes
+between adjacent integer outcomes across the full uncertainty distribution.
+See [availability adjustments](../../../docs/AVAILABILITY_ADJUSTMENTS.md) for
+the participation requirements and Kalshi Quick Filtering checks.
+
 ## 0. Exact lookbacks and a new season
 
 For NBA Quick Filtering, PGE checks the ordered player and team histories after excluding incomplete volume pairs. Only an identical seed, configuration and history permit reuse of the unadjusted UO simulation. The environment and adjusted simulation retain their own random generators.

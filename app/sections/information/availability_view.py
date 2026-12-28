@@ -27,6 +27,8 @@ def impact_text(context):
         if change_text(max(values))!=span:
             span+=' to '+change_text(max(values))
         pieces.append(f"{context['label']} {span}")
+    if context.get('workload_sample'):
+        pieces.append(context['workload_sample'])
     return ' · '.join(pieces)
 
 

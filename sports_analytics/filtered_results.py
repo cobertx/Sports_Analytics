@@ -205,6 +205,8 @@ class FilteredResults:
                     matches[-1]['target']['opposite']=bool(item.get('invert')) != (item.get('side')=='no')
             if item.get('injury_impact'):
                 matches[-1]['injury_impact']=item['injury_impact']
+            if item.get('role_context'):
+                matches[-1]['role_context']=item['role_context']
             if sport == 'NBA' and item.get('prior_band'):
                 matches[-1]['prior_band'] = item['prior_band']
             if provider == 'FanDuel' and sport == 'NBA' and item.get('probability_policy'):

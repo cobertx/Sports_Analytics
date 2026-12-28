@@ -48,6 +48,8 @@ def results(snapshot, ranked, criteria, models):
         label,action=prop_probability.row_action(label,key,view,methods=methods)
         controls=line_actions(snapshot,row,'Kalshi',side,surface='quick-filter' if consensus else 'apply-criteria',
                               grouped=consensus or row.get('category')=='Game Lines')
+        if item.get('role_context'):
+            label=html.Div([label,html.Small(item['role_context'],className='injury-line')])
         return label,controls,action,row['category'],odds_text(item['implied'])
 
     def table(items,start):
@@ -61,6 +63,10 @@ def results(snapshot, ranked, criteria, models):
                '. Click '+('Quick Filtering' if consensus else 'Apply Criteria')+' to update these results.',className='forecast-history'),
         *[html.P(message,className='ppp-comparison-note' if message.startswith('Game injuries:') else 'mispricing-error',role='status') for message in [*snapshot.get('notices',[]),*models.get('errors',[])]],
         injury_cards(ranked.get('injury_report') or models.get('injury_report'),matches=matches,sport=snapshot.get('sport')),
+        html.Details([
+            html.Summary(f"Workload check · {ranked.get('withheld_count',0)} qualifying selections withheld"),
+            html.Ul([html.Li([html.Strong(name+' · '),reason]) for name,reason in ranked.get('withheld',{}).items()])
+        ],className='injury-adjustments') if ranked.get('withheld') else None,
         nba_context(ranked) if consensus and snapshot.get('sport')=='NBA' and matches else None,
         *ranking_sections(ranked,table,text_more=True),
         html.P('Edge uses each side’s ask / payout, before trading fees. Calculated probability retains binary settlement equality outcomes. '
@@ -89,7 +95,7 @@ def filter_snapshot(service,game,selected,pull=False,*,current=False):
 
 
 def register(app,service,game_forecast,player_forecast,filtered_results=None,*,jobs=None,tasks=None,source_revision=None,
-             method_revision=None):
+             method_revision=None,availability=None):
     jobs=jobs or FilterJobs()
     quick_methods.register_controls(app,'kalshi',single='kalshi-game-method',player_single='kalshi-player-method')
     app.clientside_callback("""function(models,game,selected,method,player){
@@ -414,7 +420,8 @@ def register(app,service,game_forecast,player_forecast,filtered_results=None,*,j
                     method_key=request_key(['kalshi-method',quote_key,method_revision(sport,method),context[7]])
                     return jobs.tasks.evaluate_method(method_key,price,reusable)
                 ranked,errors=quick_calculate(game,snapshot,selected,methods,player_methods,criteria,game_forecast,player_forecast,
-                    overrides,report,evaluate_method=evaluate if method_revision else None,prompt_criteria=settings.get('prompt_criteria'))
+                    overrides,report,evaluate_method=evaluate if method_revision else None,prompt_criteria=settings.get('prompt_criteria'),
+                    availability=availability)
                 if filtered_results is not None and completed_scan(ranked):
                     report(95,'Saving filtered selections')
                     try:

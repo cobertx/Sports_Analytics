@@ -135,6 +135,8 @@ jobs:
         run: python scripts/check_exchange_updates.py
       - name: Check Kalshi probability comparison and mispricing filters
         run: python scripts/check_kalshi_analysis.py
+      - name: Check Kalshi Quick Filtering and pregame workload evidence
+        run: python scripts/check_kalshi_quick_filter.py
       - name: Check retained market views and navigation cache scope
         run: python scripts/check_market_transitions.py
       - name: Check public Polymarket discovery, order books and snapshots

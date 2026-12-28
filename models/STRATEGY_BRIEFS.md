@@ -4,6 +4,8 @@ Each supported method and sport has a strategy brief and a sport-specific implem
 
 ## WHP NBA
 
+Check how much of the weighted minutes history came from the current rotation. A teammate absent throughout that history already contributes to the baseline.
+
 Use Weighted Historical Performance as a transparent benchmark for NBA player props. It estimates the player's recent level with recency and season weights, shrinks sparse estimates toward prior history, and turns forecast uncertainty into probabilities at a saved line. Assess calibration across markets and sample sizes on held-forward appearances, especially after a sustained role change.
 
 A high hit rate in prior appearances can outlast a starting role. Check the NBA roster panel before using a conditional estimate.
@@ -15,6 +17,8 @@ Prepare NBA player-game box scores, supplement the bulk archive with reconciled 
 The live NBA dashboard screens player eligibility before comparing prices. It preserves the distribution for eligible props and records the reason for withholding both sides of a line. See the shared roster rules below.
 
 ## WHP NFL
+
+Check the player's usage with other backs or receivers unavailable. An absence shared by every appearance already contributes to the baseline.
 
 Use Weighted Historical Performance as a baseline for football volume, yardage, receptions and other supported player markets. Recent comparable workloads are particularly important in an NFL sample with few games and frequent role shifts. Evaluate results by position and market using chronological replay and include eligible games in which the target statistic was zero.
 
@@ -32,6 +36,8 @@ Prepare saved college boxes and relevant transfer data. The college adapter supp
 
 ## UO NBA
 
+Check recent minutes and the number of games played without the absent rotation group. A teammate who missed every appearance cannot explain a further increase.
+
 Usage & Opportunity separates team volume, player minutes and allocation, and conversion from opportunities to box-score production. Use it to diagnose whether a prop estimate changes because the expected role or conversion changes. Assess probability calibration and player workload accuracy across chronological NBA replays. Use the latest complete team totals when estimating opportunity shares. Check the last matched team game if the player has recently changed roles.
 
 A temporary increase in minutes can inflate projected shares after a starter returns. Check the NBA roster panel for withheld props.
@@ -43,6 +49,8 @@ Build the NBA opportunity and efficiency inputs from saved team and player boxes
 The live NBA dashboard screens player eligibility before comparing prices. It preserves the distribution for eligible props and records the reason for withholding both sides of a line. See the shared roster rules below.
 
 ## UO NFL
+
+Compare opportunities in verified games with and without the absent teammate. A long-standing absence already shapes the opportunity baseline.
 
 Usage & Opportunity models the path from team plays to pass or rush volume, player opportunities, and conversion or yards. Use the resulting distribution to compare players with different workload and efficiency profiles, especially where a high conversion rate rests on a small share of a team's offense. Check chronological calibration by position and market.
 
@@ -60,6 +68,8 @@ The college adapter bootstraps saved team workloads and player role shares with 
 
 ## OAM NBA
 
+Check the absent rotation group separately from the defensive matchup. An unchanged absence must leave the other supported minute comparisons available.
+
 Opponent-Adjusted Matchup estimates changes in opportunities and efficiency after accounting for the defenses a team has previously faced. Use it to test whether an upcoming opponent moves the estimate away from a context-neutral baseline. Monitor the strength of the fitted matchup evidence and compare against WHP and UO in chronological replays. Check that recent player minutes and the opposing team’s eligible boxes cover the same part of the season.
 
 A favorable matchup does not establish playing time. Review the NBA roster check before interpreting adjusted opportunities.
@@ -71,6 +81,8 @@ The NBA adapter supplies earlier team and player boxes to the schedule-adjusted 
 The live NBA dashboard screens player eligibility before comparing prices. It preserves the distribution for eligible props and records the reason for withholding both sides of a line. See the shared roster rules below.
 
 ## OAM NFL
+
+Check the supporting snap records before attributing a workload change to the matchup. A teammate missing throughout the sample supplies no new workload information.
 
 Opponent-Adjusted Matchup separates defensive effects on how many chances an offense gets from effects on what it gains from those chances. Use component and position profiles where there is support and inspect the degree of shrinkage when a matchup looks unusually strong. Evaluate against unadjusted player models out of sample.
 
@@ -88,6 +100,8 @@ The college path fits lagged actual-versus-expected defense components for pass 
 
 ## PGE NBA
 
+Distinguish a change in expected possessions from a change in minutes. Check whether the absent teammates have already missed the entire recent sample.
+
 Pace & Game Environment estimates how expected possessions, game script and possible overtime alter NBA player opportunity. Use it for props sensitive to playing time and game volume. Check results against UO under the same quote cutoff and review calibration by projected pace and role. Verify that the team volume and minutes inputs include the latest eligible season before interpreting a pace change.
 
 Faster pace can raise player volume only while the player is on court. Review the NBA roster check for participation concerns.
@@ -99,6 +113,8 @@ Fit regulation volume using lagged NBA team and opponent data, with historical d
 The live NBA dashboard screens player eligibility before comparing prices. It preserves the distribution for eligible props and records the reason for withholding both sides of a line. See the shared roster rules below.
 
 ## PGE NFL
+
+Review changes in individual workload alongside the game script. An absence spanning every observed appearance cannot establish another increase in carries or targets.
 
 Pace & Game Environment examines how team volume and lead or trail scenarios affect passing, rushing and player opportunities. Use it when the flow of the game may shift the prop distribution materially. Check which historical play source was available and evaluate model performance on chronological, point-in-time inputs.
 

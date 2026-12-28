@@ -409,6 +409,37 @@ class AvailabilityChecks(TestCase):
                 self.assertAlmostEqual(over.win,under.loss,places=12)
             self.assertEqual(forecast.forecasts[key].mean,15)
 
+    def test_constant_teammate_absence_does_not_erase_supported_workload_change(self):
+        # The veteran had a real role before Beta joined. Every appearance
+        # in Beta's sample already reflects the veteran's absence.
+        veteran = self.players.entity_id.eq('BOS0') & self.players.game_id.astype(int).lt(6)
+        self.players.loc[veteran, ['entity_id','entity_name']] = ['V','Veteran Guard']
+        before = self.players.entity_id.eq('B') & self.players.game_id.astype(int).lt(6)
+        self.players.loc[before, ['entity_id','entity_name']] = ['R','Earlier Guard']
+        report = payload()
+        second = deepcopy(report['injuries'][0]['injuries'][0])
+        second['athlete'].update(id='23',displayName='Veteran Guard')
+        report['injuries'][0]['injuries'].append(second)
+        self.fetch.return_value = report
+        key = ('Player Beta','player_points')
+        result = self.engine.apply(snapshot(),PlayerMarketForecast({key:WHPForecast(15,16,'normal',True,[],[],{})}),'WHP')
+        effect = result.forecasts[key].diagnostics['availability']
+        self.assertEqual([row['player'] for row in effect['players']],['absent:player alpha'])
+        self.assertGreater(effect['workload_change'],0)
+        self.assertGreater(result.forecasts[key].mean,15)
+
+    def test_fractional_shift_preserves_mean_with_uncertainty(self):
+        base = UsageOpportunityForecast([0,1,3],[.4,.5,.1],100,{})
+        for shift in (-.25,.006,.25,2.75):
+            for width in (0,1e-7,.025,.6,3):
+                fit = adjusted_distribution(base,shift,width,nonnegative=False)
+                self.assertAlmostEqual(fit.mean,base.mean+shift,places=11)
+                self.assertAlmostEqual(sum(fit.probabilities),1,places=12)
+                self.assertGreaterEqual(min(fit.probabilities),0)
+        small = adjusted_distribution(base,.006,.001,nonnegative=True)
+        self.assertGreater(small.market(1.5,'Over').win,base.market(1.5,'Over').win)
+        self.assertAlmostEqual(small.market(1.5,'Over').win + small.market(1.5,'Under').win,1)
+
     def test_incomplete_box_scores_do_not_imply_absence(self):
         # Removing a small bench participant breaks minutes reconciliation.
         broken = self.players[~self.players.entity_id.eq('BOS0')]

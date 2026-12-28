@@ -273,7 +273,7 @@ def ranking_sections(ranked, table, *, summary=False, text_more=False):
                 html.Span(f'Show only injury-related lines ({len(impacted)} of {len(matches)})',className='injury-filter-on'),
                 html.Span(f'Show all {len(matches)} qualifying lines',className='injury-filter-off'),
             ]),
-            html.P('Props for listed players and lines with a recorded projection change. '
+            html.P('Listed players, teammate workload comparisons and recorded projection changes. '
                    'Ranks within this view follow the original order.',className='ppp-comparison-note'),
             lazy_markets.panel(view,1,lambda count:table(impacted[:count],1),
                                len(impacted),size=10,text_more=text_more)
