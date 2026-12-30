@@ -27,7 +27,9 @@ def _read(path, sport, modified, size):
     if not packet or packet.get('sport') != sport:
         return None
     retrieved = timestamp(packet['fetched_at'])
-    out = defaultdict(set)
+    # Retain the source spelling for team report displays. Identity matching
+    # and set membership still use the normalized keys.
+    out = defaultdict(dict)
     reports = nba_reports(packet) if sport == 'NBA' else packet['reports']
     for report in reports:
         if not isinstance(report, dict):
@@ -38,7 +40,7 @@ def _read(path, sport, modified, size):
         if not (isinstance(player, str) and isinstance(team, str) and published and published <= retrieved):
             continue
         if str(report.get('status')).strip().casefold() in {'out', 'ir', 'injured reserve', 'physically unable to perform'}:
-            out[club(team, sport)].add(normalized_name(player))
+            out[club(team, sport)][normalized_name(player)] = player
     return retrieved, out
 
 
@@ -106,6 +108,20 @@ def _tipoff(game):
         # that game day rather than risking a postgame report.
         start = start.tz_localize(None).tz_localize(EASTERN)
     return start.tz_convert('UTC').to_pydatetime()
+
+
+def team_reports(games, sport, store):
+    """Share the same pregame snapshot between participation splits and the chart."""
+    if sport not in {'NBA', 'NFL'} or games.empty:
+        return {}
+    archive = PregameReports(store, sport)
+    result = {}
+    for game in games.itertuples():
+        if pd.notna(game.event_date):
+            report = archive.before(_tipoff(game))
+            if report:
+                result[str(game.game_id)] = report
+    return result
 
 
 def game_reports(frame, history, sport, store, as_of=None):

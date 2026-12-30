@@ -55,6 +55,12 @@ def history_target(location_hash):
                 or opponent.casefold() == name.strip().casefold()):
             return None
         result['opponent'] = opponent
+    if 'matchup_away' in values or 'matchup_home' in values:
+        pair = [values.get(field, [''])[0].strip() for field in ('matchup_away', 'matchup_home')]
+        if (result['kind'] != 'player' or any(not team or len(team)>200 for team in pair)
+                or pair[0].casefold() == pair[1].casefold()):
+            return None
+        result['matchup_away'], result['matchup_home'] = pair
     if 'line' in values:
         try:line=float(values['line'][0])
         except ValueError:return None

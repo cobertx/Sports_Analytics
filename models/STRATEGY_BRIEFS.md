@@ -158,6 +158,8 @@ The live NBA dashboard screens player eligibility before comparing prices. It pr
 
 ## PPP NBA
 
+For market forecasts, assess confirmed absences together. If the full comparison lacks support, exclude only absences already present in all five recent verified games and retry with the same evidence requirements. Review the reported sample before interpreting an edge.
+
 NBA FanDuel Quick Filtering and Market Summary use the lowest selected forecast directly. Edge is the full difference between that forecast and the market implied probability. Each selected method must clear both thresholds. Assess calibration across games because many thresholds can depend on one score.
 
 Forecast NBA matchups by combining scoring efficiency per possession with a common possession forecast. Inspect whether a projected total reflects pace, efficiency, or both. Evaluate score, margin and total calibration on earlier-held-out NBA games, including integer spread and total pushes.
@@ -184,6 +186,8 @@ The college PPP module fits regularized log-link scoring per play from saved tea
 
 ## EPA NBA
 
+For market forecasts, assess confirmed absences together. If the full comparison lacks support, exclude only absences already present in all five recent verified games and retry with the same evidence requirements. Review the reported sample before interpreting an edge.
+
 Use event-based expected possession value to evaluate how on-court events change the expected scoring of a possession, then apply adjusted team efficiency and pace to a pregame forecast. Inspect data reconstruction readiness and held-forward calibration before interpreting apparent matchup advantages.
 
 ### Implementation
@@ -207,6 +211,8 @@ Use college PPA to translate signed provider play efficiency into pregame scorin
 The NCAAF EPA module uses saved CFBD game PPA and provider-defined qualifying plays. It retains negative observations, estimates offense and opposing defense effects, and fits a nonnegative scoring-per-play bridge. A CFBD play archive can provide missing PPA after its counts and aggregates match saved official results. Chronological college calibration produces probability estimates from the saved quotes. Replay can share weekly validation errors across identical eligible PPA histories, including their season and week assignments.
 
 ## ELO NBA
+
+For market forecasts, assess confirmed absences together. If the full comparison lacks support, exclude only absences already present in all five recent verified games and retry with the same evidence requirements. Review the reported sample before interpreting an edge.
 
 Use Elo and power ratings as a transparent NBA team-strength benchmark. The rating and point-margin signals inform winners and spreads, while a related scoring and pace model supplies totals. Validate calibration across season transitions and on held-forward NBA box scores.
 
@@ -232,6 +238,8 @@ The college Elo configuration applies its own seasonal carry, ridge scoring marg
 
 ## PACE NBA
 
+For market forecasts, assess confirmed absences together. If the full comparison lacks support, exclude only absences already present in all five recent verified games and retry with the same evidence requirements. Review the reported sample before interpreting an edge.
+
 Pace & Possession forecasts an NBA game's shared regulation pace and the two teams' scoring efficiencies. Use the joint score distribution to evaluate game totals, team totals, spreads and moneylines consistently. Inspect tradeoffs between pace uncertainty and scoring uncertainty in held-forward NBA games.
 
 ### Implementation
@@ -240,6 +248,8 @@ Prepare duration-aware team boxes and estimate possessions from shooting, reboun
 
 ## AODE NBA
 
+For market forecasts, assess confirmed absences together. If the full comparison lacks support, exclude only absences already present in all five recent verified games and retry with the same evidence requirements. Review the reported sample before interpreting an edge.
+
 Adjusted Offensive & Defensive Efficiency expresses offense and defense in points per 100 possessions around a league baseline. It is useful for explaining whether a matchup forecast comes from scoring production, defensive suppression, or volume. Compare it with NBA PACE and Four Factors using identical point-in-time replays.
 
 ### Implementation
@@ -247,6 +257,8 @@ Adjusted Offensive & Defensive Efficiency expresses offense and defense in point
 Fit additive ridge offense, opposing defense and venue terms to duration-aware NBA observations. Use the shared PACE estimator for possessions and held-forward regulation games for paired scoring-rate calibration. Simulate score pairs, shared volume and time-scaled overtime, then archive rated inputs, settings and push-aware market outputs. Replay selects regulation calibration games in complete tipoff groups and reuses their errors only when the underlying observations and settings agree. The scan shares prepared boxes with PACE and Four Factors when source revisions agree. A backtest shares the fitted league efficiencies across games with an identical cutoff. Each matchup retains its own scoring rates, venue and full sequence of regulation and overtime draws.
 
 ## FF NBA
+
+For market forecasts, assess confirmed absences together. If the full comparison lacks support, exclude only absences already present in all five recent verified games and retry with the same evidence requirements. Review the reported sample before interpreting an edge.
 
 Four Factors explains NBA scoring through shooting, turnovers, offensive rebounds and free-throw pressure. Use it when understanding the components of a matchup matters alongside the final price. Check each factor's held-forward errors and compare market calibration against AODE and PACE.
 

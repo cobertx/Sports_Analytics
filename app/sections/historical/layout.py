@@ -69,7 +69,7 @@ def layout():
                 html.Section([
                     field("Same-position teammate", dcc.Dropdown(
                         id="historical-absence", options=[], value=None,
-                        placeholder="All games", clearable=True, searchable=True)),
+                        placeholder="All games", clearable=True, searchable=True), label_id="historical-absence-label"),
                     html.Div([
                         html.Strong(id="historical-absence-summary"),
                         html.Span(id="historical-absence-baseline"),
@@ -90,7 +90,11 @@ def layout():
                           html.P(id='historical-range-status',className='chart-note',role='status'),
                           HistoryGraph(id="trend", config={"displaylogo": False}),
                           html.P("Hover over a game to see its date, matchup and recorded statistic.",
-                                 className="chart-note")], id='historical-performance-panel',className="panel chart-panel"),
+                                 className="chart-note history-hover-default"),
+                          html.P("Hover to inspect a game. Click or tap to pin details and see all listed names. "
+                                 "Use ← and → to move between games, or Esc to close.",
+                                 className="chart-note history-hover-market")],
+                         id='historical-performance-panel',className="panel chart-panel"),
                 html.Div([
                     html.Div([html.H2("Player career"), html.Span("ALL AVAILABLE SEASONS", className="eyebrow")],
                              className="panel-heading"),
@@ -109,8 +113,17 @@ def layout():
                                          style_table={"overflowX": "auto"},
                                          style_cell=table_cell(minWidth='95px'),
                                          style_data_conditional=[{
+                                             "if": {"filter_query": '{same_matchup} = "H2H"'},
+                                             "backgroundColor": "#282943", "color": "#e7edf6",
+                                         }, {
                                              "if": {"filter_query": '{teammates_out} contains "Out · "'},
                                              "backgroundColor": "#302a20", "color": "#f6c667",
+                                         }, {
+                                             "if": {"filter_query": '{participation} contains "Did not play"'},
+                                             "backgroundColor": "#302a20", "color": "#f6c667",
+                                         }, {
+                                             "if": {"filter_query": '{same_matchup} = "H2H"', "column_id": "same_matchup"},
+                                             "backgroundColor": "#37345b", "color": "#e0deff", "fontWeight": "bold",
                                          }],
                                          style_header=table_header(),
                                          style_filter=table_filter()),

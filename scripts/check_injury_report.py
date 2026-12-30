@@ -3,7 +3,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 from unittest import TestCase, main
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pandas as pd
 
@@ -12,7 +12,7 @@ from app.sections.information.availability_view import injury_cards, panel
 from sports_analytics.history_freshness import saved_nba_history, ScanInputs
 from sports_analytics.injury_report import contributions, with_report, for_game, latest, annotate, build_report
 from sports_analytics.information import timestamp
-from sports_analytics.injury_history import comparisons
+from sports_analytics.injury_history import comparisons, nba_participation
 from app.sections.information.availability_view import history_text
 
 
@@ -53,6 +53,22 @@ class InjuryHistory(TestCase):
         self.assertEqual(len(single),2)
         self.assertIn('+100.0 pp',history_text(joint))
         self.assertIn('small sample',history_text(joint))
+
+    def test_partial_boxes_only_prove_positive_minutes_in_team_splits(self):
+        games, ledger, _ = self.history
+        games = games.assign(verified=~games.game_id.isin(['3','4']))
+        rows = games.loc[games.game_id.isin(['2','3','7'])].copy()
+        rows = rows.assign(_name='ada', entity_id='10', entity_name='Ada', pts=15,
+                           available_at=rows.ready)
+        rows['min'] = 30
+        history = games,ledger,rows
+        with patch('sports_analytics.injury_history._season',return_value=history):
+            roster = nba_participation(Path(__file__),2026,'BOS',NOW)
+        self.assertEqual(roster['ada']['played'],{'2':30,'3':30})
+        self.assertEqual(roster['ada']['missed'],{'5','6'})
+        split, = comparisons(history,'NBA',['NYK','BOS'],'alternate_spreads','BOS',[('BOS','Ada')],NOW)
+        self.assertEqual(split['playing']['margin'],-4)
+        self.assertEqual(split['missing']['margin'],20)
 
     def test_prop_counts_only_appearances_never_zero_fills_dnp_or_missing_components(self):
         splits=self.split('player_points_rebounds_alternate','Cee')

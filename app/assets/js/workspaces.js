@@ -3,6 +3,9 @@
 window.sports_workspace = {
   HistoryGraph(props) {
     if (!props.figure) return null;
+    if (props.figure.layout?.meta?.game_details) {
+      return React.createElement(window.MarketHistoryChart, props);
+    }
     return React.createElement(window.dash_core_components.Graph, props);
   },
   GameGrid({children, className}) {

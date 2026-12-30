@@ -158,15 +158,17 @@ def button(snapshot,row,provider='FanDuel',side='yes'):
                            title='An exact historical statistic for this prompt is not connected.')
     parameters={key:target[key] for key in ('line','compare','prompt','origin','note') if key in target}
     if 'line' in target:parameters['push']='1' if target['push'] else '0'
-    if target['kind'] == 'team':
-        teams = ([snapshot.get('away_team'), snapshot.get('home_team')] if provider in SPORTSBOOKS
-                 else _teams(snapshot))
-        if len(teams) == 2 and all(teams):
-            from app.sections.exchanges.kalshi_view import team_identity
-            names = [team_identity(name, target['sport'])['name'] for name in teams]
+    teams = ([snapshot.get('away_team'), snapshot.get('home_team')] if provider in SPORTSBOOKS
+             else _teams(snapshot))
+    if len(teams) == 2 and all(teams):
+        from app.sections.exchanges.kalshi_view import team_identity
+        names = [team_identity(name, target['sport'])['name'] for name in teams]
+        if target['kind'] == 'team':
             selected = team_identity(target['name'], target['sport'])['name']
             if names.count(selected) == 1:
                 parameters['opponent'] = teams[1 - names.index(selected)]
+        elif names[0] != names[1]:
+            parameters.update(matchup_away=names[0], matchup_home=names[1])
     stamp=snapshot.get('commence_time') or (snapshot.get('game') or {}).get('start')
     if stamp:parameters['as_of']=stamp
     return html.A('Historical Data',href=history_href(target['sport'],target['kind'],target['name'],target['market'],snapshot,prompt=parameters),
@@ -213,8 +215,11 @@ def annotate(figure,history,metric,target,result):
         figure.data[0].hovertemplate=figure.data[0].hovertemplate.replace('<extra>','<br>%{customdata[2]}<extra>')
     hits=int(result.eq('Hit').sum());count=int(result.notna().sum());pushes=int(result.eq('Push').sum())
     symbols={'gt':'>','ge':'≥','lt':'<','le':'≤','eq':'=','ne':'≠'}
-    label=f"Prompt {symbols[target['compare']]} {target['line']:g}"
-    figure.add_hline(y=target['line'],line_dash='dash',line_color='#f6c667',annotation_text=label,annotation_position='top right')
+    label=f"Line {symbols[target['compare']]} {target['line']:g}"
+    figure.add_hline(y=target['line'],line_dash='dash',line_color='#f6c667',
+                     annotation_text=label,annotation_position='top right',
+                     annotation_bgcolor='#111d2e',annotation_font_color='#f6c667',
+                     annotation_borderpad=2)
     bounds=[0,target['line'],*[value for value in history[metric] if finite(value)]]
     low,high=min(bounds),max(bounds);padding=max(1,(high-low)*.08)
     figure.update_yaxes(range=[low-padding,high+padding])
@@ -222,7 +227,8 @@ def annotate(figure,history,metric,target,result):
         yanchor='bottom',yshift=14,align='left',
         text=f"{hits}/{count} historical hits ({100*hits/count:.1f}%)<br>{int(result.eq('Miss').sum())} misses · {pushes} pushes" if count else 'No recorded prompt outcomes')
     title = wrap(target.get('prompt') or 'Market prompt', width=32)
-    figure.update_layout(height=520,margin={'t':80+16*len(title)},
+    # Reserve the first row for Plotly controls, which stay visible after a tap.
+    figure.update_layout(height=536,margin={'t':96+16*len(title)},
         legend=dict(yref='container',y=.01,yanchor='bottom',font=dict(size=11)),
-        title={'text':'<br>'.join(map(escape,title)),'font':{'size':13},'y':.95,'yanchor':'top'})
+        title={'text':'<br>'.join(map(escape,title)),'font':{'size':14,'color':'#e7edf6'},'y':.92,'yanchor':'top'})
     return hits,count,pushes

@@ -82,9 +82,9 @@ def implementation_notes(method, sport, folder):
         readiness = folder / 'NBA_EPA_SETUP.md'
         sources.append(readiness)
         selected.update(chapters(readiness.read_text(encoding='utf-8')))
-    if sport == 'NBA' and METHODS[method][0] == PLAYER:
+    if sport == 'NBA':
         roles = ROOT / 'docs/AVAILABILITY_ADJUSTMENTS.md'
-        heading = 'NBA pregame roster check'
+        heading = 'NBA pregame roster check' if METHODS[method][0] == PLAYER else 'Team outcomes'
         selected[heading] = chapters(roles.read_text(encoding='utf-8'))[heading]
         sources.append(roles)
     history = ROOT / 'docs/automatic_history_updates.md'

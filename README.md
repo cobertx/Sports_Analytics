@@ -344,6 +344,20 @@ separate. Missing statistics are not zeros. Prompts without an exact connected
 history target have a disabled button with an explanation; scorer-order links
 show labeled touchdown-count references without a scorer-order hit rate.
 
+**Inspecting a game.** Hover over a bar or tap it to see the date, matchup,
+recorded statistic, market condition, and result together. The final score lists
+the named team first. Player props use a matching saved team box for that score.
+Purple bands and **H2H** in the game log flag prior meetings of the same clubs
+in either venue. A game outside the pregame sample is labeled on the card.
+
+Click or tap to pin the card and see the full list of names. With the graph
+focused, use the left and right arrows to browse games, Home or End to jump to
+the first or last game, and Escape to close. On narrow screens the card opens
+below the plot. NBA and NFL props show matched same-position teammates listed
+out. Team markets show the archived pregame lists by team when available.
+An unavailable report leaves injury status unknown. A missed game alone does
+not establish an injury.
+
 **Comparing both teams.** A game-line link carries both team names. The two logs
 show the most recent games first and use the same season, phase, and pregame cutoff.
 The score lists the team at the top of each log first. Each hit rate divides hits

@@ -22,7 +22,7 @@ from . import nba_roles
 from .information import timestamp
 from .page_cache import forecast_revision
 
-OVERLAY_VERSION = 5
+OVERLAY_VERSION = 6
 
 
 def club(value, sport):
@@ -45,7 +45,7 @@ def confirmed_out(report, sport, start):
     return pd.notna(returning) and returning.date() > pd.Timestamp(start).date()
 
 
-def inputs(players, teams, sport, cutoff, snaps=None):
+def inputs(players, teams, sport, cutoff, snaps=None, *, include_partial_boxes=False):
     """Complete team results plus observed participation, never zero-filled stats.
 
     NBA absence inference requires a complete team box score (minutes and points
@@ -100,7 +100,13 @@ def inputs(players, teams, sport, cutoff, snaps=None):
         ledger['entity_id'] = ledger.get('pfr_player_id', ledger['_name']).astype(str)
         ledger['played'] = ledger[['offense_snaps','defense_snaps']].sum(axis=1).gt(0)
     # Only games with a verified complete participation ledger can imply absence.
-    teams = teams[[ (g,t) in valid for g,t in zip(teams.game_id,teams.team) ]]
+    verified = [(g,t) in valid for g,t in zip(teams.game_id,teams.team)]
+    if include_partial_boxes and sport == 'NBA':
+        # Descriptive histories can show an explicit appearance even if
+        # another player's minutes are missing. Models use verified boxes.
+        teams = teams.assign(verified=verified)
+    else:
+        teams = teams.loc[verified]
     teams = teams.dropna(subset=['points','points_allowed']).copy()
     return players, teams, ledger
 
@@ -375,6 +381,25 @@ class AvailabilityAdjuster:
             history, columns, skipped = absence_columns(games,ledger,reports,team,cutoff)
             info['skipped'].extend(skipped)
             effect = estimate(history,columns,['points','points_allowed'],cutoff,sport)
+            if sport == 'NBA' and skipped:
+                excluded = ', '.join(s.split(':',1)[0] for s in skipped)
+                info.setdefault('team_notes',[]).append(f'{team} · Excluded from the score adjustment · {excluded}.')
+            if sport == 'NBA' and columns and effect is None:
+                # An absence present throughout the five-game reference window
+                # has zero contrast. If the full joint fit lacks support, retry
+                # only the changes, keeping all newly missing players together.
+                recent = history.sort_values(['event_date','game_id']).tail(5)
+                established = {c for c in columns if len(recent)==5 and recent[c].eq(1).all()}
+                changed = [c for c in columns if c not in established]
+                if established and changed:
+                    effect = estimate(history,changed,['points','points_allowed'],cutoff,sport)
+                names = {identity_name(r['player']):r['player'] for r in reports}
+                if established:
+                    already = ', '.join(names[c.removeprefix('absent:')] for c in columns if c in established)
+                    info.setdefault('team_notes',[]).append(f'{team} · Already absent throughout the last five verified games · {already}.')
+                if effect is None and changed:
+                    missing = ', '.join(names[c.removeprefix('absent:')] for c in changed)
+                    info.setdefault('team_notes',[]).append(f'{team} · Insufficient joint history for {missing}. No team adjustment applied.')
             if effect is None or np.allclose(effect.delta,0):continue
             before = [getattr(result,side+'_mean'),getattr(result,other+'_mean')]
             after = np.maximum(0,np.asarray(before)+effect.delta)

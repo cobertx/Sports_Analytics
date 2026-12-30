@@ -249,6 +249,8 @@ def with_report(data, snapshot, record, *, method=None):
         display.injury_report['role_checks'] = {method: check}
     if method and display.injury_report and info.get('injuries'):
         display.injury_report['effects']=method_effects(forecast,info,method)
+        if info.get('team_notes'):
+            display.injury_report['team_notes'] = info['team_notes']
         if info.get('excluded') and (info.get('rotation') or info.get('lineup')):
             display.injury_report['exclusions']={method:info['excluded']}
         evidence={}
@@ -283,12 +285,15 @@ def latest(*reports):
     effects={}
     evidence={}
     exclusions={}
+    notes=[]
     for report in available:
         if (report.get('fetched_at'),report.get('teams'))==(chosen.get('fetched_at'),chosen.get('teams')):
             effects.update(report.get('effects',{}))
             exclusions.update(report.get('exclusions',{}))
             evidence.update(report.get('evidence',{}))
-    return {**chosen,'effects':effects,'evidence':evidence,'exclusions':exclusions}
+            notes.extend(report.get('team_notes',[]))
+    return {**chosen,'effects':effects,'evidence':evidence,'exclusions':exclusions,
+            **({'team_notes':list(dict.fromkeys(notes))} if notes else {})}
 
 
 def from_forecasts(*forecasts):

@@ -51,6 +51,9 @@
 #historical-page .matchup-games tbody tr + tr td { border-top: 1px solid var(--line); }
 #historical-page .matchup-games tbody tr:hover { background: var(--raised); }
 #historical-page .matchup-games small { color: var(--comparison); margin-left: var(--space-1); font-weight: 600; }
+#historical-page .matchup-games .participation-tag { color: var(--muted); }
+#historical-page .matchup-games .missed-game .participation-tag { color: var(--warning); }
+#historical-page .matchup-games .missed-game td:first-child { box-shadow: inset 3px 0 var(--warning); }
 #historical-page .result-hit { color: var(--positive); }
 #historical-page .result-miss { color: var(--negative); }
 #historical-page .result-push { color: var(--warning); }
@@ -67,6 +70,90 @@
 #historical-page .history-availability strong { color: var(--warning); font-size: 14px; }
 #historical-page .history-availability small { font-size: 12px; color: var(--muted); }
 #historical-page .history-view-pending .history-availability { visibility: hidden; }
+
+/* The hover card stays on the unoccupied side of the plot. */
+#historical-performance-panel .history-hover-market,
+#historical-performance-panel:has(.history-game-chart) .history-hover-default { display: none; }
+#historical-performance-panel:has(.history-game-chart) .history-hover-market { display: block; }
+.history-game-chart {
+  position: relative; min-width: 0; container-type: inline-size;
+}
+.history-game-chart:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.history-game-cursor {
+  position: absolute; pointer-events: none; z-index: 1;
+  border-left: 1px dashed #e7edf6a8;
+}
+.history-game-cursor::before {
+  content: ''; position: absolute; top: -8px; left: -6px;
+  border: 6px solid transparent; border-top: 8px solid var(--text);
+}
+.history-game-card {
+  position: absolute; top: 50%; transform: translateY(-50%); z-index: 3;
+  width: min(335px, 100%); padding: 14px 16px; pointer-events: none;
+  font-variant-numeric: tabular-nums; font-size: 13px; line-height: 1.4;
+  overflow-wrap: anywhere; color: var(--text); background: var(--raised);
+  border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-floating);
+}
+.history-game-card[data-side="left"] { left: var(--space-2); }
+.history-game-card[data-side="right"] { right: var(--space-2); }
+.history-game-card[data-pinned="true"] {
+  border-color: var(--accent); max-height: 92%; overflow-y: auto; pointer-events: auto;
+}
+.history-game-card :is(.game-card-date,.game-card-matchup,.game-card-stat,.game-card-form,.game-card-report,.game-card-outs,.game-card-rule) {
+  display: flex; align-items: center; gap: var(--space-2); justify-content: space-between;
+}
+.history-game-card :is(.game-card-date,.game-card-form,.game-card-report,.game-card-facts span) {
+  color: var(--muted); font-size: 12px;
+}
+.history-game-card .game-card-date strong { color: var(--comparison); }
+.history-game-card .game-card-date button {
+  padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--panel); color: var(--accent);
+}
+.history-game-card .game-card-matchup {
+  flex-wrap: wrap; margin: 3px 0 10px; font-weight: 600; font-size: 14px;
+}
+.history-game-card .game-card-matchup strong { font-size: 17px; }
+.history-game-card .game-card-stat {
+  border-top: 1px solid var(--line); padding: 10px 0;
+}
+.history-game-card .game-card-stat > div { flex: 1; color: var(--muted); }
+.history-game-card .game-card-stat strong { color: var(--text); font-size: 14px; }
+.history-game-card .game-card-stat b { font-size: 26px; font-weight: 650; letter-spacing: -.6px; }
+.history-game-card .game-card-rule { font-size: 12px; margin: 0 0 10px; color: var(--muted); }
+.history-game-card .game-card-rule b { color: var(--text); }
+.history-game-card .game-card-team { color: var(--muted); font-size: 12px; margin-bottom: var(--space-1); }
+.history-game-card [data-result] {
+  padding: 2px 7px; border-radius: var(--radius-sm); background: var(--panel); font-weight: 650;
+}
+.history-game-card [data-result="Hit"] { color: var(--positive); }
+.history-game-card [data-result="Miss"] { color: var(--negative); }
+.history-game-card [data-result="Push"] { color: var(--warning); }
+.history-game-card .game-card-facts {
+  display: flex; text-align: center; background: var(--panel);
+  padding: 7px 0; border-radius: var(--radius); gap: 3px;
+}
+.history-game-card .game-card-facts > div { display: grid; flex: 1; align-content: space-between; }
+.history-game-card .game-card-facts div + div { border-left: 1px solid var(--line); }
+.history-game-card .game-card-facts b { font-size: 15px; }
+.history-game-card .game-card-form { flex-wrap: wrap; margin-top: 10px; gap: 4px; }
+.history-game-card .game-card-form b { color: var(--text); }
+.history-game-card .game-card-context {
+  border-top: 1px solid var(--line); padding-top: 9px; margin-top: 10px; color: var(--muted);
+}
+.history-game-card .game-card-focus { color: var(--text); margin-bottom: var(--space-2); }
+.history-game-card .game-card-report { margin-bottom: var(--space-1); }
+.history-game-card .game-card-outs { align-items: baseline; }
+.history-game-card .game-card-outs span:first-child { flex-shrink: 0; }
+.history-game-card .game-card-outs span + span { text-align: right; }
+.history-game-card [data-out="true"] { color: var(--warning); }
+@container (max-width: 715px) {
+  .history-game-chart .history-game-card {
+    position: relative; inset: auto; transform: none; margin-inline: auto; width: 100%;
+    padding: var(--space-3); box-shadow: none; max-height: none;
+    scroll-margin-block: var(--space-3);
+  }
+}
 #historical-page #forecast-summary:has(> .kpi:nth-last-child(4)) {
   grid-template-columns: repeat(4,minmax(0,1fr));
 }

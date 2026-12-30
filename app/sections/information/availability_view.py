@@ -324,6 +324,7 @@ def injury_cards(report, *, expanded=True, matches=None, sport=None):
         html.P('Rotation exclusions appear on the player cards. These methods do not report a separate before-and-after change.',
                className='injury-context') if excluded else None,
         change_table(report,scores),
+        *[html.P(text,className='injury-context') for text in report.get('team_notes',[])],
         teammate_changes(report,matches),
         html.Details([
             html.Summary('Key players and team shares' + (' · '+', '.join(p['player'] for p in featured) if not expanded else '')),

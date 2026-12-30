@@ -378,7 +378,7 @@ class AvailabilityChecks(TestCase):
         self.store.load(snapshot());self.assertEqual(self.fetch.call_count,2)
 
     def test_team_effects_change_each_game_method_and_preserve_original(self):
-        for method in ('PPP','EPA','ELO'):
+        for method in ('PPP','EPA','ELO','PACE','AODE','FF'):
             base = PPPForecast('BOS','NYK',110,100,12,15,dict(as_of=snapshot()['pulled_at']))
             original = deepcopy(base)
             result = self.engine.apply(snapshot(),base,method)
@@ -392,6 +392,40 @@ class AvailabilityChecks(TestCase):
             self.assertGreaterEqual(evidence['joint_absence_games'],3)
             self.assertIn('win_rate',evidence['players'][0]['playing'])
             self.assertIsNotNone(panel(result))
+
+    def test_established_absence_does_not_hide_a_supported_team_change(self):
+        # Both are out together only twice, but the veteran was already
+        # missing for the entire recent window. Keep the Alpha contrast.
+        self._add_veteran()
+        base = PPPForecast('BOS','NYK',110,100,12,15,dict(as_of=snapshot()['pulled_at']))
+        for method in ('PPP','EPA','ELO','PACE','AODE','FF'):
+            result = self.engine.apply(snapshot(),base,method)
+            info = summary(result)
+            self.assertEqual([p['player'] for p in info['applied'][0]['players']], ['absent:player alpha'])
+            self.assertEqual(info['applied'][0]['joint_absence_games'],19)
+            self.assertIn('Veteran Guard',info['team_notes'][0])
+            self.assertLess(result.spread('BOS',11.5).probability,base.spread('BOS',11.5).probability)
+
+    def test_two_recent_changes_still_require_joint_support(self):
+        self._add_veteran(played_recently=True)
+        base = PPPForecast('BOS','NYK',110,100,12,15,dict(as_of=snapshot()['pulled_at']))
+        result = self.engine.apply(snapshot(),base,'PPP')
+        self.assertEqual(summary(result)['applied'],[])
+        self.assertIn('Insufficient joint history',summary(result)['team_notes'][0])
+        self.assertEqual(result.spread('BOS',11.5).probability,base.spread('BOS',11.5).probability)
+
+    def _add_veteran(self, played_recently=False):
+        before = self.players.game_id.astype(int).lt(35)
+        if played_recently:
+            before |= self.players.game_id.eq('38')
+        veteran = self.players.entity_id.eq('BOS0') & before
+        self.players.loc[veteran, ['entity_id','entity_name']] = ['V','Veteran Guard']
+        report = payload()
+        injuries = report['injuries'][0]['injuries']
+        second = deepcopy(injuries[0])
+        second['athlete'].update(id='23',displayName='Veteran Guard')
+        injuries.append(second)
+        self.fetch.return_value = report
 
     def test_player_workload_updates_every_method_and_exact_mass(self):
         key = ('Player Beta','player_points')

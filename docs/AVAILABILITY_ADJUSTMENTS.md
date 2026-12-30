@@ -148,6 +148,21 @@ uncertainty is added to margin and total variances, including the covariance
 between scoring and points allowed. Market probabilities are recomputed from
 the adjusted distribution.
 
+NBA market forecasts first fit all eligible absences together. If that fit
+lacks support, retry once without players absent in all five recent verified
+games. Their change from recent availability is zero. Retain all remaining
+eligible players together and require the same sample sizes and effective
+counts. The comparison now covers games with the changed absences regardless
+of the other players' status. If support still falls short, keep that team's
+baseline and flag the limitation. Evaluate these associations on future games.
+
+Linked regular-season NBA team histories compare results against the chosen
+line with a player participating or missing. Positive minutes establish play.
+Only complete team boxes within the current club stint establish nonparticipation.
+A missed game can have many causes. The separate listed-out label requires
+a saved pregame report within 24 hours. These season splits describe raw
+outcomes and do not measure an individual player's causal effect.
+
 ## Player statistics
 
 For Player B, estimate minutes (NBA) or passing attempts, rushing carries or

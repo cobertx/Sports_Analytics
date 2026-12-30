@@ -36,7 +36,8 @@ def _season(path, sport, season, snaps_path, revision):
             frames.append(DataService._decode(row[0]))
     snaps = (pd.read_csv(snaps_path, dtype={'game_id': str, 'pfr_player_id': str})
              if sport == 'NFL' else None)
-    players, games, ledger = inputs(*frames, sport, pd.Timestamp.max.tz_localize('UTC'), snaps)
+    players, games, ledger = inputs(*frames, sport, pd.Timestamp.max.tz_localize('UTC'), snaps,
+                                    include_partial_boxes=True)
     if games.empty or ledger.empty:
         return None
     # Include opponent scores even if that side lacks a complete participation ledger.
@@ -63,6 +64,41 @@ def _stint(ledger, name, teams):
     return team, rows.event_date.min(), set(rows.game_id)
 
 
+def nba_participation(path, season, team, cutoff):
+    """Positive minutes prove a player appeared. Only a verified team box can prove a DNP."""
+    if not isinstance(path, (Path, str)):
+        return {}
+    path = Path(path).resolve()
+    try:
+        if not path.is_file():
+            return {}
+        revision = (_stamp(path), _stamp(Path(str(path)+'-wal')), None)
+        history = _season(path, 'NBA', season, None, revision)
+        if history is None:
+            return {}
+        games, _, players = history
+        verified = games.loc[games.verified & games.team.eq(team) & games.ready.lt(cutoff) & games.event_date.lt(cutoff)]
+        rows = players.loc[players.available_at.lt(cutoff) & players.event_date.lt(cutoff)
+                           & players['min'].gt(0)].sort_values(['event_date','game_id'])
+        roster = {}
+        candidates = rows.loc[rows.team.eq(team), '_name'].unique()
+        for key, group in rows.loc[rows['_name'].isin(candidates)].groupby('_name'):
+            if not key or group.entity_id.nunique()!=1 or group.iloc[-1].team!=team:
+                continue
+            other = group.loc[group.team.ne(team)]
+            if not other.empty:
+                group = group.loc[group.event_date.gt(other.iloc[-1].event_date)]
+            if group.empty or group.game_id.duplicated().any():
+                continue
+            played = dict(zip(group.game_id,group['min']))
+            complete = verified.loc[verified.event_date.ge(group.event_date.min())]
+            roster[key] = dict(name=group.iloc[-1].entity_name, points=float(group.pts.mean()),
+                               played=played, missed=set(complete.game_id)-played.keys())
+        return roster
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, zlib.error):
+        return {}
+
+
 def _means(data):
     return dict(n=len(data), **{col:float(data[col].mean()) for col in data})
 
@@ -71,6 +107,14 @@ def comparisons(history, sport, teams, market, subject, absences, cutoff):
     """Compare all named players present vs all absent, plus individual splits by club."""
     games, ledger, players = history
     games = games[games.ready.lt(cutoff) & games.event_date.lt(cutoff)]
+    if 'verified' in games:
+        if market.startswith('player_'):
+            games = games[games.verified]
+        else:
+            # Use explicit minutes for team-market appearances, including
+            # partial boxes. Nonparticipation still requires a complete box.
+            ledger = players[['_name','entity_id','team','game_id','event_date','min']].copy()
+            ledger['played'] = ledger['min'].gt(0)
     ledger = ledger[ledger.game_id.isin(games.game_id) & ledger.event_date.lt(cutoff)]
     spec = stat_spec(sport, market)
     name = identity_name(subject)
@@ -118,6 +162,8 @@ def comparisons(history, sport, teams, market, subject, absences, cutoff):
             with_any = set.union(*(entry[2] for entry in group))
             present = eligible[eligible.index.isin(with_all)]
             absent = eligible[~eligible.index.isin(with_any)]
+            if 'verified' in boxes:
+                absent = absent.loc[boxes.verified.reindex(absent.index)]
             if len(present) and len(absent):
                 result.append(dict(team=team, names=[entry[0] for entry in group], label=label,
                                    playing=_means(present), missing=_means(absent)))
@@ -144,7 +190,10 @@ def attach(records, history_path):
             continue
         names = dict.fromkeys(n for change in context.get('changes',[]) for n in change.get('absences',[]))
         saved = row.get('absences',[])
-        absences = [(team, player) for team,player in saved if not names or player in names]
+        # A team line can have an adjustment on only one side. The historical
+        # comparison must still show confirmed absences on the other side.
+        absences = [(team, player) for team,player in saved if not names or player in names
+                    or not target.get('market_key','').startswith('player_')]
         if not saved:
             absences = [('', n) for n in names]
         if not absences:
@@ -158,7 +207,7 @@ def attach(records, history_path):
             teams = tuple(club(team, sport) for team in row['matchup'].split(' at '))
             market, subject = target['market_key'], target.get('subject') or ''
             if (sport, season) not in revisions:
-                snaps = path.parent.parent/'modeling'/'nfl'/'raw'/f'snap_counts_{season}.csv'
+                snaps = path.parent.parent/'modeling'/'nfl'/'raw'/f'snap_counts_{season}.csv' if sport=='NFL' else None
                 revision = (_stamp(path), _stamp(Path(str(path)+'-wal')), _stamp(snaps) if sport=='NFL' else None)
                 revisions[sport, season] = snaps, revision
             snaps, revision = revisions[sport, season]

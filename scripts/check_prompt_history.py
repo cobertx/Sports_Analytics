@@ -46,6 +46,7 @@ class PromptHistoryChecks(TestCase):
         self.assertEqual((target['sport'],target['kind'],target['name'],target['market']),
                          ('NFL','player','Jerry Jeudy','player_reception_yds_alternate'))
         self.assertEqual((target['line'],target['compare'],target['push']),(52,'gt',True))
+        self.assertEqual((target['matchup_away'],target['matchup_home']),('Baltimore Ravens','Cleveland Browns'))
         self.assertEqual(target['origin'],'#nfl-game-123');self.assertEqual(target['as_of'],s['commence_time'])
         for sport in ['NBA','NFL','NCAAF']:
             spread=dict(r,market_key='alternate_spreads',subject='Home Team',selection='Home Team',line=-3.5)
@@ -128,6 +129,11 @@ class PromptHistoryChecks(TestCase):
         self.assertEqual(no['compare'],'le');self.assertEqual(no['market'],'alternate_totals')
         self.assertEqual({yes['name'],yes['opponent']}, {team['name'] for team in kalshi_view.matchup(g)[0]})
         self.assertEqual(no['opponent'],yes['opponent'])
+        prop = dict(r,event_ticker='KXNFLPASSYDS-TEST',title='Player One: 200+ passing yards',line=199.5)
+        for side in ['yes','no']:
+            linked = history_target(button(s,prop,'Kalshi',side).href)
+            self.assertEqual(linked['kind'],'player')
+            self.assertEqual({linked['matchup_away'],linked['matchup_home']},{yes['name'],yes['opponent']})
         r.update(event_ticker='KXNFLTEAMTOTAL-TEST',yes_label='Pittsburgh over 20.5 points',line=20.5)
         target=exchange_target(s,r,'Kalshi')
         self.assertEqual((target['name'],target['market']),('Pittsburgh Steelers','team_total'))
@@ -153,6 +159,7 @@ class PromptHistoryChecks(TestCase):
         under=history_target(button(player,r,'Polymarket','no').href)
         self.assertEqual((over['name'],over['market'],over['line'],over['compare']),('Player One','player_points',20.5,'gt'))
         self.assertEqual(under['compare'],'lt')
+        self.assertEqual({under['matchup_away'],under['matchup_home']},{yes['name'],yes['opponent']})
         rendered=kalshi_view.market_sections(player,'Polymarket')
         buttons=[c for c in history_fixtures.components(rendered) if 'market-history-button' in (getattr(c,'className','') or '').split()]
         self.assertEqual(len(buttons),2)
@@ -236,6 +243,11 @@ class PromptChartChecks(TestCase):
             self.assertEqual([r['prompt_result'] for r in records[::-1]], outcomes_)
             self.assertIn('Head-to-head · 1/1 hits', str(cards[0]))
             self.assertEqual(chart.layout.shapes[0].y0,-5.5)
+            details = chart.layout.meta['game_details']
+            self.assertEqual(details['spread'], '+5.5')
+            self.assertEqual(details['opposing'], view=='opposing')
+            self.assertEqual([g['value'] for g in details['rows']], margins)
+            self.assertEqual(details['rows'][0]['score'],[125,120] if view=='opposing' else [120,125])
         frame = market_metrics(self.fixture.frame,'NBA','team')
         first = preview(frame, target, 'scoring_margin')
         self.assertEqual([r[:3] for r in first['rows']], [
@@ -250,6 +262,51 @@ class PromptChartChecks(TestCase):
         self.assertEqual(allowed.pts.tolist(),[120,128,131])
         self.assertEqual(allowed.result.tolist(),['Miss','Push','Hit'])
 
+    def test_team_spread_marks_absences_and_recomputes_each_group_over_http(self):
+        from check_dashboard_efficiency import post
+        game = self.matchup()
+        quote = dict(row(),market_key='alternate_spreads',subject='Boston Celtics',
+                     selection='Boston Celtics',line=11.5)
+        values = {'dataset':dict(self.dataset,sport='NBA',kind='team'),'entity':'BOS','metric':'scoring_margin',
+                  'window':3,'market-url':button(game,quote).href,'sport':'NBA',
+                  'workspace-page':'historical','historical-view':'primary'}
+        roster = {'guard':dict(name='Guard',points=15,played={'shared':35},missed={'b2'}),
+                  'center':dict(name='Center',points=23,played={'b2':30},missed={'b3'})}
+        stamp = '2026-11-04T00:30:00Z'
+        packet = dict(sport='NBA',fetched_at=stamp,reports=[
+            dict(team='Boston Celtics',player='Guard',status='Out',reported_at=stamp),
+            dict(team='NY',player='Opposing Guard',status='Out',reported_at=stamp),
+            dict(team='NY',player='Uncertain',status='Questionable',reported_at=stamp),
+            dict(team='NY',player='Late Report',status='Out',reported_at='2026-11-04T01:30:00Z')])
+        (self.reports/'nba.json').write_text(json.dumps(packet))
+        with patch('app.sections.historical.team_availability.nba_participation',return_value=roster), \
+                patch('sports_analytics.availability.AvailabilityStore.at_cutoff',return_value=(packet,None)):
+            response = post(self.fixture.app,'analyze',values,'market-url.hash')['response']
+            figure = response['trend']['figure']
+            info = figure['layout']['meta']['teammates']
+            self.assertEqual(info['player'],'Guard')
+            self.assertIn('Did not play · 0/1 hits',info['summary'])
+            self.assertIn('Played · 1/1 hits',info['baseline'])
+            self.assertIn('1 unknown',info['note'])
+            played,missed,unknown = figure['layout']['meta']['game_details']['rows']
+            self.assertEqual(played['focus'],['Guard','Played · 35 min'])
+            self.assertIsNone(played['report'])
+            self.assertEqual(missed['focus'],['Guard','Did not play · listed out'])
+            self.assertEqual(missed['report']['groups'],[['BOS',['Guard']],['NYK',['Opposing Guard']]])
+            self.assertEqual(unknown['focus'],['Guard','Unknown'])
+            self.assertEqual(figure['data'][0]['marker']['pattern']['shape'],['','/',''])
+            self.assertIn('missed-game',str(response))
+            self.assertEqual([r['participation'] for r in response['game-log']['data']],
+                             ['Unknown','Did not play · listed out','Played · 35 min'])
+            for mode,margin,outcome in [('played',-5,'Hit'),('missed',-30,'Miss'),('out',-30,'Miss')]:
+                values['historical-absence']='BOS|guard|'+mode
+                filtered = post(self.fixture.app,'analyze',values,'historical-absence.value')['response']
+                records = filtered['game-log']['data']
+                self.assertEqual([(r['scoring_margin'],r['prompt_result']) for r in records],[(margin,outcome)])
+                self.assertIsNone(records[0]['baseline'])
+                if mode=='out':
+                    self.assertIn('listed out · 0/1 hits',filtered['trend']['figure']['layout']['meta']['teammates']['summary'])
+
     def test_same_position_out_highlights_and_filters_combo_and_minutes_over_http(self):
         from check_dashboard_efficiency import post
         dates = pd.date_range('2026-11-01T00:00Z', periods=6, freq='2D')
@@ -259,7 +316,8 @@ class PromptChartChecks(TestCase):
                 if identity != 'tre' and i not in (0,4):
                     continue
                 players.append(dict(sport='NBA', season=2026, season_type='regular', week=None,
-                    game_id='espn:'+str(i), entity_id=identity, entity_name=name, team='CHI', opponent='BKN',
+                    game_id='espn:'+str(i), entity_id=identity, entity_name=name, team='CHI',
+                    opponent='BRK' if i in (1,4,5) else 'DET',
                     event_date=day, position=position, pts=[4,12,3,8,4,25][i], reb=2, min=20+i))
         self.fixture.frame = pd.DataFrame(players)
         for i, status, offset in [(1,'Out',-10),(2,'Questionable',-20),(2,'Out',10),(3,'Out',-60),(4,'Out',-10)]:
@@ -270,7 +328,8 @@ class PromptChartChecks(TestCase):
                 dict(team='Chicago Bulls', player=name, status=state, reported_at=stamp.isoformat())
                 for name, state in [('Josh Giddey',status),('Other Center','Out'),('Tre Jones','Out')]])
             (folder / stamp.strftime('%H%M%S%f_123456789abc.json')).write_text(json.dumps(packet))
-        game = dict(snapshot(),sport='NBA',commence_time='2026-11-10T23:00:00Z')
+        game = dict(snapshot(),sport='NBA',away_team='Brooklyn Nets',home_team='Chicago Bulls',
+                    commence_time='2026-11-10T23:00:00Z')
         quote = dict(row(),market_key='player_points_rebounds',subject='Tre Jones',line=10)
         values = {'dataset':dict(self.dataset,sport='NBA'),'entity':'tre','metric':'points_rebounds',
                   'window':3,'player-team':ALL_TEAMS,'market-url':button(game,quote).href,
@@ -280,6 +339,23 @@ class PromptChartChecks(TestCase):
         self.assertEqual(figure['data'][-1]['x'], [2,4])
         self.assertEqual(figure['data'][-1]['y'], [14,10])
         self.assertEqual(figure['data'][-1]['text'], ['Josh Giddey']*2)
+        detail = figure['layout']['meta']['game_details']
+        self.assertEqual((detail['player'],detail['metric'],detail['rule']),('Tre Jones','Points + Rebounds','Over 10'))
+        self.assertEqual(len(detail['rows']),6)
+        row_detail = detail['rows'][1]
+        self.assertEqual((row_detail['value'],row_detail['result'],row_detail['h2h']), (14,'Hit',True))
+        self.assertEqual(dict(row_detail['facts']),dict(MIN=21,PTS=12,REB=2))
+        self.assertEqual(row_detail['report']['groups'],[['Same position',['Josh Giddey']]])
+        self.assertIsNone(detail['rows'][0]['report'])
+        self.assertTrue(detail['rows'][-1]['outside'])
+        self.assertNotIn('report',detail['rows'][-1])
+        self.assertIn('BKN vs CHI · 1/2 hits · 10.0 average',figure['layout']['meta']['range_status'])
+        bands = [shape for shape in figure['layout']['shapes'] if shape['type']=='rect']
+        self.assertEqual([round(s['x0']+.47) for s in bands],[2,5])
+        for bar in figure['data'][:2]:
+            self.assertIn('Head-to-head',bar['customdata'][1][1])
+            self.assertNotIn('Head-to-head',bar['customdata'][5][1])
+            self.assertEqual(bar['customdata'][1][2:],[14,'Hit'])
         self.assertEqual(len(response['game-log']['data']),5)
         self.assertIn('4/5',figure['layout']['meta']['teammates']['note'])
         self.assertEqual(response['game-log']['data'][-1]['teammates_out'],'Unknown')
@@ -288,6 +364,11 @@ class PromptChartChecks(TestCase):
         records = filtered['game-log']['data']
         self.assertEqual([r['points_rebounds'] for r in records],[10,14])
         self.assertEqual([r['prompt_result'] for r in records],['Push','Hit'])
+        self.assertEqual([r['same_matchup'] for r in records],['','H2H'])
+        shown = filtered['trend']['figure']['layout']['meta']['game_details']['rows']
+        self.assertEqual([(g['value'],g['result']) for g in shown],[(14,'Hit'),(10,'Push')])
+        self.assertNotIn('h2h',shown[-1])
+        self.assertIn('BKN vs CHI · 1/1 hits',filtered['trend']['figure']['layout']['meta']['range_status'])
         self.assertEqual([r['min'] for r in records],[23,21])
         self.assertEqual(records[0]['event_date'],'2026-11-06')
         self.assertIn('1/2 hits · 12.0 average · 22.0 min',filtered['trend']['figure']['layout']['meta']['teammates']['summary'])
@@ -350,6 +431,26 @@ class PromptChartChecks(TestCase):
         stats = market_metrics(frame,'NCAAF','team')
         self.assertEqual((stats.game_total.iloc[0],stats.scoring_margin.iloc[0]),(49,21))
 
+    def test_head_to_head_requires_both_clubs_and_preserves_unlinked_history(self):
+        frame=self.fixture.frame
+        frame.loc[frame.game_id.eq('1'),'team']='DEN'
+        frame.loc[frame.game_id.eq('2'),'opponent']='PIT'
+        frame.loc[frame.game_id.eq('3'),'matchup']='BAL @ CLE'
+        def analyze(href):
+            return self.cb['analyze'](self.dataset,'j','receiving_yards',3,ALL_TEAMS,href)
+        figure,_,rows,_=analyze(self.href)
+        self.assertEqual([r['same_matchup'] for r in reversed(rows)],['H2H','','','H2H','H2H','H2H','H2H'])
+        self.assertIn('BAL vs CLE · 4/5 hits',figure.layout.meta['range_status'])
+        previous=button(dict(snapshot(),away_team=None),row()).href
+        legacy,_,original,_=analyze(previous)
+        self.assertNotIn('same_matchup',original[0])
+        self.assertEqual(original,[{k:v for k,v in r.items() if k!='same_matchup'} for r in rows])
+        self.assertEqual(len(legacy.layout.shapes),1)
+        no_games=button(dict(snapshot(),away_team='Buffalo Bills'),row()).href
+        other,_,records,_=analyze(no_games)
+        self.assertIn('No prior meetings',other.layout.meta['range_status'])
+        self.assertFalse(any(r['same_matchup'] for r in records))
+
     def test_button_to_chart_hit_rate_line_colors_table_and_return_route(self):
         dataset=self.dataset;cb=self.cb
         _,entity,_,metric=historical_choices(cb,dataset,ALL_TEAMS,route=self.href)
@@ -363,7 +464,14 @@ class PromptChartChecks(TestCase):
         self.assertEqual(list(figure.data[0].marker.color),['#e77c85','#e77c85','#a6b2c5',*['#57dbc4']*4])
         self.assertIn('PROMPT HIT RATE',str(cards));self.assertNotIn('Back to market',str(cards))
         self.assertEqual(columns[-1]['id'],'prompt_result')
+        details = figure.layout.meta['game_details']
+        self.assertEqual(details['metric'],'Receiving yards')
+        self.assertEqual(details['rows'][0]['date'],'Sep 01, 2026 · Week 1')
+        self.assertEqual(details['rows'][0]['facts'],[('Catches',4),('Rec TD',0)])
+        self.assertEqual(details['rows'][2]['result'],'Push')
+        self.assertEqual(details['rows'][2]['averages'],[('3',51.0)])
         normal=cb['analyze'](dataset,entity,metric,3,ALL_TEAMS)
+        self.assertNotIn('game_details',normal[0].layout.meta)
         self.assertFalse(normal[0].layout.shapes);self.assertEqual(len(normal[1]),3)
         self.assertNotIn('prompt_result',normal[2][0])
 
@@ -439,6 +547,34 @@ class PromptChartChecks(TestCase):
         figure,_,records,_=self.cb['analyze'](dataset,'p','points_rebounds_assists',3,ALL_TEAMS,href)
         self.assertEqual(len(records),2);self.assertEqual(sum(r['prompt_result']=='Hit' for r in records),1)
         self.assertIn('1/2 historical hits',str(figure.layout.annotations))
+
+    def test_player_card_uses_only_a_matched_team_box_for_the_final_score(self):
+        from app.sections.historical.game_details import saved_scores
+        from sports_analytics.service import DataService
+        players = pd.DataFrame(dict(game_id=['1','2','3','4'],team='GSW',opponent='PHX',
+                                    pts=[10,0,30,25],plus_minus=[10,-7,19,3]))
+        teams = pd.DataFrame(dict(game_id=['1','2','3','4','4'],team='GSW',
+                                  opponent=['PHX','BOS','PHX','PHX','PHX'],
+                                  pts=[101,108,120,99,90],plus_minus=[-5,8,None,2,-7]))
+        data = dict(sport='NBA',kind='player',season=2026,phase='regular')
+        def cached(dataset):
+            self.assertEqual(dataset['kind'],'team')
+            return market_metrics(teams,'NBA','team')
+        scores = saved_scores(DataService(self.reports/'empty.sqlite3'),data,players,cached)
+        self.assertEqual(scores[('1','GSW','PHX')],[101,106])
+        for game in ('2','3','4'):
+            self.assertIsNone(scores.get((game,'GSW','PHX')))
+
+    def test_kalshi_card_preserves_equality_and_a_recorded_zero(self):
+        frame = self.fixture.frame
+        frame.loc[frame.game_id.eq('0'),'receiving_yards'] = 0
+        for compare, outcome in [('ge','Hit'), ('gt','Miss'), ('le','Hit'), ('lt','Miss')]:
+            route = self.href.replace('compare=gt','compare='+compare).replace('push=1','push=0')
+            chart,_,_,_=self.cb['analyze'](self.dataset,'j','receiving_yards',3,ALL_TEAMS,route)
+            detail = chart.layout.meta['game_details']
+            self.assertEqual(detail['rows'][0]['value'],0)
+            self.assertEqual(detail['rows'][2]['result'],outcome)
+            self.assertEqual(detail['rule'],dict(ge='≥ 52',gt='Over 52',le='≤ 52',lt='Under 52')[compare])
 
     def test_all_combo_charts_stack_components_keep_colors_and_score_the_total(self):
         self.fixture.frame=pd.DataFrame(dict(sport='NBA',entity_id='p',entity_name='Player One',team='BOS',opponent='DET',
