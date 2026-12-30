@@ -11,6 +11,95 @@ from sports_analytics.nba_quick_audit import POLICY_VERSION, score, settle
 
 
 class AuditChecks(TestCase):
+    def sample(self, outcomes):
+        start = pd.date_range('2026-10-20', periods=len(outcomes), tz='UTC')
+        return pd.DataFrame(dict(game=start.strftime('%Y%m%d'), probability=.85, won=outcomes,
+                                 quote=start-pd.Timedelta(hours=5), start=start,
+                                 available=start+pd.Timedelta(hours=5), family='Player props',
+                                 methods='UO, WHP', forecasts=[dict(UO=.85, WHP=.9) for _ in outcomes],
+                                 selection='Player 2+', market='Threes',
+                                 edge=.04, implied=.81))
+
+    def test_temperature_requires_independent_games_and_improvement_on_later_quotes(self):
+        from models.selection_calibration import validated_fit, scale_probability
+        part = self.sample([0, 1, 1] * 10)
+        self.assertIsNone(validated_fit(part.iloc[:-1]))
+        fit = validated_fit(part)
+        self.assertEqual((fit['games'], fit['checked']), (30, 10))
+        self.assertLess(fit['log_delta'], 0)
+        self.assertLess(fit['brier_delta'], 0)
+        ladder = pd.concat([part] + [part.iloc[:1]] * 30)
+        self.assertAlmostEqual(validated_fit(ladder)['slope'], fit['slope'])
+        self.assertIsNone(validated_fit(self.sample([0] * 20 + [1] * 10)))
+        self.assertIsNone(validated_fit(self.sample([1] * 35)))
+        p = [scale_probability(x, fit['slope']) for x in [0, .1, .5, .9, 1]]
+        self.assertEqual(p, sorted(p))
+        self.assertAlmostEqual(p[2], .5)
+        self.assertLess(p[3], .9)
+        self.assertAlmostEqual(p[1] + p[3], 1)
+
+    def test_method_comparison_weights_each_game_once_on_the_same_lines(self):
+        from sports_analytics.nba_quick_audit import method_scores
+        part = self.sample([1, 1, 0])
+        part.loc[1, 'game'] = part.loc[0, 'game']
+        part.at[2, 'forecasts'] = dict(UO=.92, WHP=.85)
+        scores = {row['method']: row for row in method_scores(part)}
+        self.assertAlmostEqual(scores['UO']['probability'], (.85+.92)/2)
+        self.assertAlmostEqual(scores['WHP']['brier'], (.1**2+.85**2)/2)
+        self.assertAlmostEqual(scores['Lowest']['probability'], .85)
+        self.assertAlmostEqual(scores['Quote']['brier'], (.19**2+.81**2)/2)
+        part.at[0, 'forecasts'] = {}
+        self.assertFalse(method_scores(part))
+
+    def test_separate_yes_no_rates_do_not_count_alternate_lines_as_extra_games(self):
+        from sports_analytics.nba_quick_audit import side_scores
+        part = self.sample([1, 1, 0, 0]).assign(side=['No', 'No', 'No', 'Yes'])
+        part.loc[1, 'game'] = part.loc[0, 'game']
+        no, yes = side_scores(part)
+        self.assertEqual((no['side'], no['games'], no['hit']), ('No', 2, .5))
+        self.assertEqual((yes['side'], yes['games'], yes['hit']), ('Yes', 1, 0))
+        self.assertFalse(side_scores(part.assign(side='Over')))
+
+    def test_published_after_quote_or_mismatched_panel_cannot_supply_support(self):
+        from sports_analytics.nba_quick_audit import calibration_fits
+        part = self.sample([1, 0, 1] * 10)
+        final = part.available.max()
+        before = final + pd.Timedelta(seconds=1)
+        self.assertFalse(calibration_fits(part, final))
+        self.assertTrue(calibration_fits(part, before))
+        for name, value in [('methods', 'UO'), ('family', 'Totals'), ('edge', .01),
+                            ('probability', .75), ('available', pd.NaT)]:
+            changed = part.copy()
+            changed.loc[0, name] = value
+            self.assertFalse(calibration_fits(changed, before), name)
+        part.at[0, 'forecasts'] = dict(UO=.84, WHP=.90)
+        self.assertFalse(calibration_fits(part, before))
+
+    def test_each_candidate_uses_only_earlier_finals(self):
+        from models.selection_calibration import replay
+        part = self.sample([0, 1] * 16)
+        part.loc[0, 'available'] = part.loc[20, 'quote']
+        original = replay(part)
+        self.assertFalse(original.loc[20, 'tested'])
+        self.assertTrue(original.loc[21, 'tested'])
+        part.loc[21:, 'won'] = 1
+        self.assertEqual(original.loc[21, 'candidate'], replay(part).loc[21, 'candidate'])
+        part.loc[0, 'quote'] = part.loc[0, 'start']
+        with self.assertRaises(ValueError):
+            replay(part)
+
+    def test_filter_replay_agrees_with_the_live_gate_and_ignores_future_outcomes(self):
+        from models.selection_calibration import replay, scale_probability, validated_fit
+        part = self.sample([0, 1, 1] * 12)
+        scored = replay(part, simulate_filter=True)
+        self.assertTrue(scored.calibrated.iloc[:30].eq(.85).all())
+        for index in range(30, len(part)):
+            fit = validated_fit(part.iloc[:index])
+            self.assertAlmostEqual(scored.calibrated.iloc[index], scale_probability(.85, fit['slope']))
+        part.loc[30:, 'won'] = 1
+        updated = replay(part, simulate_filter=True)
+        self.assertEqual(scored.calibrated.iloc[30], updated.calibrated.iloc[30])
+
     def test_forecast_replay_restores_full_edge_before_thresholds_without_rewriting(self):
         from sports_analytics.nba_quick_probability import POLICY
         from sports_analytics.nba_quick_audit import replay_forecasts, select

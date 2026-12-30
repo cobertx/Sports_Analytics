@@ -18,14 +18,11 @@ Inspect `data/cache/history_updates.json` or the dashboard's `/api/history-updat
 
 ## NBA source coverage
 
-NBA FanDuel Quick Filtering uses the same saved price as the quote being evaluated.
-For half-point game spreads, totals and player Overs, let p be the lowest selected
-method probability and q the implied probability of the quoted American odds.
-The filter uses min(p, (p + q) / 2) and subtracts q for edge. This keeps half of
-a positive model gap. An 86% estimate at 76% implied becomes 81% with a 5 percentage
-point edge. The price includes the bookmaker margin. This adjustment does not establish
-fair odds or guarantee the displayed hit rate. No method refit or price request is needed.
-Raw method probabilities and the original snapshots remain available.
+NBA Quick Filtering starts with the lowest selected method estimate. FanDuel and
+Kalshi can reduce confidence using validated historical calibration. The cutoff
+for that evidence stays at the original quote even if the app refreshes model
+inputs later. The edge uses the final filter probability and the saved price.
+Raw method probabilities and original snapshots remain available.
 
 Earlier saved selections are rescored for the historical comparison before filtering
 and removing repeats. Rates next to individual results group estimates in five

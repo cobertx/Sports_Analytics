@@ -157,6 +157,13 @@ main { max-width: 1600px; margin: auto; padding: 34px 4% 20px; }
 .nba-prior-rates > div { display: grid; gap: 3px; border-left: 2px solid var(--accent); padding-left: 12px; font-variant-numeric: tabular-nums; }
 .nba-prior-rates span { font-size: 16px; font-weight: 600; }
 .nba-prior-rates small { color: var(--muted); font-size: 12px; }
+.nba-method-review { margin-top: 5px; font-size: 12px; overflow-x: auto; }
+.nba-method-review summary { color: var(--accent); cursor: pointer; }
+.nba-method-review table { width: 100%; margin: 7px 0; border-collapse: collapse; }
+.nba-method-review :is(th,td) { text-align: right; padding: 4px 3px; white-space: nowrap; }
+.nba-method-review th:first-child { text-align: left; }
+.nba-method-review thead, .nba-method-review tbody tr:last-child { color: var(--muted); }
+.nba-method-review tbody tr:nth-child(even) { background: rgba(127,154,187,.08); }
 .mispricing-table .filter-midpoint, .summary-quick-table .filter-midpoint {
   display: block; margin-top: var(--space-1); max-width: 22ch; white-space: normal;
   color: var(--warning); font-size: 12px; line-height: 1.4; font-weight: 500;

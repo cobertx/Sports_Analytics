@@ -160,19 +160,23 @@ probability > 80% and edge > 1 pp** to recheck the saved estimates across games.
 This view does not fetch new odds, change the scans or restore lines excluded
 by a stricter original scan.
 
-**NBA FanDuel Quick Filtering** uses the selected forecast directly. When several
-methods are selected, every method must clear both thresholds. The lowest
-forecast sets the filter probability and fair odds. An 84% forecast at 76%
-implied has an 8 percentage point edge and clears a strict >80% probability
-filter. Market Summary uses the same rule for FanDuel quotes. The market price
-still determines the implied probability and the edge.
+**NBA FanDuel and Kalshi Quick Filtering** starts with the lowest selected
+forecast. Every method must clear both thresholds. At standard cutoffs of
+75% probability and 1 percentage point of edge or stricter, the filter can
+reduce confidence if earlier results from that source, market family and method
+set support the change. It rechecks both thresholds and uses the resulting
+probability for fair odds and edge. Market Summary follows the same rule.
+Custom prompt thresholds retain the original estimates. See the
+[calibration and validation rules](docs/NBA_MARKET_CALIBRATION.md).
 
 The filter shows related lines and, when available, earlier
 regular-season results from the same season for the selected methods and
 thresholds. Each qualifying line counts once. The game-weighted hit rate gives
 each game equal weight so a long alternate-line list has less influence.
-The historical comparison uses the saved model minimum on earlier midpoint
-lines. It cannot recover selections omitted by an earlier filter.
+The historical comparison uses raw estimates and includes new lines removed
+by calibration. Earlier unrecorded lines cannot be recovered. Open **Compare
+forecast accuracy** for the original methods, the lowest estimate and quoted
+price on the same prior lines. Lower Brier scores indicate smaller errors.
 Each line with comparable observations shows its five-point probability range and
 the game-weighted hit rate for the same method set and market family.
 These are observed results for saved selections. They do not estimate the
@@ -183,8 +187,10 @@ the bookmaker's margin. Methods can share input data and errors.
 To review saved pregame selections on a specific Eastern game date, run
 `python scripts/audit_quick_filter.py --season 2026 --date 2026-12-18 --probability 80 --edge 1`.
 Omit the date for a season review or add `--csv settled.csv` for the scored lines.
-Use `--forecast` to apply the current forecast rule to old reports. Use
-`--adjust` to replay the earlier midpoint rule. Neither option rewrites reports.
+Use `--forecast` to restore raw estimates or `--adjust` to replay the legacy
+FanDuel midpoint. To check the calibrated filter use
+`python scripts/audit_quick_filter.py --season 2026 --provider Kalshi --calibration`.
+These commands leave the archive unchanged.
 The audit defaults to FanDuel. Use `--provider` with DraftKings, BetMGM, Kalshi or
 Polymarket to audit a different source, including its Market Summary selections.
 Only FanDuel supports `--adjust`. The audit reads local boxes and excludes unplayed
@@ -214,6 +220,7 @@ causes, so these differences cannot establish an injury's effect.
 
 **Lowest forecast** shows the smallest method estimate. Hover for individual estimates.
 **Filter probability** shows the value used to qualify and rank the selection.
+**Calibrated** marks a reduction supported by earlier results. Hover to see the sample size.
 **Midpoint** in Methods marks older NBA FanDuel results that averaged the
 forecast with a lower market implied probability. Rescan to use current rules.
 Filter edge equals filter probability minus market implied. Source, game, quote timestamp, criteria and filter

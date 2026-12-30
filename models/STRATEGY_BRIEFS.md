@@ -4,6 +4,8 @@ Each supported method and sport has a strategy brief and a sport-specific implem
 
 ## WHP NBA
 
+A prop can miss when minutes, opportunities or conversion fall short. Compare the raw estimate with the calibrated filter probability when shown. FanDuel and Kalshi Quick Filtering can reduce confidence only after testing the same method set on earlier games.
+
 Check how much of the weighted minutes history came from the current rotation. A teammate absent throughout that history already contributes to the baseline.
 
 Use Weighted Historical Performance as a transparent benchmark for NBA player props. It estimates the player's recent level with recency and season weights, shrinks sparse estimates toward prior history, and turns forecast uncertainty into probabilities at a saved line. Assess calibration across markets and sample sizes on held-forward appearances, especially after a sustained role change.
@@ -35,6 +37,8 @@ Use Weighted Historical Performance to benchmark player props for the selected c
 Prepare saved college boxes and relevant transfer data. The college adapter supplies scoped player history to WHP and uses point-in-time eligibility. Completed ESPN player boxes and observed athlete IDs can fill missing school-season files or append missing current-season games. The saved-game prediction service prices supported props after the same college coverage checks. At each replay cutoff, the estimator uses the same eligible appearances for target values, season discounts and recorded workload, including gaps from late results.
 
 ## UO NBA
+
+A prop can miss when minutes, opportunities or conversion fall short. Compare the raw estimate with the calibrated filter probability when shown. FanDuel and Kalshi Quick Filtering can reduce confidence only after testing the same method set on earlier games.
 
 Check recent minutes and the number of games played without the absent rotation group. A teammate who missed every appearance cannot explain a further increase.
 
@@ -68,6 +72,8 @@ The college adapter bootstraps saved team workloads and player role shares with 
 
 ## OAM NBA
 
+A prop can miss when minutes, opportunities or conversion fall short. Compare the raw estimate with the calibrated filter probability when shown. FanDuel and Kalshi Quick Filtering can reduce confidence only after testing the same method set on earlier games.
+
 Check the absent rotation group separately from the defensive matchup. An unchanged absence must leave the other supported minute comparisons available.
 
 Opponent-Adjusted Matchup estimates changes in opportunities and efficiency after accounting for the defenses a team has previously faced. Use it to test whether an upcoming opponent moves the estimate away from a context-neutral baseline. Monitor the strength of the fitted matchup evidence and compare against WHP and UO in chronological replays. Check that recent player minutes and the opposing team’s eligible boxes cover the same part of the season.
@@ -99,6 +105,8 @@ Use college Opponent-Adjusted Matchup to evaluate how the next defense changes a
 The college path fits lagged actual-versus-expected defense components for pass share, completion, receiving and rushing efficiency, and interceptions. It neutralizes historical rates, then applies uncertain shrunk opponent effects using eligible defense games. Completed ESPN boxes can backfill missing history. Both upcoming defenses need usable profiles. The replay keeps school-specific inputs separate and reuses only weights that match the season sequence, half-life and prior-season discount. College production and exposure windows advance only when earlier results become available.
 
 ## PGE NBA
+
+A prop can miss when minutes, opportunities or conversion fall short. Compare the raw estimate with the calibrated filter probability when shown. FanDuel and Kalshi Quick Filtering can reduce confidence only after testing the same method set on earlier games.
 
 Distinguish a change in expected possessions from a change in minutes. Check whether the absent teammates have already missed the entire recent sample.
 
@@ -132,6 +140,8 @@ Fit the lagged and partially pooled college pace model on paired full-game NCAA 
 
 ## PTR NBA
 
+A prop can miss when minutes, opportunities or conversion fall short. Compare the raw estimate with the calibrated filter probability when shown. FanDuel and Kalshi Quick Filtering can reduce confidence only after testing the same method set on earlier games.
+
 Check the retrieval time of the injury report. If a refresh crosses the forecast cutoff, the rotation uses the latest eligible report from the preceding 30 minutes. An unavailable report leaves the baseline rotation in place.
 
 Playing-Time Rotation treats a player's minutes and chance to appear as distinct drivers of NBA prop uncertainty. Compare projected minutes and conditional prop probabilities against observed appearances. Use the model as a rotation-sensitive alternative when recent team boxes support stable estimates of role. Check the latest complete rotation date. An older rotation can overstate a current reserve’s minutes.
@@ -146,6 +156,8 @@ The live NBA dashboard screens player eligibility before comparing prices. It pr
 
 ## ILA NBA
 
+A prop can miss when minutes, opportunities or conversion fall short. Compare the raw estimate with the calibrated filter probability when shown. FanDuel and Kalshi Quick Filtering can reduce confidence only after testing the same method set on earlier games.
+
 Injury & Lineup Adjustment evaluates NBA player-prop sensitivity to teammates being available, absent or limited. Use timestamped evidence and review the weight of matching role samples. Compare alternative documented scenarios and inspect participation separately from conditional prop probabilities. Check recent rotation coverage and the date of each absence before comparing lineup scenarios.
 
 Compare saved lineup scenarios with current roster evidence. The live dashboard withholds props for flagged roles and participation below half of simulated paths.
@@ -158,9 +170,11 @@ The live NBA dashboard screens player eligibility before comparing prices. It pr
 
 ## PPP NBA
 
+Alternate lines on the same game share a score. Compare the raw estimate with the calibrated filter probability when shown. FanDuel and Kalshi Quick Filtering can reduce confidence only after testing the same method set on earlier games.
+
 For market forecasts, assess confirmed absences together. If the full comparison lacks support, exclude only absences already present in all five recent verified games and retry with the same evidence requirements. Review the reported sample before interpreting an edge.
 
-NBA FanDuel Quick Filtering and Market Summary use the lowest selected forecast directly. Edge is the full difference between that forecast and the market implied probability. Each selected method must clear both thresholds. Assess calibration across games because many thresholds can depend on one score.
+Each selected method must clear both thresholds. Quick Filtering and Market Summary recheck the thresholds after any validated calibration. Assess accuracy across games because several lines can depend on one score.
 
 Forecast NBA matchups by combining scoring efficiency per possession with a common possession forecast. Inspect whether a projected total reflects pace, efficiency, or both. Evaluate score, margin and total calibration on earlier-held-out NBA games, including integer spread and total pushes.
 
@@ -185,6 +199,8 @@ Use college PPP to compare opponent-adjusted scoreboard scoring per play and pro
 The college PPP module fits regularized log-link scoring per play from saved team rows. Its play forecast averages own offensive plays and opposing defensive plays. Completed ESPN boxes can backfill eligible game pairs using observed passing and rushing attempts. The college calibration path fits score errors chronologically and prices football margins and totals with integer pushes. Replay reuses weekly calibration only for identical college histories and settings. A changed school cohort or lookback can require a new fit.
 
 ## EPA NBA
+
+Alternate lines on the same game share a score. Compare the raw estimate with the calibrated filter probability when shown. FanDuel and Kalshi Quick Filtering can reduce confidence only after testing the same method set on earlier games.
 
 For market forecasts, assess confirmed absences together. If the full comparison lacks support, exclude only absences already present in all five recent verified games and retry with the same evidence requirements. Review the reported sample before interpreting an edge.
 
@@ -212,6 +228,8 @@ The NCAAF EPA module uses saved CFBD game PPA and provider-defined qualifying pl
 
 ## ELO NBA
 
+Alternate lines on the same game share a score. Compare the raw estimate with the calibrated filter probability when shown. FanDuel and Kalshi Quick Filtering can reduce confidence only after testing the same method set on earlier games.
+
 For market forecasts, assess confirmed absences together. If the full comparison lacks support, exclude only absences already present in all five recent verified games and retry with the same evidence requirements. Review the reported sample before interpreting an edge.
 
 Use Elo and power ratings as a transparent NBA team-strength benchmark. The rating and point-margin signals inform winners and spreads, while a related scoring and pace model supplies totals. Validate calibration across season transitions and on held-forward NBA box scores.
@@ -238,6 +256,8 @@ The college Elo configuration applies its own seasonal carry, ridge scoring marg
 
 ## PACE NBA
 
+Alternate lines on the same game share a score. Compare the raw estimate with the calibrated filter probability when shown. FanDuel and Kalshi Quick Filtering can reduce confidence only after testing the same method set on earlier games.
+
 For market forecasts, assess confirmed absences together. If the full comparison lacks support, exclude only absences already present in all five recent verified games and retry with the same evidence requirements. Review the reported sample before interpreting an edge.
 
 Pace & Possession forecasts an NBA game's shared regulation pace and the two teams' scoring efficiencies. Use the joint score distribution to evaluate game totals, team totals, spreads and moneylines consistently. Inspect tradeoffs between pace uncertainty and scoring uncertainty in held-forward NBA games.
@@ -248,6 +268,8 @@ Prepare duration-aware team boxes and estimate possessions from shooting, reboun
 
 ## AODE NBA
 
+Alternate lines on the same game share a score. Compare the raw estimate with the calibrated filter probability when shown. FanDuel and Kalshi Quick Filtering can reduce confidence only after testing the same method set on earlier games.
+
 For market forecasts, assess confirmed absences together. If the full comparison lacks support, exclude only absences already present in all five recent verified games and retry with the same evidence requirements. Review the reported sample before interpreting an edge.
 
 Adjusted Offensive & Defensive Efficiency expresses offense and defense in points per 100 possessions around a league baseline. It is useful for explaining whether a matchup forecast comes from scoring production, defensive suppression, or volume. Compare it with NBA PACE and Four Factors using identical point-in-time replays.
@@ -257,6 +279,8 @@ Adjusted Offensive & Defensive Efficiency expresses offense and defense in point
 Fit additive ridge offense, opposing defense and venue terms to duration-aware NBA observations. Use the shared PACE estimator for possessions and held-forward regulation games for paired scoring-rate calibration. Simulate score pairs, shared volume and time-scaled overtime, then archive rated inputs, settings and push-aware market outputs. Replay selects regulation calibration games in complete tipoff groups and reuses their errors only when the underlying observations and settings agree. The scan shares prepared boxes with PACE and Four Factors when source revisions agree. A backtest shares the fitted league efficiencies across games with an identical cutoff. Each matchup retains its own scoring rates, venue and full sequence of regulation and overtime draws.
 
 ## FF NBA
+
+Alternate lines on the same game share a score. Compare the raw estimate with the calibrated filter probability when shown. FanDuel and Kalshi Quick Filtering can reduce confidence only after testing the same method set on earlier games.
 
 For market forecasts, assess confirmed absences together. If the full comparison lacks support, exclude only absences already present in all five recent verified games and retry with the same evidence requirements. Review the reported sample before interpreting an edge.
 

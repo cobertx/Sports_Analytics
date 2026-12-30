@@ -73,7 +73,8 @@ def implementation_notes(method, sport, folder):
     }.get((method, sport), set())
     sections = chapters(notes)
     if not sections:
-        return '## Model details\n\n' + notes.partition('\n')[2].strip(), sources
+        # Single-section NBA guides still need the shared sport chapters.
+        sections = {'Model details': notes.partition('\n')[2].strip()}
     if method in {'PTR', 'ILA'}:
         sections = {'Model details': notes.partition('\n')[2].split('\n## ', 1)[0].strip(), **sections}
     selected = {heading: text for heading, text in sections.items()
@@ -87,6 +88,9 @@ def implementation_notes(method, sport, folder):
         heading = 'NBA pregame roster check' if METHODS[method][0] == PLAYER else 'Team outcomes'
         selected[heading] = chapters(roles.read_text(encoding='utf-8'))[heading]
         sources.append(roles)
+        calibration = ROOT / 'docs/NBA_MARKET_CALIBRATION.md'
+        selected.update(chapters(calibration.read_text(encoding='utf-8')))
+        sources.append(calibration)
     history = ROOT / 'docs/automatic_history_updates.md'
     coverage = f'{sport} source coverage'
     selected[coverage] = chapters(history.read_text(encoding='utf-8'))[coverage]

@@ -48,6 +48,55 @@ class SavedFilteringChecks(TestCase):
         self.network=patch('requests.sessions.Session.request',side_effect=AssertionError('No HTTP'))
         self.network.start();self.addCleanup(self.network.stop)
 
+    def test_calibration_rechecks_edges_preserves_archive_and_never_double_adjusts(self):
+        import json
+        from app.sections.markets.mispricing import filter_probability, ranking_sections
+        from sports_analytics.nba_quick_probability import CALIBRATED
+        ranked = ranking((.90, .91, .76), (.4, .05, .3))
+        original = deepcopy(ranked)
+        fit = dict(slope=.75, games=40, checked=20)
+        history = [dict(group='Player props', methods='UO, WHP', bands={}, calibration=fit)]
+        with patch.object(self.store, 'nba_history', return_value=history):
+            for _ in range(2):
+                self.store.attach_history(source(), ranked, CRITERIA, 'FanDuel')
+        self.assertEqual(len(ranked['matches']), 1)
+        item, = ranked['matches']
+        self.assertAlmostEqual(item['probability'], 1/(1+(1/9)**.75))
+        self.assertAlmostEqual(item['edge'], item['probability']-.5)
+        self.assertEqual(item['estimates'], original['matches'][0]['estimates'])
+        self.assertEqual(item['probability_policy'], CALIBRATED)
+        self.assertIn('Calibrated on 40 games', str(filter_probability(item)))
+        self.assertEqual(ranked['calibration_counts']['FanDuel'], dict(checked=3, excluded=2))
+        self.assertIn('2 fell below', str(next(ranking_sections(ranked, None))))
+        self.store.save(source(), ranked, CRITERIA)
+        visible = self.store.upcoming('NBA')
+        self.assertEqual(len(visible), 1)
+        self.assertEqual(visible[0]['raw_probability'], .9)
+        rendered, tips = rows(visible)
+        self.assertIn('Calibrated', rendered[0]['method'])
+        self.assertNotIn('Midpoint', str(tips))
+        with self.store.connect() as db:
+            saved = json.loads(db.execute('SELECT payload FROM quick_runs').fetchone()[0])
+        self.assertEqual([m['raw_probability'] for m in saved['calibration_excluded']], [.91, .76])
+
+    def test_calibration_keeps_custom_filters_and_other_sources_isolated(self):
+        from sports_analytics.nba_quick_probability import apply_calibration
+        history = [dict(group='Player props', methods='UO, WHP', calibration=dict(slope=.75, games=40))]
+        ranked = ranking()
+        expected = deepcopy(ranked)
+        apply_calibration(ranked, ranked['matches'], history, 'FanDuel', dict(CRITERIA, edge=0))
+        self.assertEqual(ranked, expected)
+        ranked['custom_criteria'] = True
+        apply_calibration(ranked, ranked['matches'], history, 'FanDuel', CRITERIA)
+        del ranked['custom_criteria']
+        self.assertEqual(ranked, expected)
+        ranked['probability_first'] = True
+        first = ranked['matches'][0]
+        apply_calibration(ranked, [first], history, 'FanDuel', CRITERIA)
+        self.assertEqual(ranked['matches'][0], expected['matches'][1])
+        self.assertEqual(ranked['matches'][1], expected['matches'][2])
+        self.assertIs(ranked['matches'][-1], first)
+
     def test_reopen_persists_all_qualifying_markets_and_orders_probability_before_edge(self):
         self.store.save(source(),ranking(),CRITERIA)
         restored=FilteredResults(self.store.path,now=lambda:NOW)
@@ -126,6 +175,45 @@ class SavedFilteringChecks(TestCase):
                          ['Side unavailable · Stephon Castle: 25+ points — Stephon Castle: 25+',
                           'No · Stephon Castle: 25+ points'])
 
+    def test_summary_screens_its_own_provider_and_restores_raw_no(self):
+        from sports_analytics.nba_quick_audit import load, replay_forecasts
+        base = ranking((.85,), (.04,))['matches'][0]
+        target = base['row']
+        book = dict(source(), rows=[target])
+        exchange = dict(sport='NBA', fetched_at=NOW.isoformat(), rows=[dict(
+            ticker='KXNBAPTS-TEST', title='Player 0: 21+ points', category='Player Props')])
+        bundle = dict(sport='NBA', game=dict(id='123', start=book['commence_time'],
+                      home=dict(name=book['home_team']), away=dict(name=book['away_team'])),
+                      providers={'Kalshi': dict(snapshot=exchange), 'FanDuel': dict(snapshot=book)})
+        ranked = dict(matches=[dict(base, index=0, target=target, provider=name, side=side)
+                               for name, side in [('Kalshi', 'no'), ('FanDuel', None)]])
+        def history(*args, provider):
+            return [dict(group='Player props', methods='UO, WHP', bands={},
+                         calibration=dict(slope=.7, games=40, checked=20))] if provider=='Kalshi' else []
+        with patch.object(self.store, 'nba_history', side_effect=history):
+            self.store.save_summary(bundle, ranked, CRITERIA)
+        saved, = self.store.upcoming('NBA')
+        self.assertEqual(saved['provider'], 'FanDuel')
+        self.assertEqual(saved['probability'], .85)
+        tip = pd.Timestamp(book['commence_time'])
+        common = dict(event_date=tip, available_at=tip+pd.Timedelta(hours=4))
+        teams = pd.DataFrame([dict(common, entity_name=name, pts=n) for name, n in
+                              [(book['home_team'], 100), (book['away_team'], 110)]])
+        players = pd.DataFrame([dict(common, entity_name='Player 0', pts=20, min=25)])
+        self.store.history_path.touch()
+        with patch('sports_analytics.nba_quick_audit.boxes',
+                   side_effect=lambda db, year, kind: {'123': teams if kind=='team' else players}):
+            def audit(include):
+                return load(self.store.path, self.store.history_path, 2026, provider='Kalshi',
+                            include_screened=include)[0]
+            self.assertTrue(audit(False).empty)
+            graded = audit(True)
+        self.assertEqual(graded.won.tolist(), [1])
+        self.assertLess(graded.probability.iloc[0], .81)
+        original = replay_forecasts(graded)
+        self.assertAlmostEqual(original.probability.iloc[0], .85)
+        self.assertAlmostEqual(original.edge.iloc[0], .04)
+
     def test_concurrent_saves_are_atomic_and_duplicate_quotes_do_not_repeat(self):
         ranked=ranking();ranked['matches'].append(deepcopy(ranked['matches'][0]))
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -155,6 +243,9 @@ class SavedFilteringChecks(TestCase):
                            (history.key(Query('NBA',2026,kind,'regular')), '{}', 'fixture', NOW.isoformat(), encoded))
         self.assertEqual(self.store.nba_history(source(), ranked, CRITERIA), [])
         later = dict(source(game_id='124',hours=72), pulled_at=(NOW+timedelta(hours=48)).isoformat())
+        archived = deepcopy(ranked)
+        self.store.attach_history(later, archived, CRITERIA, 'FanDuel', quote_time=NOW.isoformat())
+        self.assertEqual(archived['prior_results'], [])
         result = self.store.nba_history(later, ranked, CRITERIA)
         self.assertEqual([(r['hits'], r['lines'], r['games']) for r in result], [(1,2,1)])
         from sports_analytics.nba_quick_audit import comparable_band
@@ -170,6 +261,9 @@ class SavedFilteringChecks(TestCase):
         self.assertIn('2 props depend on Player 0', view)
         self.assertIn('1/2 hit (50.0%)', view)
         self.assertIn('87.5% average estimate', view)
+        self.assertIn('Compare forecast accuracy', view)
+        self.assertIn('Brier', view)
+        self.assertIn('Quote', view)
         self.assertEqual(self.store.nba_history(later, dict(ranked,custom_criteria=True), CRITERIA), [])
         self.assertEqual(self.store.nba_history(later, ranked, dict(probability=.90,edge=.01)), [])
         for provider in ('DraftKings','BetMGM','Polymarket','Kalshi'):

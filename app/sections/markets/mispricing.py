@@ -222,7 +222,9 @@ def filter_probability(item):
     value = probability_text(item['probability'])
     minimum = item.get('raw_probability')
     if minimum is not None and minimum != item['probability']:
-        value = [value, html.Small(f"Midpoint · lowest forecast {probability_text(minimum)}",
+        fit = item.get('calibration')
+        label = f"Calibrated on {fit['games']} games" if fit else 'Midpoint'
+        value = [value, html.Small(f"{label} · lowest forecast {probability_text(minimum)}",
                                    className='filter-midpoint')]
     if item.get('prior_band'):
         return html.Div([html.Span(value), html.Small(prior_band_text(item['prior_band']), className='nba-band-rate')])
@@ -231,6 +233,7 @@ def filter_probability(item):
 
 def ranking_table(items, start, selection, *, column, consensus=True, filter_labels=False, summary=False):
     """Use one set of values, labels and units for all Quick Filtering tables."""
+    filter_labels = filter_labels or any(item.get('calibration') for item in items)
     headings = ['Rank', 'Selection', column, 'Method (probability / edge)' if consensus else 'Method',
                 'Market odds', 'Market implied',
                 'Filter probability' if filter_labels else 'Lowest probability' if consensus else 'Calculated probability',
@@ -263,6 +266,11 @@ def ranking_table(items, start, selection, *, column, consensus=True, filter_lab
 def ranking_sections(ranked, table, *, summary=False, text_more=False):
     """Narrow the completed scan without a new fit, a new quote or a change in ordering."""
     matches=ranked['matches']
+    for provider, counts in ranked.get('calibration_counts', {}).items():
+        yield html.P(f"{provider} · Earlier results lowered confidence for {counts['checked']} selections. "
+                     f"{counts['excluded']} fell below the filter requirements. "
+                     "Method values and historical bands use the original forecasts.",
+                     className='ppp-comparison-note')
     impacted=[m for m in matches if m.get('injury_impact')]
     view=lazy_markets.view()
     if impacted and len(impacted)==len(matches):
@@ -338,6 +346,32 @@ def rank_markets(snapshot, game_forecast, player_forecast, criteria, method='PPP
     return dict(matches=unique,evaluated=evaluated,unavailable=unavailable,total=len(snapshot['rows']))
 
 
+def method_review(history):
+    if not history.get('scores'):
+        return None
+    observed = history['per_game']
+    return html.Details([
+        html.Summary('Compare forecast accuracy'),
+        html.Table([
+            html.Thead(html.Tr([html.Th(name, scope='col') for name in ('Method', 'Mean', 'Gap', 'Brier')])),
+            html.Tbody([html.Tr([
+                html.Th(row['method'], scope='row'),
+                html.Td(f"{row['probability']:.1%}"),
+                html.Td(f"{100*(row['probability']-observed):+.1f}"),
+                html.Td(f"{row['brier']:.3f}"),
+            ]) for row in history['scores']]),
+        ]),
+        html.Small(f"Each game counts equally. Gap shows how many percentage points the mean forecast "
+                   f"was above (+) or below (−) the {observed:.1%} hit rate. Lower Brier scores mean smaller "
+                   "probability errors. Results cover only earlier saved selections."),
+        *[html.Div([html.Strong(side['side']),
+                    f" · {side['probability']:.1%} estimated · {side['hit']:.1%} hit "
+                    f"({side['games']} game{'s' if side['games'] != 1 else ''})"])
+          for side in history.get('sides', ())],
+        html.Small('Calibration uses both sides together.') if history.get('sides') and history.get('calibration') else None,
+    ], className='nba-method-review')
+
+
 def nba_context(ranked):
     """Show dependence and observed outcomes without changing the ranked quotes."""
     groups = Counter()
@@ -377,11 +411,11 @@ def nba_context(ranked):
                 html.Small(f"{item['estimate']:.1%} average estimate · {item['games']} "
                            f"game{'s' if item['games'] != 1 else ''}"),
                 html.Small(f"{item['per_game']:.1%} hit rate when each game counts equally"),
+                method_review(item),
             ]) for item in prior
         ], className='nba-prior-rates') if prior else None,
         html.P('Earlier saved lines this season from the same source and methods, rescored at these thresholds. '
-               + ('Earlier FanDuel lines use their original forecasts. '
-                  if ranked.get('probability_policy') == nba_quick_probability.FORECAST_POLICY else '') +
+               'Earlier lines use their original forecasts. '
                'Each line counts once per method set. Below each estimate, the hit rate for its '
                '5-point probability range weights games equally. Small samples can swing sharply. '
                'Model inputs may have changed.' if prior else

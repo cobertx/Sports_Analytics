@@ -116,7 +116,16 @@ def rows(records):
             tooltips[-1]['impact']=dict(type='text',value='\n'.join([data[-1]['impact'],*effect_details(context)]))
         if band:
             tooltips[-1]['history'] = dict(type='text', value=prior_band_text(band))
-        if adjusted:
+        if adjusted and row.get('calibration'):
+            fit = row['calibration']
+            data[-1]['method'] = 'Calibrated · ' + row['method']
+            explanation = (f"Lowest forecast {minimum:.2%} adjusted to {row['probability']:.2%} using "
+                           f"{fit['games']} previous games. Both Brier score and log loss improved "
+                           f"across {fit['checked']} later games within that history. "
+                           "Method estimates and historical bands use the original forecasts.")
+            tooltips[-1]['method']['value'] += '\n'+explanation
+            tooltips[-1]['probability']=dict(type='text',value=explanation)
+        elif adjusted:
             data[-1]['method'] = 'Midpoint · ' + row['method']
             explanation=f"Midpoint of model minimum {minimum:.2%} and market implied {row['implied']:.2%} → {row['probability']:.2%}"
             tooltips[-1]['method']['value'] += '\n'+explanation

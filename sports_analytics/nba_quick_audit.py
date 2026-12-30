@@ -28,6 +28,15 @@ def market_group(target):
     return {'alternate_totals':'Totals', 'alternate_spreads':'Spreads', 'team_totals':'Team totals'}.get(key)
 
 
+def report_group(match, target):
+    """Recognize older book labels when the normalized target wasn't saved."""
+    if target:
+        return market_group(target)
+    if match['category'] == 'Player Props':
+        return 'Player props'
+    return {'Alternate spreads': 'Spreads', 'Alternate points total': 'Totals'}.get(match['market'])
+
+
 def team_name(name):
     from app.sections.exchanges.kalshi_view import team_identity
     return team_identity(name,'NBA')['name']
@@ -211,11 +220,13 @@ def grade(runs, teams, players):
                 observed = player[0].get('available_at') if len(player) == 1 else None
                 available = max(published, observed) if pd.notna(published) and pd.notna(observed) else pd.NaT
             records.append(dict(game=game, start=start, available=available, matchup=run['matchup'],
-                                family=market_group(target), side=match.get('direction',''),
+                                quote=pd.Timestamp(match.get('quote_time') or run['quote_time']),
+                                family=report_group(match, target), side=match.get('direction',''),
                                 adjustable=match.get('provider',run.get('provider','FanDuel'))=='FanDuel' and
                                     (not target or nba_quick_probability.supported(target)),
                                 category=match['category'], market=match['market'], selection=match['selection'],
                                 methods=', '.join(sorted(item.get('method', '') for item in estimates)),
+                                forecasts={item['method']: item['probability'] for item in estimates if item.get('method')},
                                 probability=probability, implied=implied, edge=match.get('edge'), gap=gap,
                                 raw_probability=match.get('raw_probability', min(values, default=None)),
                                 policy=match.get('probability_policy', 'original'),
@@ -265,7 +276,7 @@ def read_only(path):
     return closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True, timeout=1))
 
 
-def load(reports, history, season, last_row=None, *, provider='FanDuel'):
+def load(reports, history, season, last_row=None, *, provider='FanDuel', include_screened=False):
     with read_only(reports) as db:
         runs = [json.loads(row[0]) for row in db.execute("""
             SELECT payload FROM quick_runs
@@ -273,6 +284,10 @@ def load(reports, history, season, last_row=None, *, provider='FanDuel'):
               AND (? IS NULL OR rowid<=?)
             ORDER BY completed, rowid""", (provider, last_row, last_row))]
     for run in runs:
+        if include_screened:
+            # Keep learning from the full set of raw qualifiers, even after
+            # the calibration check starts removing lines from the UI.
+            run['matches'].extend(run.get('calibration_excluded', ()))
         if run['provider']=='Market Summary':
             run['matches']=[m for m in run['matches'] if m.get('provider')==provider]
     with read_only(history) as db:
@@ -284,7 +299,7 @@ def replay_forecasts(graded):
     if graded.empty:
         return graded
     rows = graded.copy()
-    legacy = rows.policy.eq(nba_quick_probability.POLICY)
+    legacy = rows.policy.isin([nba_quick_probability.POLICY, nba_quick_probability.CALIBRATED])
     raw = pd.to_numeric(rows.raw_probability, errors='coerce')
     implied = pd.to_numeric(rows.implied, errors='coerce')
     # A missing forecast cannot be reliably reconstructed from the price.
@@ -315,14 +330,14 @@ def replay_adjustment(graded):
 @lru_cache(maxsize=8)
 def _cached(reports, history, season, last_row, revision, policy, provider):
     # Reports are append-only. A new upcoming scan cannot change past outcomes.
-    graded, counts = load(reports, history, season, last_row, provider=provider)
+    graded, counts = load(reports, history, season, last_row, provider=provider,
+                          include_screened=policy != nba_quick_probability.POLICY)
     if not graded.empty:
         if provider=='FanDuel' and policy == nba_quick_probability.POLICY:
             graded = replay_adjustment(graded)
-        elif provider=='FanDuel':
+        else:
             graded = replay_forecasts(graded)
-        groups = graded.market.replace({'Alternate spreads':'Spreads', 'Alternate points total':'Totals'})
-        graded['group'] = graded.family.fillna(groups.mask(graded.category.eq('Player Props'), 'Player props'))
+        graded['group'] = graded.family
     return graded, counts
 
 
@@ -337,7 +352,9 @@ def comparable_band(item, history):
         return None
     group = market_group(item.get('target') or item.get('row') or {})
     methods = ', '.join(sorted(e['method'] for e in item['estimates']))
-    lower = probability_band(item['probability'])
+    lower = probability_band(item.get('raw_probability', item['probability'])
+                             if item.get('probability_policy') == nba_quick_probability.CALIBRATED
+                             else item['probability'])
     for entry in history:
         if entry['group'] == group and entry.get('methods') == methods:
             return entry['bands'].get(lower)
@@ -353,6 +370,31 @@ def _bands(part):
     return {lower: dict(lower=lower, games=len(games), lines=sum(map(len, games.values())),
                         per_game=math.fsum(sum(vals)/len(vals) for vals in games.values())/len(games))
             for lower, games in buckets.items()}
+
+
+def method_scores(part):
+    """Compare methods and quotes on exactly the same observations and weights."""
+    values = pd.DataFrame(part.forecasts.tolist(), index=part.index, dtype=float)
+    if values.empty or values.isna().any().any():
+        return []
+    values['Lowest'] = values.min(axis=1)
+    price = pd.to_numeric(part.implied, errors='coerce')
+    if price.between(0, 1).all():
+        values['Quote'] = price
+    if not ((values >= 0) & (values <= 1)).all().all():
+        return []
+    estimates = values.groupby(part.game).mean().mean()
+    brier = values.sub(part.won, axis=0).pow(2).groupby(part.game).mean().mean()
+    return [dict(method=key, probability=float(estimates[key]), brier=float(brier[key])) for key in values]
+
+
+def side_scores(part):
+    """Separate binary directions for review without fitting to tiny subgroups."""
+    if not set(part.side) <= {'Yes', 'No', 'Over', 'Under'} or part.side.nunique() < 2:
+        return []
+    games = part.groupby(['side', 'game'])[['probability', 'won']].mean()
+    return [dict(side=side, games=len(group), probability=float(group.probability.mean()),
+                 hit=float(group.won.mean())) for side, group in games.groupby(level='side')]
 
 
 def prior_results(reports, history, cutoff, criteria, methods, *, policy=None, provider='FanDuel'):
@@ -374,10 +416,53 @@ def prior_results(reports, history, cutoff, criteria, methods, *, policy=None, p
     # Match a method set only within its own market family. Apply the cutoff,
     # thresholds and first-observation rule once across all selected families.
     applicable = [choice in methods.get(group, ()) for group, choice in zip(graded.group, graded.methods)]
-    settled, _ = select(graded.loc[applicable], counts, before=before, separate_methods=True, **criteria)
+    eligible = graded.loc[applicable]
+    settled, _ = select(eligible, counts, before=before, separate_methods=True, **criteria)
+    fits = {}
+    if (provider in {'FanDuel', 'Kalshi'} and policy != nba_quick_probability.POLICY
+            and nba_quick_probability.in_scope(criteria) and not eligible.empty):
+        fits = calibration_fits(eligible, before)
     result = []
     for (name, method_set), part in settled.groupby(['group', 'methods']):
-        result.append(dict(group=name, methods=method_set, bands=_bands(part),
+        result.append(dict(group=name, methods=method_set, bands=_bands(part), scores=method_scores(part),
+                           sides=side_scores(part),
                            games=part.game.nunique(), lines=len(part), hits=int(part.won.sum()),
                            estimate=part.probability.mean(), per_game=part.groupby('game').won.mean().mean()))
+        if (name, method_set) in fits:
+            result[-1]['calibration'] = fits.pop((name, method_set))
+    # Tighter display cutoffs can leave no band to display. A validated fit
+    # from the fixed reference sample should still apply to that panel.
+    for (name, method_set), fit in fits.items():
+        result.append(dict(group=name, methods=method_set, bands={}, calibration=fit))
     return result
+
+
+def calibration_sample(graded, before):
+    """The reference cohort is fixed even when the user asks for higher cutoffs."""
+    published = pd.to_datetime(graded.available, utc=True, errors='coerce')
+    valid = published.gt(graded.start) & graded.quote.lt(graded.start)
+    price = pd.to_numeric(graded.implied, errors='coerce')
+    edge = pd.to_numeric(graded.edge, errors='coerce')
+    valid &= graded.probability.between(0, 1) & price.between(0, 1)
+    valid &= (graded.probability - price - edge).abs().le(1e-12)
+    # Older reports can still supply descriptive history even if their
+    # individual estimates cannot be verified. Exclude those from fitting.
+    panels = [bool(panel) and ', '.join(sorted(panel)) == methods
+              and all(0 <= p <= 1 for p in panel.values())
+              and math.isclose(min(panel.values()), raw, abs_tol=1e-12, rel_tol=0)
+              for panel, methods, raw in zip(graded.forecasts, graded.methods, graded.probability)]
+    valid &= pd.Series(panels, index=graded.index, dtype=bool)
+    eligible = graded[valid]
+    return select(eligible, Counter(), before=before, separate_methods=True,
+                  **nba_quick_probability.REFERENCE)[0]
+
+
+def calibration_fits(graded, before):
+    from models.selection_calibration import validated_fit
+    sample = calibration_sample(graded, before)
+    fits = {}
+    for key, part in sample.groupby(['family', 'methods']):
+        fit = validated_fit(part)
+        if fit:
+            fits[key] = fit
+    return fits
